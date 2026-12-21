@@ -1,0 +1,25 @@
+ok - VM storage ready
+ok - folder add projects 3 photos
+ok - single file add projects 4 photos
+ok - single source sidebar count is 1
+ok - RemovePhotoAsync returns true for folder photo
+ok - projection updated to 3 after delete
+ok - original file still exists after library delete
+ok - rescan does not restore deleted folder photo
+ok - deleted ImageId absent after rescan
+ok - RemovePhotoAsync returns true for single file
+ok - projection updated to 2 after single delete
+ok - deleted single-file source removed from sidebar (1 all + 1 folder)
+ok - single original still exists after library delete
+ok - window shows two remaining photos
+ok - grid row container realized
+ok - photo card button realized
+ok - photo card DataContext is PhotoItemViewModel
+ok - photo card has context menu
+ok - context menu opens
+ok - context menu remove item enabled
+ok - context menu header names the right photo
+ok - context menu Tag carries the photo
+ok - right-click selects that photo
+ok - detail list has a context menu
+DELETE QA PASS: ViewModel delete, persistence via rescan, single-file cleanup, real MainWindow context menu opens for right photo, originals untouched

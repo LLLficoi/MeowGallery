@@ -1,0 +1,36 @@
+ok - VM storage ready
+ok - initial library has 2 built-in types
+ok - DSH CLI available: DSH CLI：可用 · deepseek-account/deepseek-flash · 使用当前 DSH 登录
+ok - main window visible
+ok - 1 photo added
+ok - initial 2 tag rows
+ok - initial 2 tag filter groups
+ok - settings window visible with edit tag library button
+ok - TagLibrarySettingsWindow visible
+ok - editor prefilled with built-in library JSON (version/content/description)
+ok - editor shows current version: 当前生效版本：builtin-v1 · 2 个类型 · 9 个值
+ok - preview reports adding 1 custom type
+ok - preview reports adding 3 custom values
+ok - adding a custom type is non-destructive
+ok - custom tag library applied
+ok - current library has 3 types after apply
+ok - custom library has generated version: custom-20261219-070055-4aac
+ok - sidebar tag filters rebuilt to 3 types
+ok - right detail rows rebuilt to 3 types
+ok - new custom type initially unlabeled/default 无
+ok - custom values appear in right detail
+ok - custom type/values appear in tag filter
+ok - custom description persisted in current library
+ok - editor after apply shows custom type/description JSON
+ok - editor shows generated custom version
+ok - no failed run with custom library: AI 标签：等待 0 个任务 · 已应用 1 · 失败 0
+ok - 3 tag rows after DSH result under custom library
+ok - DSH returned a valid AI assignment for the custom quality type
+ok - custom quality row marked AI
+custom tag from DSH: 画质 = 高清 (AI)
+tag: 内容 = 动画 (AI)
+tag: 人物特写 = 无 (AI)
+tag: 画质 = 高清 (AI)
+ok - pending cleared after custom-library DSH run
+ok - outbox empty after custom-library DSH run
+CUSTOM LIBRARY QA PASS: tag library editor window/roundtrip, apply custom type with description, UI filters/rows update, real DSH CLI returns a tag for the custom type and writes it back

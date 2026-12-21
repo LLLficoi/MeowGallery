@@ -1,0 +1,19 @@
+ok - VM storage ready
+ok - DSH CLI status detected: DSH CLI：可用 · deepseek-account/deepseek-flash · 使用当前 DSH 登录
+ok - real MainWindow with DSH worker status is visible
+ok - real StorageSettingsWindow shows AI status
+ok - 1 photo added with AutoTagOnImport=true
+ok - no failed AI run after DSH CLI processing: AI 标签：等待 0 个任务 · 已应用 1 · 失败 0
+ok - 2 tag type rows after DSH result
+ok - at least one AI tag source visible
+tag: 内容 = 动画 (AI)
+tag: 人物特写 = 无 (AI)
+ok - manual content Override set before second DSH run
+ok - manual Override survives second real DSH CLI run
+ok - manual content remains 照片 after second DSH run
+ok - no failed run after second DSH CLI run: AI 标签：等待 0 个任务 · 已应用 2 · 失败 0
+ok - pending indicator cleared after DSH worker completed
+ok - outbox has no pending job after worker completion
+final queue status: AI 标签：等待 0 个任务 · 已应用 2 · 失败 0
+final DSH status: DSH CLI：可用 · deepseek-account/deepseek-flash · 使用当前 DSH 登录
+DSH QA PASS: real DSH CLI headless worker consumed outbox, read image, returned tags, inbox applied with AI source; manual Override survived a second DSH run

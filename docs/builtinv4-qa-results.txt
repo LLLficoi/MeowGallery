@@ -1,0 +1,90 @@
+ok - snapshot before is builtin-v3
+ok - snapshot before has 11 builtin-v3 types
+ok - snapshot before is revision 30
+ok - snapshot before has 75 populated assignments
+snapshot before active assignments=62, expired=13
+ok - real snapshot keeps 585 images after v3->v4
+ok - pristine builtin-v3 auto-upgraded to builtin-v4
+ok - v3->v4 auto-upgrade bumps revision 30 to 31
+ok - v4 has 12 types (content/rating single + 10 multi)
+ok - content/rating stay single
+ok - closeup + foot_decor + all 8 previous new types are multi
+ok - closeup still has 9 positive + none
+ok - foot_decor has 17 positive + none
+ok - accessories after moving legwear/shoes has 17 positive + none
+ok - foot_decor has all requested hosiery/barefoot/shoes values
+ok - moved hosiery/shoes values no longer in accessories
+ok - unaffected active assignments preserved (50)
+ok - all old closeup/accessories assignments are now expired (definition/values changed)
+ok - new foot_decor starts without assignments
+ok - 75 old rows minus 2 removed accessories thighhighs rows = 73 tombstones/current rows
+after v4: active=50, expired=23
+ok - v4 closeup allows two manual values on real image
+ok - two closeup rows active/manual
+ok - foot_decor allows black stockings + high heels together
+ok - two foot_decor manual rows persisted to SQLite copy
+ok - fresh WPF storage ready
+ok - fresh WPF starts builtin-v4
+ok - fresh WPF has 12 types
+ok - 2 demo photos added
+ok - right panel shows 12 built-in tag rows
+ok - right panel shows 10 multi Checkbox rows + 2 single rows
+ok - sidebar has 12 filter groups (10 multi)
+ok - closeup row is Checkbox multi-select
+ok - foot_decor row is Checkbox multi-select
+ok - foot_decor right-panel options include requested values and detailed shoes
+ok - closeup unlabeled defaults to none
+ok - foot_decor unlabeled defaults to none
+ok - closeup manually selects foot + chest together
+ok - closeup multi row shows manual Override
+ok - SQLite stores 2 manual closeup rows
+ok - closeup toggles foot off while chest stays selected
+ok - foot_decor manually selects black stockings + high heels together
+ok - foot_decor row shows manual Override
+ok - SQLite stores black stockings + high heels as 2 manual foot_decor rows
+ok - filter closeup=foot -> only a
+ok - filter foot_decor=black_stockings -> only a
+ok - foot filter black OR white -> still only a
+ok - Clear restores both photos
+ok - editor lists 12 built-in types
+ok - editor loads closeup/foot_decor MultiSelect=true
+ok - editor keeps content/rating single
+ok - editor lists foot_decor values and no duplicate shoes in accessories
+ok - editor BuildTypes keeps 10 multi types
+status before enqueue: AI 标签队列：空闲 | DSH CLI：可用 · deepseek-account/deepseek-flash · 使用当前 DSH 登录
+ok - outbox job carries all 12 built-in types
+ok - outbox job has 10 multiSelect=true and 2 false
+ok - outbox job carries foot_decor description
+... queue=AI 标签：等待 1 个任务 · 已应用 0 · 失败 0 | dsh=DSH CLI：可用 · deepseek-account/deepseek-flash · 使用当前 DSH 登录
+ok - no failed run: AI 标签：等待 0 个任务 · 已应用 1 · 失败 0
+ok - after real DSH, right panel still has 12 built-in rows
+--- real DSH builtin-v4 rows for b.jpg ---
+  内容: 插画 | AI
+  人物特写: 无 | AI
+  足部装饰: 无 | AI
+  内容分级: 全年龄 | AI
+  服装: 无 | AI
+  配饰: 无 | AI
+  角色特征: 无 | AI
+  姿势与动作: 无 | AI
+  道具: 车辆/交通工具 | AI
+  场景元素: 户外 / 天空 / 日落/黄昏 / 水面/海 / 城市/街景 | AI
+  主题与世界观: 现代 | AI
+  成人元素: 无 | AI
+ok - all 12 built-in rows got AI results from real DSH
+ok - every multi row has a selected value from DSH
+ok - real DSH returned at least one built-in multi type with 2+ positive values
+ok - DSH multi rows persisted for closeup (1 rows)
+ok - DSH multi rows persisted for foot_decor (1 rows)
+ok - DSH multi rows persisted for outfit (1 rows)
+ok - DSH multi rows persisted for accessories (1 rows)
+ok - DSH multi rows persisted for character_features (1 rows)
+ok - DSH multi rows persisted for pose_action (1 rows)
+ok - DSH multi rows persisted for props (1 rows)
+ok - DSH multi rows persisted for scene (5 rows)
+ok - DSH multi rows persisted for theme (1 rows)
+ok - DSH multi rows persisted for adult_elements (1 rows)
+ok - manual closeup foot+chest on a preserved after DSH on b
+ok - manual foot_decor black stockings+high heels on a preserved after DSH on b
+screenshot saved: <repo>\docs\screenshots\13-builtin-v4-closeup-foot-decor.png (1540x960)
+BUILTIN V4 QA PASS: real builtin-v3 populated snapshot auto-upgraded to builtin-v4 (12 types, closeup 10 multi, foot_decor 18 new, rev31, unaffected active tags preserved); fresh WPF closeup/foot_decor multi UI/filter/editor and real DSH builtin-v4 run work

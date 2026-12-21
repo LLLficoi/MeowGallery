@@ -1,0 +1,42 @@
+ok - initial default store root
+ok - initial storage ready
+ok - cold add 30 photos
+ok - default sqlite exists
+ok - relocation switches StoreRoot
+ok - relocation keeps 30 photos
+ok - relocation keeps StoreId
+ok - ready after relocation
+ok - old store kept after copy relocation
+ok - bootstrap active target
+ok - bootstrap previous old root
+ok - relocated photo projection 30
+ok - selected image identity preserved after relocation
+ok - thumbnail service directory follows relocated store
+ok - previous store is a valid rollback candidate
+ok - restore previous store root
+ok - restore previous photos
+ok - bootstrap active restored root
+ok - bootstrap previous targetA
+ok - photos after restore
+ok - switch to existing targetA
+ok - existing targetA has 30 photos
+ok - new empty store switched in
+ok - new store empty
+ok - new store ready
+ok - new store valid descriptor/database
+ok - targetA kept after switching away
+ok - switch back to existing targetA still 30
+ok - missing configured store enters recovery state
+ok - missing store does not silently load empty data
+ok - recovery overlay has title and explanation
+ok - empty state hidden behind recovery overlay
+ok - retry while drive missing stays in recovery
+ok - recover to default store succeeds
+ok - default store still has 30 photos after recovery
+ok - default store active after recovery
+ok - default store valid
+ok - corrupt default enters recovery
+ok - new default store created explicitly after recovery
+ok - newly created default store is empty
+ok - corrupt old default index archived, not destroyed
+STORAGE QA PASS: relocation, rollback, existing switch, new store, missing-drive recovery, corrupt-default recovery

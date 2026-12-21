@@ -1,0 +1,40 @@
+ok - real snapshot still has 585 images
+ok - pristine builtin-v1 auto-upgraded to builtin-v2 on InitializeAsync
+ok - upgraded real library has 3 types
+ok - auto-upgrade bumps revision from 23 to 24
+ok - content has 10 categories + none
+ok - closeup has 9 body values + none
+ok - rating has general/suggestive/explicit/none
+ok - old content values animation/screenshot removed
+ok - new content categories all present
+ok - old closeup values preserved and new values added
+ok - rating general Chinese label
+ok - rating suggestive English label
+ok - rating explicit Chinese label
+ok - rating has mandatory unknown isNone value
+ok - old assignments: removed animation rows cascaded, remaining tombstones kept
+ok - all remaining old builtin-v1 labels are marked expired, none active
+ok - snapshot had AI-only old assignments; expired AI tags no longer active
+ok - new builtin-v2 categories accept AI suggestions
+ok - real photo now has 3 active tags (old expired row cleared)
+ok - all 3 new tags are current AI assignments
+ok - expanded closeup value lookup
+ok - other images keep expired tombstones until their own next update
+ok - VM storage ready
+ok - fresh WPF library uses builtin-v2
+ok - fresh WPF library has 3 types
+ok - DSH CLI available: DSH CLI：可用 · deepseek-account/deepseek-flash · 使用当前 DSH 登录
+ok - 1 demo photo added
+ok - right panel shows content/closeup/rating rows
+ok - rating row visible in UI
+ok - expanded closeup values visible in UI
+ok - no failed run: AI 标签：等待 0 个任务 · 已应用 1 · 失败 0
+ok - 3 tag rows after real AI update
+tag: 内容 = 插画 (AI)
+tag: 人物特写 = 无 (AI)
+tag: 内容分级 = 全年龄 (AI)
+ok - all three types including rating were returned as AI tags
+ok - rating selected one of its 4 allowed values
+ok - new content options visible in right panel
+ok - rating filter group/options visible in sidebar
+TAXONOMY QA PASS: real builtin-v1 585-image library auto-upgrades to builtin-v2 (content categories, rating, expanded closeups), stale old labels expire and can be rewritten; fresh app with real DSH returns all three types including rating

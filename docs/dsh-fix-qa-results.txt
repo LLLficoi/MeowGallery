@@ -1,0 +1,14 @@
+ok - VM storage ready
+ok - DSH CLI available: DSH CLI：可用 · deepseek-account/deepseek-flash · 使用当前 DSH 登录
+ok - 1 photo added
+ok - no failed run: AI 标签：等待 0 个任务 · 已应用 1 · 失败 0
+ok - AI tags applied through local-home DSH CLI
+tag: 内容 = 动画 (AI)
+tag: 人物特写 = 无 (AI)
+ok - credentials copied into app-local DSH home
+ok - headless profile created under app-local DSH home
+ok - generated headless patch exists under bridge
+ok - headless session persisted under isolated bridge sessions
+installed ~/.dsh/profiles: desktop
+ok - installed DSH profiles directory was not modified
+DSH FIX QA PASS: worker uses app-local DSH_HOME with copied DSH login; real DSH CLI tagging works even when the process cannot write the installed DSH profiles directory

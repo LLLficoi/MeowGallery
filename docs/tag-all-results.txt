@@ -1,0 +1,31 @@
+START 2026-12-20T11:41:19.9756397+08:00
+END 2026-12-20T12:39:18.0218561+08:00 elapsedMinutes=58.0
+library=builtin-v4 types=12 images=585
+assignmentsBefore=1835 activeBefore=1824 expiredBefore=11
+assignmentsAfter=9480 activeAfter=9480 expiredAfter=0 activeImagesAfter=585
+newRuns=121 newApplied=119 newFailed=2 newQueued=0
+RESUME DONE 2026-12-20T12:38:26.4409748+08:00 appliedRuns=117 failedRuns=2 activeImages=577/585 noActiveImages=8 failedImages=8 nextPending=8
+ROUND 1 DONE 2026-12-20T12:39:17.9720265+08:00 elapsed=0.9m appliedRuns=2 failedRuns=0 activeImages=585/585 noActiveImages=0 failedImages=0 nextPending=0
+FAILED_IDS=a7161c7e63504ae2b0bfe9f2f0b98d47,96b2926897604e5a8f7d39685d6a4716
+RUN_COMPLETE=true (all 585 images have active tags; 2 transient failed batch attempts were retried successfully by 2 later applied runs)
+FINAL DATABASE CHECK (read-only):
+schema=9, integrity=ok, tag_library_version=builtin-v4, revision=196
+images=585, images_with_assignments=585, distinct_types_per_image=12 for every image
+assignments=9480 (active=9480, expired=0); assigned_by ai=9479, manual=1
+rows_per_image=12..28
+ai_tag_runs: batch-update applied=147, batch-update failed=2 (these two failed batches were retried successfully by 2 new runs; their 8 images are covered), single-update applied=20, single-update failed=3 (historical old EPERM failures), queued=0
+foreign_key_check=0 issues
+Per-type rows/images:
+content 585/585
+closeup 792/585
+foot_decor 791/585
+rating 585/585
+outfit 669/585
+accessories 1013/585
+character_features 662/585
+pose_action 1415/585
+props 629/585
+scene 920/585
+theme 799/585
+adult_elements 620/585
+

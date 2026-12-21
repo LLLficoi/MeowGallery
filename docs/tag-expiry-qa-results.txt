@@ -1,0 +1,45 @@
+ok - VM storage ready
+ok - 1 photo added
+ok - structured TagLibrarySettingsWindow visible
+ok - structured editor loads 2 types
+ok - first type selected by default
+ok - value rows loaded with name/key
+ok - exactly one none radio initially selected
+ok - editor shows current version: 当前生效版本：builtin-v1 · 2 个类型 · 9 个值
+ok - Add Type button adds a type to editor
+ok - new type has generated key, 2 values and one none
+ok - Add Value button adds a value to selected type
+ok - added value is not none
+ok - none radio stays exactly one after add
+ok - saved structured tag library editor screenshot
+ok - structured editor draft passes validation
+ok - preview adds custom quality type
+ok - preview adds 3 custom quality values
+ok - renamed value expires one old assignment
+ok - expired old manual Override counted
+ok - expiry counts as warning-worthy change
+ok - structured editor draft applied through VM
+ok - library now has 3 types
+ok - new value display name active in editor draft
+ok - right panel marks old content tag as expired
+ok - expired source label
+ok - expired tag no longer counts as manual/AI override
+ok - expired tag is displayed as unassigned/none
+ok - expiry tooltip explains next-update cleanup
+ok - filter groups rebuilt with custom type
+ok - custom type/values appear in sidebar filter
+ok - expired old tag no longer matches the renamed photo filter
+ok - clearing tag filter restores photo
+ok - expired manual assignment is still a tombstone in DB before next update
+ok - no failed run after rename: AI 标签：等待 0 个任务 · 已应用 1 · 失败 0
+ok - 3 tag rows after real AI update under custom library
+ok - next update cleared expired manual tag and wrote fresh AI content tag
+ok - custom quality type returned by real DSH CLI
+tag: 内容 = 动画 (AI)
+tag: 人物特写 = 无 (AI)
+tag: 画质 = 高清 (AI)
+ok - after update exactly 3 active assignments for the photo
+ok - no expired tombstones remain after next AI update
+ok - all persisted assignments carry a current definition hash
+ok - editor screenshot exists
+TAG UI + EXPIRY QA PASS: structured editor controls add/edit types and values; rename makes old manual tag expire; expired tag is ignored in UI/filter; next real DSH update clears it and writes fresh AI tags

@@ -1,0 +1,2939 @@
+using System.Diagnostics;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using PicViewer.Core;
+using PicViewer.Core.Imaging;
+using PicViewer.Core.Metadata;
+using PicViewer.Core.Models;
+using PicViewer.Core.Sqlite;
+using PicViewer.Core.Storage;
+
+namespace PicViewer.Core.Tests;
+
+internal static class Program
+{
+    private static int _passed;
+    private static readonly List<string> Failures = new();
+
+    private static async Task<int> Main(string[] args)
+    {
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        if (args.Length >= 3 && args[0] == "seed")
+        {
+            var seedPaths = new AppPaths(args[1]);
+            var seedLibrary = new LibraryService(seedPaths, new WindowsPropertyMetadataReader());
+            await seedLibrary.InitializeAsync();
+            var seedSummary = await seedLibrary.AddSourcesAndScanAsync(args.Skip(2));
+            Console.WriteLine(
+                $"SEEDED store={seedLibrary.StoreId:N} total={seedSummary.TotalFiles} read={seedSummary.MetadataRead} " +
+                $"reused={seedSummary.ReusedFromIndex} failed={seedSummary.FailedMetadata} unavailable={seedSummary.UnavailableSources} " +
+                $"in {seedSummary.Duration.TotalMilliseconds:0} ms");
+            seedLibrary.Shutdown();
+            return 0;
+        }
+
+        if (args.Length >= 1 && args[0] == "--bench")
+        {
+            return await Benchmarks.RunAsync(args.Skip(1).ToArray());
+        }
+
+        var tests = new (string Name, Func<Task> Body)[]
+        {
+            ("排序：自然名称与修改日期（升/降序）", TestSorting),
+            ("SQLite Catalog：Schema、快照/增量写、WAL、备份、锁与 Tag/FTS 基础", TestSqliteStore),
+            ("配置区/数据区分离、bootstrap 指针与设置", TestPathsBootstrapAndSettings),
+            ("Windows 属性系统：拍摄时间、GPS、设备、方向", TestMetadataReader),
+            ("缩略图与预览 v4：方向、透明、磁盘/内存缓存、目录切换、并发、取消", TestThumbnailAndPreview),
+            ("图库生命周期：SQLite 增量扫描、稳定 ID、离线保留、重新定位、锁与备份恢复", TestLibraryLifecycle),
+            ("旧版 catalog.bin 自动迁移、缩略图键迁移与数据区整体复制", TestLegacyMigrationAndRelocation),
+            ("单文件来源：只索引指定图片、复用、离线、重命名重定位、重叠回退与移除", TestSingleFileSources),
+            ("图库删除：仅移除索引、排除记录持久化、文件夹/单文件/重叠来源不复发", TestRemoveImages),
+            ("标签系统：类型化标签库/无属性、人工Override/AI回写、持久化与JSON接口", TestTagSystem),
+            ("AI 队列/文件桥：新图片增量、桥接任务/结果、Override、取代/取消/失败与批量删除", TestAiQueueAndBatch),
+            ("自定义标签库：配置校验/JSON 往返、按键保留分配、移除级联/版本、描述进 AI 任务", TestCustomTagLibrary),
+            ("多标签：多选类型/Schema v9 多行分配/人工切换/AI 多值回写/按值过期/过滤与任务校验", TestMultiSelectTags)
+        };
+
+        Console.WriteLine("MeowGallery.Core tests");
+        Console.WriteLine("====================");
+        foreach (var test in tests)
+        {
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                await test.Body();
+                sw.Stop();
+                _passed++;
+                Console.WriteLine($"  PASS  {test.Name}  ({sw.ElapsedMilliseconds} ms)");
+            }
+            catch (Exception ex)
+            {
+                sw.Stop();
+                Failures.Add($"{test.Name}: {ex.Message}");
+                Console.WriteLine($"  FAIL  {test.Name}  ({sw.ElapsedMilliseconds} ms)");
+                Console.WriteLine($"        {ex.GetType().Name}: {ex.Message}");
+                Console.WriteLine($"        {ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}");
+            }
+        }
+
+        Console.WriteLine("====================");
+        Console.WriteLine($"Tests: {_passed} passed, {Failures.Count} failed");
+        return Failures.Count == 0 ? 0 : 1;
+    }
+
+    // -----------------------------------------------------------------
+    // 1. Sorting
+    // -----------------------------------------------------------------
+    private static Task TestSorting()
+    {
+        ImageRecord Rec(string name, long ticks = 0, string dir = @"C:\gallery") => new()
+        {
+            FilePath = Path.Combine(dir, name),
+            ModifiedUtcTicks = ticks
+        };
+
+        var natural = new List<ImageRecord>
+        {
+            Rec("album 10.jpg"), Rec("album 2.jpg"), Rec("相册 10.jpg"), Rec("相册 2.jpg"),
+            Rec("IMG_10.jpg"), Rec("IMG_2.jpg")
+        };
+        natural.Sort(PhotoComparer.Create(PhotoSortField.Name, descending: false));
+        AssertBefore(natural, "album 2.jpg", "album 10.jpg");
+        AssertBefore(natural, "相册 2.jpg", "相册 10.jpg");
+        AssertBefore(natural, "IMG_2.jpg", "IMG_10.jpg");
+        natural.Sort(PhotoComparer.Create(PhotoSortField.Name, descending: true));
+        AssertBefore(natural, "album 10.jpg", "album 2.jpg");
+        AssertBefore(natural, "相册 10.jpg", "相册 2.jpg");
+        AssertBefore(natural, "IMG_10.jpg", "IMG_2.jpg");
+
+        var dated = new List<ImageRecord>
+        {
+            Rec("b.jpg", 200), Rec("c.jpg", 100), Rec("d.jpg", 100), Rec("e.jpg", 300)
+        };
+        dated.Sort(PhotoComparer.Create(PhotoSortField.ModifiedDate, descending: false));
+        AssertSequence(dated.Select(r => r.FileName), new[] { "c.jpg", "d.jpg", "b.jpg", "e.jpg" }, "修改日期升序（旧→新）");
+        dated.Sort(PhotoComparer.Create(PhotoSortField.ModifiedDate, descending: true));
+        AssertSequence(dated.Select(r => r.FileName), new[] { "e.jpg", "b.jpg", "d.jpg", "c.jpg" }, "修改日期降序（新→旧，同日名称逆序）");
+        return Task.CompletedTask;
+    }
+
+    // -----------------------------------------------------------------
+    // 2. SQLite store + wrapper
+    // -----------------------------------------------------------------
+    private static Task TestSqliteStore()
+    {
+        using var temp = new TempDirectory("sqlite");
+        var paths = new AppPaths(temp.Path);
+        var store = new SqliteCatalogStore(paths.StoreRoot);
+        var storeId = store.CreateNewStore();
+        Assert(storeId != Guid.Empty, "CreateNewStore 返回 StoreId");
+        Assert(File.Exists(paths.CatalogPath) && File.Exists(paths.StoreDescriptorPath), "SQLite 数据库与 store.json 已建立");
+        Assert(StoreDescriptorStore.IsValidStore(paths.StoreRoot), "新数据区通过 StoreDescriptor 校验");
+        Equal(storeId, store.OpenExistingStore(), "重新打开数据库得到同一 StoreId");
+        var empty = store.Load();
+        Equal(0, empty.Sources.Count, "新库没有来源");
+        Equal(0, empty.Images.Count, "新库没有图片");
+        Equal(0L, store.Revision, "新库修订号为 0");
+
+        var source1 = new LibrarySource
+        {
+            SourceId = Guid.NewGuid(), RootPath = Path.Combine(temp.Path, "Photos"), DisplayName = "Photos",
+            AddedUtcTicks = 100, LastSeenUtcTicks = 200
+        };
+        var source2 = new LibrarySource
+        {
+            SourceId = Guid.NewGuid(), RootPath = Path.Combine(temp.Path, "Phone"), DisplayName = "Phone",
+            AddedUtcTicks = 101, LastSeenUtcTicks = 0
+        };
+        var captured = new DateTimeOffset(2025, 8, 16, 14, 32, 5, TimeSpan.FromHours(8));
+        ImageRecord Make(LibrarySource source, string relative, long stamp = 1000)
+        {
+            return new ImageRecord
+            {
+                ImageId = Guid.NewGuid(), SourceId = source.SourceId, RelativePath = relative,
+                FilePath = Path.Combine(source.RootPath, relative),
+                FileSize = 1234, ModifiedUtcTicks = stamp, CreatedUtcTicks = stamp - 50,
+                Width = 4032, Height = 3024, Orientation = 6, MetadataRead = true, MetadataVersion = 1,
+                CapturedAt = captured, Latitude = 31.230277777, Longitude = 121.473611111, AltitudeMeters = 12.5,
+                CameraMaker = "Xiaomi", CameraModel = "Xiaomi 15 Ultra", LensModel = "Leica Summilux",
+                Album = "Camera", Keywords = "海边、旅行", Title = "清晨", Copyright = "© Example",
+                IsoSpeed = 100, ExposureTimeSeconds = 0.008, FNumber = 1.8, FocalLengthMm = 23, FileKey = null
+            };
+        }
+
+        var a = Make(source1, @"2025\a.jpg");
+        var b = Make(source1, @"2025\b.jpg", 2000);
+        var c = Make(source2, "DCIM/c.jpg", 3000);
+        var snapshot = new LibrarySnapshot(storeId, 1, 5000, new[] { source1, source2 }, new[] { a, b, c });
+        store.ReplaceAll(snapshot, 5000);
+        var loaded = store.Load();
+        Equal(1L, loaded.Revision, "ReplaceAll 后修订号");
+        AssertSequence(loaded.Sources.Select(s => s.SourceId), snapshot.Sources.Select(s => s.SourceId), "来源 ID 往返");
+        Equal("Photos", loaded.Sources[0].DisplayName, "来源 DisplayName 往返");
+        Equal(a.ImageId, loaded.Images.Single(i => i.RelativePath.EndsWith("a.jpg", StringComparison.OrdinalIgnoreCase)).ImageId, "ImageId 往返");
+        var loadedA = loaded.Images.Single(i => i.ImageId == a.ImageId);
+        Equal(a with { FilePath = loadedA.FilePath }, loadedA, "图片全字段往返（含拍摄时间偏移、GPS、设备、曝光）");
+        Equal(Path.Combine(source1.RootPath, @"2025\a.jpg"), loadedA.FilePath, "绝对路径由来源根 + 相对路径解析");
+        Equal(captured.Offset, loadedA.CapturedAt!.Value.Offset, "DateTimeOffset 偏移保留");
+
+        // Delta write: keep a, change b, add d, remove c + source2; previous snapshot becomes backup.
+        var source3 = new LibrarySource
+        {
+            SourceId = Guid.NewGuid(), RootPath = Path.Combine(temp.Path, "New"), DisplayName = "New",
+            AddedUtcTicks = 6000, LastSeenUtcTicks = 7000
+        };
+        var bChanged = b with { ModifiedUtcTicks = 2100, CameraModel = "Xiaomi 16", IsoSpeed = 200 };
+        var d = Make(source3, "new/d.jpg", 4000);
+        var s1Updated = source1 with { LastSeenUtcTicks = 8000 };
+        var result = store.ApplyScanChanges(
+            new[] { s1Updated, source3 }, new[] { source2.SourceId },
+            new[] { bChanged, d }, new[] { c.ImageId }, 9000, contentChanged: true);
+        Equal(2L, result.Revision, "增量写后修订号 +1");
+        Assert(result.ContentChanged, "增量写标记内容变化");
+        Assert(File.Exists(store.PreviousDatabasePath), "有内容变化时生成上一版备份");
+        var afterDelta = store.Load();
+        Equal(3, afterDelta.Images.Count, "增量写后 a/b/d 三条记录");
+        Assert(afterDelta.Images.All(i => i.ImageId != c.ImageId), "被删除的 ImageId 不再存在");
+        Assert(afterDelta.Sources.All(s => s.SourceId != source2.SourceId), "被删除来源不再存在");
+        Equal(a.ImageId, afterDelta.Images.Single(i => i.ImageId == a.ImageId).ImageId, "未变化记录 a 保留");
+        Equal("Xiaomi 16", afterDelta.Images.Single(i => i.ImageId == b.ImageId).CameraModel, "修改记录 b 已更新");
+        Equal(200u, afterDelta.Images.Single(i => i.ImageId == b.ImageId).IsoSpeed ?? 0, "修改记录 ISO 已更新");
+        Equal(8000L, afterDelta.Sources.Single(s => s.SourceId == source1.SourceId).LastSeenUtcTicks, "来源 last_seen 已更新");
+
+        // No-content-change pass: only heartbeat fields update, no new backup/revision bump.
+        var backupTime = File.GetLastWriteTimeUtc(store.PreviousDatabasePath);
+        Thread.Sleep(30);
+        var heartbeat = store.ApplyScanChanges(
+            new[] { s1Updated with { LastSeenUtcTicks = 9500 }, source3 with { LastSeenUtcTicks = 9500 } },
+            Array.Empty<Guid>(), Array.Empty<ImageRecord>(), Array.Empty<Guid>(), 9600, contentChanged: false);
+        Equal(2L, heartbeat.Revision, "无内容变化的校对不增加修订号");
+        Assert(!heartbeat.ContentChanged, "无内容变化标记");
+        Equal(backupTime, File.GetLastWriteTimeUtc(store.PreviousDatabasePath), "无内容变化不重写备份");
+        Equal(9500L, store.Load().Sources.Single(s => s.SourceId == source1.SourceId).LastSeenUtcTicks, "心跳 last_seen 仍更新");
+
+        Assert(store.IntegrityCheck(), "SQLite quick_check 通过");
+        Assert(SqliteCatalogStore.IsHealthyDatabase(store.PreviousDatabasePath, out var backupId) && backupId == storeId, "上一版备份健康且 StoreId 一致");
+
+        // Typed tag library seeded, tag assignment write (manual source), and FTS5 availability.
+        using (var conn = SqliteConnection.Open(store.DatabasePath))
+        {
+            Equal(12L, conn.ExecuteScalarInt64("SELECT COUNT(*) FROM tag_types"), "新库种子化 12 个标签类型（2 单选 + 10 多选）");
+            Equal(0L, conn.ExecuteScalarInt64("SELECT COUNT(*) FROM tag_types t WHERE (SELECT COUNT(*) FROM tag_values v WHERE v.type_id = t.type_id AND v.is_none = 1) != 1"), "每个类型恰有一个无属性");
+        }
+
+        var seededTags = store.LoadTagLibrary();
+        Equal(BuiltInTagLibrary.Version, seededTags.Version, "新库标签库版本为当前内置配置版本");
+        var contentTag = seededTags.FindType("content")!;
+        var contentPhoto = contentTag.FindValue("photo")!;
+        var oldTagRevision = store.Revision;
+        var manualAssignment = new ImageTagAssignment(a.ImageId, contentTag.TypeId, contentPhoto.ValueId, "manual", 1234, null);
+        store.SaveTagAssignments(new[] { manualAssignment }, 1234);
+        Equal(oldTagRevision + 1, store.Revision, "写标签推进 Store revision");
+        var loadedTags = store.LoadTagAssignments().Single(t => t.ImageId == a.ImageId);
+        Equal("manual", loadedTags.AssignedBy, "标签来源 manual 持久化");
+        Equal(contentPhoto.ValueId, loadedTags.ValueId, "标签值持久化");
+        Equal(1234L, loadedTags.AssignedUtcTicks, "标签时间戳持久化");
+
+        using (var fts = SqliteConnection.Open(":memory:"))
+        {
+            fts.Execute("CREATE VIRTUAL TABLE f USING fts5(title); INSERT INTO f VALUES ('喵喵图库 旅行');");
+            Equal(1L, fts.ExecuteScalarInt64("SELECT COUNT(*) FROM f WHERE f MATCH ?", "旅行"), "Windows 内置 SQLite 支持 FTS5 全文检索");
+        }
+
+        // Store lock is exclusive.
+        using (var held = StoreLock.Acquire(paths.StoreRoot))
+        {
+            ExpectThrows<StoreInUseException>(() => StoreLock.Acquire(paths.StoreRoot), "同一数据区第二次加锁应失败");
+        }
+        using (StoreLock.Acquire(paths.StoreRoot))
+        {
+        }
+
+        // Existing schema v1 databases (folder-only sources, no exclusions/tags) upgrade atomically to schema 4.
+        var upgradeRoot = Path.Combine(temp.Path, "schema-v1-upgrade");
+        var upgradeStore = new SqliteCatalogStore(upgradeRoot);
+        var upgradeStoreId = upgradeStore.CreateNewStore();
+        var upgradeSource = new LibrarySource
+        {
+            SourceId = Guid.NewGuid(), RootPath = Path.Combine(temp.Path, "UpgradePhotos"),
+            DisplayName = "UpgradePhotos", AddedUtcTicks = 1, LastSeenUtcTicks = 2
+        };
+        var upgradeImage = Make(upgradeSource, "legacy.jpg");
+        upgradeStore.ReplaceAll(new LibrarySnapshot(upgradeStoreId, 1, 3,
+            new[] { upgradeSource }, new[] { upgradeImage }));
+        using (var downgrade = SqliteConnection.Open(upgradeStore.DatabasePath))
+        {
+            downgrade.BeginImmediate();
+            downgrade.Execute("DROP TABLE ai_tag_run_images; DROP TABLE ai_tag_runs; DROP TABLE image_tag_assignments; DROP TABLE tag_values; DROP TABLE tag_types;");
+            downgrade.ExecuteNonQuery("ALTER TABLE sources DROP COLUMN kind");
+            downgrade.ExecuteNonQuery("DROP TABLE exclusions");
+            downgrade.ExecuteNonQuery("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
+            downgrade.Execute("PRAGMA user_version = 1");
+            downgrade.Commit();
+        }
+
+        Assert(StoreDescriptorStore.IsValidStore(upgradeRoot), "v1 schema 数据区仍被识别为可升级的有效 store");
+        var upgradeReopened = new SqliteCatalogStore(upgradeRoot);
+        Equal(upgradeStoreId, upgradeReopened.OpenExistingStore(), "v1 schema 升级保留 StoreId");
+        var upgraded = upgradeReopened.Load();
+        Equal(1, upgraded.Sources.Count, "v1 schema 升级保留来源");
+        Equal(LibrarySourceKind.Folder, upgraded.Sources[0].Kind, "旧来源默认升级为文件夹类型");
+        Equal(upgradeImage.ImageId, upgraded.Images.Single().ImageId, "v1 schema 升级保留图片记录");
+        Equal(upgradeImage with { FilePath = upgraded.Images.Single().FilePath }, upgraded.Images.Single(), "v1 schema 升级保留全部元数据");
+        Equal(0, upgradeReopened.LoadExclusions().Count, "v1 schema 升级后排除表为空");
+        var upgradedV1Tags = upgradeReopened.LoadTagLibrary();
+        Equal(BuiltInTagLibrary.Version, upgradedV1Tags.Version, "v1 schema 升级后标签库种子已写入");
+        Equal(12, upgradedV1Tags.Types.Count, "v1 schema 升级后默认标签库有 12 类（builtin-v4）");
+        Assert(upgradedV1Tags.Types.All(t => t.Values.Count(v => v.IsNone) == 1), "每个默认标签类型恰有一个“无”");
+        foreach (var versionCheck in Directory.GetFiles(upgradeRoot, "library.sqlite"))
+        {
+            using var checkConnection = SqliteConnection.Open(versionCheck, readOnly: true);
+            Equal(9L, checkConnection.ExecuteScalarInt64("PRAGMA user_version"), "升级后 user_version=9");
+        }
+
+        // Schema v2 (single-file sources, no exclusions/tags) also upgrades to schema 4 without losing kind.
+        var v2Root = Path.Combine(temp.Path, "schema-v2-upgrade");
+        var v2Store = new SqliteCatalogStore(v2Root);
+        var v2StoreId = v2Store.CreateNewStore();
+        var v2FileSource = new LibrarySource
+        {
+            SourceId = Guid.NewGuid(), RootPath = Path.Combine(temp.Path, "one.jpg"),
+            DisplayName = "one.jpg", AddedUtcTicks = 4, LastSeenUtcTicks = 5,
+            Kind = LibrarySourceKind.File
+        };
+        var v2Image = Make(v2FileSource, "one.jpg");
+        v2Store.ReplaceAll(new LibrarySnapshot(v2StoreId, 1, 6, new[] { v2FileSource }, new[] { v2Image }));
+        using (var toV2 = SqliteConnection.Open(v2Store.DatabasePath))
+        {
+            toV2.BeginImmediate();
+            toV2.Execute("DROP TABLE ai_tag_run_images; DROP TABLE ai_tag_runs; DROP TABLE image_tag_assignments; DROP TABLE tag_values; DROP TABLE tag_types;");
+            toV2.ExecuteNonQuery("DROP TABLE exclusions");
+            toV2.ExecuteNonQuery("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
+            toV2.Execute("PRAGMA user_version = 2");
+            toV2.Commit();
+        }
+
+        var v2Reopened = new SqliteCatalogStore(v2Root);
+        Equal(v2StoreId, v2Reopened.OpenExistingStore(), "v2 schema 升级保留 StoreId");
+        var upgradedV2 = v2Reopened.Load();
+        Equal(LibrarySourceKind.File, upgradedV2.Sources.Single().Kind, "v2 schema 升级保留单文件来源类型");
+        Equal(v2Image.ImageId, upgradedV2.Images.Single().ImageId, "v2 schema 升级保留单文件图片记录");
+        Equal(0, v2Reopened.LoadExclusions().Count, "v2 schema 升级后排除表为空");
+        Equal(12, v2Reopened.LoadTagLibrary().Types.Count, "v2 schema 升级后默认标签库种子已写入");
+        using (var v2Check = SqliteConnection.Open(v2Store.DatabasePath, readOnly: true))
+        {
+            Equal(9L, v2Check.ExecuteScalarInt64("PRAGMA user_version"), "v2 schema 升级后 user_version=9");
+        }
+
+        // Schema v3 (single-file + exclusions, old placeholder tag tables) upgrades to typed tag library v4.
+        var v3Root = Path.Combine(temp.Path, "schema-v3-upgrade");
+        var v3Store = new SqliteCatalogStore(v3Root);
+        var v3StoreId = v3Store.CreateNewStore();
+        var v3Source = new LibrarySource
+        {
+            SourceId = Guid.NewGuid(), RootPath = Path.Combine(temp.Path, "v3photos"),
+            DisplayName = "v3photos", AddedUtcTicks = 7, LastSeenUtcTicks = 8
+        };
+        var v3Image = Make(v3Source, "v3.jpg");
+        v3Store.ReplaceAll(new LibrarySnapshot(v3StoreId, 1, 9, new[] { v3Source }, new[] { v3Image }));
+        using (var toV3 = SqliteConnection.Open(v3Store.DatabasePath))
+        {
+            toV3.BeginImmediate();
+            toV3.Execute("""
+                DROP TABLE image_tag_assignments;
+                DROP TABLE ai_tag_run_images;
+                DROP TABLE ai_tag_runs;
+                DROP TABLE tag_values;
+                DROP TABLE tag_types;
+                CREATE TABLE tags (tag_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, color TEXT, created_utc_ticks INTEGER NOT NULL);
+                CREATE TABLE image_tags (image_id TEXT NOT NULL, tag_id INTEGER NOT NULL, tagged_utc_ticks INTEGER NOT NULL, PRIMARY KEY(image_id, tag_id));
+                UPDATE meta SET value = '3' WHERE key = 'schema_version';
+                PRAGMA user_version = 3;
+                """);
+            toV3.Commit();
+        }
+
+        var v3Reopened = new SqliteCatalogStore(v3Root);
+        Equal(v3StoreId, v3Reopened.OpenExistingStore(), "v3 schema 升级保留 StoreId");
+        var upgradedV3 = v3Reopened.Load();
+        Equal(1, upgradedV3.Sources.Count, "v3 schema 升级保留来源");
+        Equal(v3Image.ImageId, upgradedV3.Images.Single().ImageId, "v3 schema 升级保留图片");
+        var upgradedV3Tags = v3Reopened.LoadTagLibrary();
+        Equal(12, upgradedV3Tags.Types.Count, "v3 schema 升级创建并种子化类型化标签库");
+        Equal(0, v3Reopened.LoadTagAssignments().Count, "升级后的初始标签分配为空");
+        using (var v3Check = SqliteConnection.Open(v3Store.DatabasePath, readOnly: true))
+        {
+            Equal(9L, v3Check.ExecuteScalarInt64("PRAGMA user_version"), "v3 schema 升级后 user_version=9");
+            Equal(0L, v3Check.ExecuteScalarInt64("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tags'"), "旧占位 tags 表已移除");
+        }
+
+        // Schema v4 (typed tags, no AI run ledger) upgrades to v5 without losing tag data.
+        var v4Root = Path.Combine(temp.Path, "schema-v4-upgrade");
+        var v4Store = new SqliteCatalogStore(v4Root);
+        var v4StoreId = v4Store.CreateNewStore();
+        var v4Source = new LibrarySource
+        {
+            SourceId = Guid.NewGuid(), RootPath = Path.Combine(temp.Path, "v4photos"),
+            DisplayName = "v4photos", AddedUtcTicks = 10, LastSeenUtcTicks = 11
+        };
+        var v4Image = Make(v4Source, "v4.jpg");
+        v4Store.ReplaceAll(new LibrarySnapshot(v4StoreId, 1, 12, new[] { v4Source }, new[] { v4Image }));
+        var v4Content = v4Store.LoadTagLibrary().FindType("content")!;
+        v4Store.SaveTagAssignments(new[]
+        {
+            new ImageTagAssignment(v4Image.ImageId, v4Content.TypeId, v4Content.FindValue("photo")!.ValueId, "manual", 13, null)
+        }, 13);
+        using (var toV4 = SqliteConnection.Open(v4Store.DatabasePath))
+        {
+            toV4.Execute("""
+                DROP TABLE ai_tag_run_images;
+                DROP TABLE ai_tag_runs;
+                UPDATE meta SET value = '4' WHERE key = 'schema_version';
+                PRAGMA user_version = 4;
+                """);
+        }
+
+        var v4Reopened = new SqliteCatalogStore(v4Root);
+        Equal(v4StoreId, v4Reopened.OpenExistingStore(), "v4 schema 升级保留 StoreId");
+        Equal(1, v4Reopened.Load().Images.Count, "v4 schema 升级保留图片");
+        Equal(v4Store.LoadTagLibrary().Types.Count, v4Reopened.LoadTagLibrary().Types.Count, "v4 schema 升级保留标签库");
+        Equal(1, v4Reopened.LoadTagAssignments().Count, "v4 schema 升级保留人工标签");
+        Equal(0, v4Reopened.LoadAiTagRuns().Count, "v4 schema 升级初始化空 AI 队列台账");
+        using (var v4Check = SqliteConnection.Open(v4Store.DatabasePath, readOnly: true))
+        {
+            Equal(9L, v4Check.ExecuteScalarInt64("PRAGMA user_version"), "v4 schema 升级后 user_version=9");
+            Equal(1L, v4Check.ExecuteScalarInt64("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='ai_tag_runs'"), "v5 AI 任务台账表已创建");
+        }
+
+        // Schema v5 (AI ledger, no tag description column) upgrades to v6 and fills built-in descriptions.
+        var v5Root = Path.Combine(temp.Path, "schema-v5-upgrade");
+        var v5Store = new SqliteCatalogStore(v5Root);
+        var v5StoreId = v5Store.CreateNewStore();
+        var v5Source = new LibrarySource
+        {
+            SourceId = Guid.NewGuid(), RootPath = Path.Combine(temp.Path, "v5photos"),
+            DisplayName = "v5photos", AddedUtcTicks = 20, LastSeenUtcTicks = 21
+        };
+        var v5Image = Make(v5Source, "v5.jpg");
+        v5Store.ReplaceAll(new LibrarySnapshot(v5StoreId, 1, 22, new[] { v5Source }, new[] { v5Image }));
+        var v5Content = v5Store.LoadTagLibrary().FindType("content")!;
+        v5Store.SaveTagAssignments(new[]
+        {
+            new ImageTagAssignment(v5Image.ImageId, v5Content.TypeId, v5Content.FindValue("photo")!.ValueId, "manual", 23, null)
+        }, 23);
+        using (var toV5 = SqliteConnection.Open(v5Store.DatabasePath))
+        {
+            toV5.Execute("""
+                ALTER TABLE tag_types DROP COLUMN description;
+                ALTER TABLE tag_values DROP COLUMN name_en;
+                ALTER TABLE tag_types DROP COLUMN name_en;
+                ALTER TABLE image_tag_assignments DROP COLUMN definition_hash;
+                UPDATE meta SET value = '5' WHERE key = 'schema_version';
+                PRAGMA user_version = 5;
+                """);
+        }
+
+        var v5Reopened = new SqliteCatalogStore(v5Root);
+        Equal(v5StoreId, v5Reopened.OpenExistingStore(), "v5 schema 升级保留 StoreId");
+        var v5ReopenedLibrary = v5Reopened.LoadTagLibrary();
+        Equal(1, v5Reopened.LoadTagAssignments().Count, "v5 schema 升级保留人工标签");
+        Assert(v5ReopenedLibrary.FindType("content")!.Description.Contains("实拍照片", StringComparison.Ordinal),
+            "v5 schema 升级为内置类型补充 AI 描述");
+        Assert(v5ReopenedLibrary.FindType("closeup")!.Description.Contains("no_closeup", StringComparison.Ordinal),
+            "v5 schema 升级为人物特写补充 AI 描述");
+        using (var v5Check = SqliteConnection.Open(v5Store.DatabasePath, readOnly: true))
+        {
+            Equal(9L, v5Check.ExecuteScalarInt64("PRAGMA user_version"), "v5 schema 升级后 user_version=9");
+            Equal(1L, v5Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='description'"), "v6 tag_types.description 列已创建");
+        }
+
+        // Schema v6 (description present, no assignment definition hash) upgrades to v7 and backfills hashes.
+        var v6Root = Path.Combine(temp.Path, "schema-v6-upgrade");
+        var v6Store = new SqliteCatalogStore(v6Root);
+        var v6StoreId = v6Store.CreateNewStore();
+        var v6Source = new LibrarySource
+        {
+            SourceId = Guid.NewGuid(), RootPath = Path.Combine(temp.Path, "v6photos"),
+            DisplayName = "v6photos", AddedUtcTicks = 30, LastSeenUtcTicks = 31
+        };
+        var v6Image = Make(v6Source, "v6.jpg");
+        v6Store.ReplaceAll(new LibrarySnapshot(v6StoreId, 1, 32, new[] { v6Source }, new[] { v6Image }));
+        var v6Content = v6Store.LoadTagLibrary().FindType("content")!;
+        var v6Photo = v6Content.FindValue("photo")!;
+        v6Store.SaveTagAssignments(new[]
+        {
+            new ImageTagAssignment(v6Image.ImageId, v6Content.TypeId, v6Photo.ValueId, "manual", 33, null)
+        }, 33);
+        using (var toV6 = SqliteConnection.Open(v6Store.DatabasePath))
+        {
+            toV6.Execute("""
+                ALTER TABLE tag_values DROP COLUMN name_en;
+                ALTER TABLE tag_types DROP COLUMN name_en;
+                ALTER TABLE image_tag_assignments DROP COLUMN definition_hash;
+                UPDATE meta SET value = '6' WHERE key = 'schema_version';
+                PRAGMA user_version = 6;
+                """);
+        }
+
+        var v6Reopened = new SqliteCatalogStore(v6Root);
+        Equal(v6StoreId, v6Reopened.OpenExistingStore(), "v6 schema 升级保留 StoreId");
+        var v6Assignments = v6Reopened.LoadTagAssignments();
+        Equal(1, v6Assignments.Count, "v6 schema 升级保留人工标签");
+        Equal(TagLibraryRules.ComputeDefinitionHash(v6Content, v6Photo), v6Assignments[0].DefinitionHash,
+            "v6→v7 回填人工标签的定义哈希");
+        Assert(!TagLibraryRules.IsAssignmentExpired(v6Reopened.LoadTagLibrary(), v6Assignments[0]),
+            "v6 升级后回填的标签不过期");
+        using (var v6Check = SqliteConnection.Open(v6Store.DatabasePath, readOnly: true))
+        {
+            Equal(9L, v6Check.ExecuteScalarInt64("PRAGMA user_version"), "v6 schema 升级后 user_version=9");
+            Equal(1L, v6Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('image_tag_assignments') WHERE name='definition_hash'"), "v7 image_tag_assignments.definition_hash 列已创建");
+        }
+
+        // Schema v7 (definition hash present, no English display-name columns) upgrades to v8,
+        // backfills built-in English names/fallback keys, and recomputes hashes with name_en.
+        var v7Root = Path.Combine(temp.Path, "schema-v7-upgrade");
+        var v7Store = new SqliteCatalogStore(v7Root);
+        var v7StoreId = v7Store.CreateNewStore();
+        var v7Source = new LibrarySource
+        {
+            SourceId = Guid.NewGuid(), RootPath = Path.Combine(temp.Path, "v7photos"),
+            DisplayName = "v7photos", AddedUtcTicks = 40, LastSeenUtcTicks = 41
+        };
+        var v7Image = Make(v7Source, "v7.jpg");
+        v7Store.ReplaceAll(new LibrarySnapshot(v7StoreId, 1, 42, new[] { v7Source }, new[] { v7Image }));
+        var v7Content = v7Store.LoadTagLibrary().FindType("content")!;
+        v7Store.SaveTagAssignments(new[]
+        {
+            new ImageTagAssignment(v7Image.ImageId, v7Content.TypeId, v7Content.FindValue("photo")!.ValueId,
+                "manual", 43, null, TagLibraryRules.ComputeDefinitionHash(v7Content, v7Content.FindValue("photo")!))
+        }, 43);
+        using (var toV7 = SqliteConnection.Open(v7Store.DatabasePath))
+        {
+            toV7.Execute("""
+                ALTER TABLE tag_values DROP COLUMN name_en;
+                ALTER TABLE tag_types DROP COLUMN name_en;
+                ALTER TABLE tag_types DROP COLUMN multi_select;
+                CREATE TABLE image_tag_assignments_v8 (
+                    image_id TEXT NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+                    type_id INTEGER NOT NULL,
+                    value_id INTEGER NOT NULL,
+                    assigned_by TEXT NOT NULL CHECK(assigned_by IN ('ai', 'manual')),
+                    assigned_utc_ticks INTEGER NOT NULL,
+                    confidence REAL,
+                    definition_hash TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY(image_id, type_id),
+                    FOREIGN KEY(type_id, value_id) REFERENCES tag_values(type_id, value_id) ON DELETE CASCADE
+                );
+                INSERT INTO image_tag_assignments_v8
+                    (image_id, type_id, value_id, assigned_by, assigned_utc_ticks, confidence, definition_hash)
+                SELECT image_id, type_id, value_id, assigned_by, assigned_utc_ticks, confidence, definition_hash
+                FROM image_tag_assignments;
+                DROP TABLE image_tag_assignments;
+                ALTER TABLE image_tag_assignments_v8 RENAME TO image_tag_assignments;
+                CREATE INDEX IF NOT EXISTS idx_image_tag_assignments_value
+                    ON image_tag_assignments(type_id, value_id);
+                UPDATE meta SET value = '7' WHERE key = 'schema_version';
+                PRAGMA user_version = 7;
+                """);
+        }
+
+        var v7Reopened = new SqliteCatalogStore(v7Root);
+        Equal(v7StoreId, v7Reopened.OpenExistingStore(), "v7 schema 升级保留 StoreId");
+        var v7Library = v7Reopened.LoadTagLibrary();
+        Equal("Content", v7Library.FindType("content")!.NameEn, "v7→v8 为内置 content 回填英文显示名");
+        Equal("Photo", v7Library.FindType("content")!.FindValue("photo")!.NameEn, "v7→v8 回填内置 photo 英文名");
+        Equal("Close-up", v7Library.FindType("closeup")!.NameEn, "v7→v8 为内置 closeup 回填英文显示名");
+        Equal("No close-up", v7Library.FindType("closeup")!.FindValue("no_closeup")!.NameEn, "v7→v8 回填内置值英文名");
+        var v7Assignments = v7Reopened.LoadTagAssignments();
+        Equal(1, v7Assignments.Count, "v7 schema 升级保留人工标签");
+        Equal(TagLibraryRules.ComputeDefinitionHash(v7Library.FindType("content")!, v7Library.FindType("content")!.FindValue("photo")!),
+            v7Assignments[0].DefinitionHash, "v7→v8 按含 name_en 的新定义重算指纹");
+        Assert(!TagLibraryRules.IsAssignmentExpired(v7Library, v7Assignments[0]), "v7 升级后的旧人工标签不被误判过期");
+        using (var v7Check = SqliteConnection.Open(v7Store.DatabasePath, readOnly: true))
+        {
+            Equal(9L, v7Check.ExecuteScalarInt64("PRAGMA user_version"), "v7 schema 升级后 user_version=9");
+            Equal(1L, v7Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='name_en'"), "v8 tag_types.name_en 列已创建");
+            Equal(1L, v7Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_values') WHERE name='name_en'"), "v8 tag_values.name_en 列已创建");
+            Equal(1L, v7Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='multi_select'"), "v9 tag_types.multi_select 列已创建");
+            Equal(3L, v7Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('image_tag_assignments') WHERE pk > 0"), "v9 分配表主键改为 image_id/type_id/value_id 三列");
+        }
+
+        // Corrupt main DB is rejected at the store layer.
+        File.WriteAllBytes(paths.CatalogPath, "not a sqlite database"u8.ToArray());
+        ExpectThrows<StoreCorruptedException>(() => new SqliteCatalogStore(paths.StoreRoot).OpenExistingStore(), "损坏的 SQLite 文件应被识别");
+        return Task.CompletedTask;
+    }
+
+    // -----------------------------------------------------------------
+    // 3. Paths / bootstrap / settings
+    // -----------------------------------------------------------------
+    private static Task TestPathsBootstrapAndSettings()
+    {
+        using var temp = new TempDirectory("paths");
+        var configRoot = Path.Combine(temp.Path, "config");
+        Directory.CreateDirectory(configRoot);
+        var storeA = Path.Combine(temp.Path, "storeA");
+        var storeB = Path.Combine(temp.Path, "storeB");
+
+        var defaultPaths = AppPaths.CreateForConfigRoot(configRoot);
+        Equal(Path.GetFullPath(configRoot), defaultPaths.ConfigRoot, "ConfigRoot");
+        Equal(Path.GetFullPath(configRoot), defaultPaths.StoreRoot, "首次默认 StoreRoot = ConfigRoot");
+        Assert(!defaultPaths.IsIsolatedSession, "CreateForConfigRoot 非隔离会话");
+        Equal(Path.Combine(configRoot, "settings.json"), defaultPaths.SettingsPath, "settings.json 固定在配置区");
+
+        var bootstrapStore = new BootstrapStore();
+        var storeId = Guid.NewGuid().ToString("N");
+        var saved = bootstrapStore.Save(configRoot, storeA, previousStore: null, storeId);
+        Equal(Path.GetFullPath(storeA), saved.ActiveStore, "bootstrap.ActiveStore");
+        var pointed = AppPaths.CreateForConfigRoot(configRoot);
+        Equal(Path.GetFullPath(storeA), pointed.StoreRoot, "bootstrap 指针生效");
+        Assert(pointed.IsUsingConfiguredStore, "自定义数据区标记");
+        Equal(configRoot, pointed.ConfigRoot, "切换数据区不改变 ConfigRoot");
+
+        bootstrapStore.Save(configRoot, storeB, previousStore: storeA, storeId);
+        Assert(File.Exists(Path.Combine(configRoot, "bootstrap.prev.json")), "bootstrap 备份生成");
+        File.WriteAllText(Path.Combine(configRoot, "bootstrap.json"), "{broken bootstrap");
+        var fromBackup = AppPaths.CreateForConfigRoot(configRoot);
+        Equal(Path.GetFullPath(storeA), fromBackup.StoreRoot, "损坏 bootstrap 回退上一份指针（storeA）");
+        Assert(!string.IsNullOrEmpty(fromBackup.BootstrapNotice), "bootstrap 回退提供提示");
+
+        File.WriteAllText(Path.Combine(configRoot, "bootstrap.json"), "{still broken");
+        File.WriteAllText(Path.Combine(configRoot, "bootstrap.prev.json"), "{also broken");
+        var fallback = AppPaths.CreateForConfigRoot(configRoot);
+        Equal(Path.GetFullPath(configRoot), fallback.StoreRoot, "bootstrap 全损坏回退默认位置");
+        Assert(!fallback.IsUsingConfiguredStore, "回退默认位置标记");
+
+        // Explicit isolated data-dir ignores a saved pointer in that directory.
+        bootstrapStore.Save(configRoot, storeA, null, storeId);
+        var isolated = new AppPaths(configRoot);
+        Assert(isolated.IsIsolatedSession, "--data-dir 为隔离会话");
+        Equal(Path.GetFullPath(configRoot), isolated.StoreRoot, "隔离会话忽略配置文件指针");
+
+        // Settings roundtrip + legacy JSON default + corruption fallback.
+        var settingsStore = new SettingsStore(pointed);
+        var defaults = settingsStore.Load();
+        Equal(StartupCheckMode.Background, defaults.StartupCheckMode, "默认启动模式为后台增量校对");
+        var custom = new AppSettings
+        {
+            WindowWidth = 1777, WindowHeight = 999, IsMaximized = true,
+            SortField = PhotoSortField.Name, SortDescending = false,
+            ViewMode = GalleryViewMode.List, SelectedSource = @"D:\相册",
+            StartupCheckMode = StartupCheckMode.Manual
+        };
+        settingsStore.Save(custom);
+        var loaded = settingsStore.Load();
+        Equal(custom.WindowWidth, loaded.WindowWidth, "窗口宽度往返");
+        Equal(custom.StartupCheckMode, loaded.StartupCheckMode, "StartupCheckMode 往返");
+        Equal(custom.SelectedSource, loaded.SelectedSource, "SelectedSource 往返");
+        Equal(custom.ViewMode, loaded.ViewMode, "ViewMode 往返");
+        File.WriteAllText(pointed.SettingsPath,
+            "{\"WindowWidth\":1600,\"SortField\":\"Name\",\"SortDescending\":false}", System.Text.Encoding.UTF8);
+        var legacySettings = settingsStore.Load();
+        Equal(StartupCheckMode.Background, legacySettings.StartupCheckMode, "旧版 settings.json 无新字段时使用默认后台模式");
+        Equal(1600d, legacySettings.WindowWidth, "旧版 settings.json 继续可读");
+        File.WriteAllText(pointed.SettingsPath, "{broken");
+        Equal(StartupCheckMode.Background, settingsStore.Load().StartupCheckMode, "损坏设置回退默认值");
+
+        // Path helpers
+        Equal(@"C:\Photos", PathUtility.NormalizeDirectory(@" C:\Photos\ "), "目录规范化");
+        Assert(PathUtility.IsUnder(@"C:\Photos\2025\a.jpg", @"C:\Photos"), "子目录中的文件属于来源");
+        Assert(PathUtility.IsUnder(@"c:\photos\A.JPG", @"C:\PHOTOS"), "Windows 路径大小写不敏感");
+        Assert(!PathUtility.IsUnder(@"C:\Photos2\a.jpg", @"C:\Photos"), "相似前缀不是子目录");
+
+        // Environment precedence (new variable, legacy fallback, explicit override wins).
+        var envRoot = Path.Combine(temp.Path, "env-data");
+        var explicitRoot = Path.Combine(temp.Path, "explicit-data");
+        var oldNew = Environment.GetEnvironmentVariable("MEOWGALLERY_DATA_DIR");
+        var oldLegacy = Environment.GetEnvironmentVariable("PICVIEWER_DATA_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable("PICVIEWER_DATA_DIR", null);
+            Environment.SetEnvironmentVariable("MEOWGALLERY_DATA_DIR", envRoot);
+            Equal(Path.GetFullPath(envRoot), new AppPaths().RootForTests(), "新环境变量指定隔离数据目录");
+            Equal(Path.GetFullPath(explicitRoot), new AppPaths(explicitRoot).StoreRoot, "显式数据目录优先");
+            Environment.SetEnvironmentVariable("MEOWGALLERY_DATA_DIR", null);
+            Environment.SetEnvironmentVariable("PICVIEWER_DATA_DIR", envRoot + "-legacy");
+            Equal(Path.GetFullPath(envRoot + "-legacy"), new AppPaths().RootForTests(), "旧环境变量兼容回退");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("MEOWGALLERY_DATA_DIR", oldNew);
+            Environment.SetEnvironmentVariable("PICVIEWER_DATA_DIR", oldLegacy);
+        }
+
+        Assert(ImageFileTypes.IsSupported("a.JPG") && ImageFileTypes.IsSupported("b.webp") && ImageFileTypes.IsSupported("c.HEIC"), "常见与手机图片扩展名支持");
+        Assert(!ImageFileTypes.IsSupported("notes.txt"), "非图片文件被忽略");
+        return Task.CompletedTask;
+    }
+
+    // -----------------------------------------------------------------
+    // 4. Windows metadata reader
+    // -----------------------------------------------------------------
+    private static Task TestMetadataReader()
+    {
+        var fixtures = FixtureRoot();
+        var cameraPath = Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg");
+        var orientPath = Path.Combine(fixtures, "orientation6.jpg");
+        var alphaPath = Path.Combine(fixtures, "alpha.png");
+        var corruptPath = Path.Combine(fixtures, "corrupt.jpg");
+        var snapshot = new[] { cameraPath, orientPath, alphaPath, corruptPath }
+            .ToDictionary(p => p, p => (Hash: HashFile(p), Modified: File.GetLastWriteTimeUtc(p)));
+
+        var reader = new WindowsPropertyMetadataReader();
+        var camera = reader.Read(Identity(cameraPath));
+        Equal(true, camera.MetadataRead, "相机照片元数据读取成功");
+        Equal(640, camera.Width, "相机照片宽度");
+        Equal(400, camera.Height, "相机照片高度");
+        Equal(1, camera.Orientation, "相机照片方向");
+        Assert(camera.CapturedAt is not null, "应读出拍摄时间");
+        Equal(2025, camera.CapturedAt!.Value.Year, "拍摄年份");
+        Equal(8, camera.CapturedAt.Value.Month, "拍摄月份");
+        Equal(16, camera.CapturedAt.Value.Day, "拍摄日期");
+        Equal(14, camera.CapturedAt.Value.Hour, "拍摄小时（本地）");
+        Equal(32, camera.CapturedAt.Value.Minute, "拍摄分钟");
+        Near(31.0 + 13.0 / 60 + 49.0 / 3600, camera.Latitude ?? double.NaN, 1e-5, "GPS 纬度");
+        Near(121.0 + 28.0 / 60 + 25.0 / 3600, camera.Longitude ?? double.NaN, 1e-5, "GPS 经度");
+        Near(12.5, camera.AltitudeMeters ?? double.NaN, 0.01, "GPS 海拔");
+        Equal("Xiaomi", camera.CameraMaker, "相机制造商");
+        Equal("Xiaomi 15 Ultra", camera.CameraModel, "相机型号");
+        Equal(100u, camera.IsoSpeed ?? 0, "ISO");
+        Equal("Camera", camera.SourceAlbum, "无内嵌相册时回退来源文件夹名");
+
+        var orient = reader.Read(Identity(orientPath));
+        Equal(true, orient.MetadataRead, "方向夹具元数据可读");
+        Equal(6, orient.Orientation, "EXIF Orientation=6");
+        Equal(240, orient.Width, "方向夹具宽度（已按方向校正）");
+        Equal(400, orient.Height, "方向夹具高度（已按方向校正）");
+        Equal(400, orient.RawWidth, "解码器使用的原始宽度");
+        Equal(240, orient.RawHeight, "解码器使用的原始高度");
+
+        var alpha = reader.Read(Identity(alphaPath));
+        Equal(true, alpha.MetadataRead, "PNG 元数据可读");
+        Equal(320, alpha.Width, "PNG 宽度");
+        Equal(200, alpha.Height, "PNG 高度");
+        Assert(alpha.CapturedAt is null, "无 EXIF 的 PNG 不伪造拍摄时间");
+
+        var bad = reader.Read(Identity(corruptPath));
+        Equal(false, bad.MetadataRead, "损坏文件不使扫描崩溃");
+        foreach (var pair in snapshot)
+        {
+            Equal(pair.Value.Hash, HashFile(pair.Key), "读取元数据后原文件字节不变: " + Path.GetFileName(pair.Key));
+            Equal(pair.Value.Modified, File.GetLastWriteTimeUtc(pair.Key), "读取元数据后原文件修改时间不变: " + Path.GetFileName(pair.Key));
+        }
+
+        return Task.CompletedTask;
+    }
+
+    // -----------------------------------------------------------------
+    // 5. Thumbnail + preview
+    // -----------------------------------------------------------------
+    private static async Task TestThumbnailAndPreview()
+    {
+        using var temp = new TempDirectory("imaging");
+        var fixtures = FixtureRoot();
+        var orientPath = Path.Combine(fixtures, "orientation6.jpg");
+        var alphaPath = Path.Combine(fixtures, "alpha.png");
+        var corruptPath = Path.Combine(fixtures, "corrupt.jpg");
+        var cameraPath = Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg");
+        var reader = new WindowsPropertyMetadataReader();
+        var orient = WithIdentity(reader.Read(Identity(orientPath)));
+        var alpha = WithIdentity(reader.Read(Identity(alphaPath)));
+        var bad = WithIdentity(reader.Read(Identity(corruptPath)));
+        var camera = WithIdentity(reader.Read(Identity(cameraPath)));
+        var sourceHashes = new[] { orientPath, alphaPath, corruptPath, cameraPath }.ToDictionary(p => p, p => HashFile(p));
+        var sourceTimes = new[] { orientPath, alphaPath, corruptPath, cameraPath }.ToDictionary(p => p, p => File.GetLastWriteTimeUtc(p));
+
+        // v4 key depends on stable ImageId + file signature, not on the full path string.
+        var key = ThumbnailService.BuildCacheKey(orient, 480);
+        Equal(key, ThumbnailService.BuildCacheKey(orient with { FilePath = @"Z:\Moved\orientation6.jpg" }, 480), "缩略图键不依赖原图绝对路径（缩略图可随源目录重定位复用）");
+        Assert(key != ThumbnailService.BuildCacheKey(orient with { ModifiedUtcTicks = orient.ModifiedUtcTicks + 1 }, 480), "mtime 变化使缓存键失效");
+        Assert(key != ThumbnailService.BuildCacheKey(orient with { ImageId = Guid.NewGuid() }, 480), "ImageId 不同则键不同");
+        Assert(key != ThumbnailService.BuildCacheKey(orient with { Orientation = 1 }, 480), "方向变化使缓存键失效");
+        Assert(ThumbnailService.GetLegacyCacheKey(orient, 480) != key, "旧 v3 键与新 v4 键不同");
+
+        var cacheDir = Path.Combine(temp.Path, "thumbnails");
+        using var service = new ThumbnailService(cacheDir, ThumbnailService.DefaultMaxDimension, maxConcurrency: 3);
+        var first = await service.GetThumbnailAsync(orient);
+        Assert(first is not null, "方向夹具应生成缩略图");
+        Equal(240, first!.PixelWidth, "旋转后缩略图宽度");
+        Equal(400, first.PixelHeight, "旋转后缩略图高度");
+        AssertNearestColor(PixelAt(first, 55, 95), (35, 100, 220), 55, "旋转后左上=蓝");
+        AssertNearestColor(PixelAt(first, 185, 95), (230, 60, 50), 55, "旋转后右上=红");
+        AssertNearestColor(PixelAt(first, 55, 305), (245, 198, 54), 65, "旋转后左下=黄");
+        AssertNearestColor(PixelAt(first, 185, 305), (40, 175, 85), 60, "旋转后右下=绿");
+
+        var stats1 = await service.GetStatsAsync();
+        Equal(1L, stats1.GeneratedCount, "首次缩略图来自解码");
+        Equal(0L, stats1.DiskHitCount, "首次无磁盘命中");
+        Assert(stats1.DiskFiles >= 1, "缩略图写入磁盘缓存");
+        Equal(0L, stats1.FailureCount, "尚未有失败缩略图");
+        Assert(File.Exists(Path.Combine(cacheDir, ThumbnailService.BuildCacheKey(orient) + ".jpg")), "JPEG 来源使用 .jpg 缓存文件");
+
+        var secondSame = await service.GetThumbnailAsync(orient);
+        Assert(ReferenceEquals(first, secondSame), "同一服务再次请求命中内存 LRU");
+        Assert((await service.GetStatsAsync()).MemoryHitCount >= 1, "内存命中计数增加");
+
+        using var reloaded = new ThumbnailService(cacheDir, ThumbnailService.DefaultMaxDimension, maxConcurrency: 2);
+        var third = await reloaded.GetThumbnailAsync(orient);
+        Assert(third is not null, "新服务实例能从磁盘缓存载入");
+        Equal(240, third!.PixelWidth, "磁盘缓存缩略图宽度");
+        Equal(400, third.PixelHeight, "磁盘缓存缩略图高度");
+        var stats3 = await reloaded.GetStatsAsync();
+        Equal(0L, stats3.GeneratedCount, "磁盘命中不解码原图");
+        Equal(1L, stats3.DiskHitCount, "磁盘命中计数");
+
+        var alphaThumb = await service.GetThumbnailAsync(alpha);
+        Assert(alphaThumb is not null, "透明 PNG 应生成缩略图");
+        Equal(320, alphaThumb!.PixelWidth, "透明 PNG 不放大");
+        Equal(200, alphaThumb.PixelHeight, "透明 PNG 不放大高度");
+        Assert(File.Exists(Path.Combine(cacheDir, ThumbnailService.BuildCacheKey(alpha) + ".png")), "透明 PNG 使用无损 PNG 缓存保留 Alpha");
+        Equal(0, PixelAt(alphaThumb, 3, 3).A, "透明背景 Alpha=0");
+        Equal(255, PixelAt(alphaThumb, 160, 100).A, "主体 Alpha=255");
+        AssertNearestColor(PixelAt(alphaThumb, 160, 100), (255, 224, 158), 15, "PNG 颜色保持");
+
+        var badThumb = await service.GetThumbnailAsync(bad);
+        Assert(badThumb is null, "损坏图片不产生缩略图也不抛出");
+        Equal(1L, (await service.GetStatsAsync()).FailureCount, "失败缩略图计数");
+
+        await service.ClearCacheAsync();
+        var cleared = await service.GetStatsAsync();
+        Equal(0, cleared.DiskFiles, "清理缓存后无缩略图文件");
+        var generatedBefore = cleared.GeneratedCount;
+        var many = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => service.GetThumbnailAsync(orient)));
+        Assert(many.All(t => t is not null), "并发请求均得到缩略图");
+        var afterMany = await service.GetStatsAsync();
+        Equal(generatedBefore + 1, afterMany.GeneratedCount, "相同并发请求合并为一次解码");
+        Equal(1, afterMany.DiskFiles, "清理后仅重新生成一张缩略图");
+
+        // Switching cache directory affects only the selected directory.
+        var dirA = Path.Combine(temp.Path, "dirA");
+        var dirB = Path.Combine(temp.Path, "dirB");
+        using var switchable = new ThumbnailService(dirA, 480, 2);
+        await switchable.GetThumbnailAsync(orient);
+        Assert(Directory.GetFiles(dirA).Length == 1, "首目录有缓存");
+        switchable.SetCacheDirectory(dirB);
+        await switchable.GetThumbnailAsync(alpha);
+        Assert(Directory.GetFiles(dirA).Length == 1 && Directory.GetFiles(dirB).Length == 1, "切换后新生成写往新目录，旧目录保留");
+        Equal(1, (await switchable.GetStatsAsync()).DiskFiles, "统计跟随当前缓存目录");
+        await switchable.ClearCacheAsync();
+        Assert(Directory.GetFiles(dirA).Length == 1 && Directory.GetFiles(dirB).Length == 0, "清理只影响当前缓存目录");
+
+        // Preview pipeline.
+        using var previews = new PreviewService(maxConcurrency: 2);
+        var previewOrient = await previews.GetPreviewAsync(orient, 1100);
+        Assert(previewOrient is not null, "预览服务解码方向夹具");
+        Equal(240, previewOrient!.PixelWidth, "方向夹具预览宽度");
+        Equal(400, previewOrient.PixelHeight, "方向夹具预览高度");
+        var previewCamera = await previews.GetPreviewAsync(camera, 1100);
+        Assert(previewCamera is not null && previewCamera.PixelWidth == 640 && previewCamera.PixelHeight == 400, "小图预览不放大");
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        await ExpectThrowsAnyAsync<OperationCanceledException>(() => previews.GetPreviewAsync(camera, 1100, canceled.Token), "已取消预览请求被取消");
+        Assert(await previews.GetPreviewAsync(bad, 1100) is null, "损坏图片预览返回 null");
+
+        foreach (var path in sourceHashes.Keys)
+        {
+            Equal(sourceHashes[path], HashFile(path), "解码与缓存后原文件字节不变: " + Path.GetFileName(path));
+            Equal(sourceTimes[path], File.GetLastWriteTimeUtc(path), "解码与缓存后原文件修改时间不变: " + Path.GetFileName(path));
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // 6. Library lifecycle with SQLite / stable identity / relink / recovery
+    // -----------------------------------------------------------------
+    private static async Task TestLibraryLifecycle()
+    {
+        using var temp = new TempDirectory("library");
+        var fixtureRoot = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        var phone = Path.Combine(gallery, "phone");
+        var cameraDir = Path.Combine(phone, "DCIM", "Camera");
+        Directory.CreateDirectory(cameraDir);
+        Directory.CreateDirectory(Path.Combine(gallery, "png"));
+        Directory.CreateDirectory(Path.Combine(gallery, "bad"));
+        Directory.CreateDirectory(Path.Combine(gallery, "docs"));
+
+        var cameraCopy = Path.Combine(cameraDir, "IMG_20250816_143200.jpg");
+        var orientationCopy = Path.Combine(phone, "orientation6.jpg");
+        var alphaCopy = Path.Combine(gallery, "png", "alpha.png");
+        var corruptCopy = Path.Combine(gallery, "bad", "corrupt.jpg");
+        File.Copy(Path.Combine(fixtureRoot, "DCIM", "Camera", "IMG_20250816_143200.jpg"), cameraCopy);
+        File.Copy(Path.Combine(fixtureRoot, "orientation6.jpg"), orientationCopy);
+        File.Copy(Path.Combine(fixtureRoot, "alpha.png"), alphaCopy);
+        File.Copy(Path.Combine(fixtureRoot, "corrupt.jpg"), corruptCopy);
+        File.WriteAllText(Path.Combine(gallery, "docs", "notes.txt"), "not an image");
+        var originals = new[] { cameraCopy, orientationCopy, alphaCopy, corruptCopy }.ToDictionary(p => p, p => HashFile(p));
+        var originalTimes = new[] { cameraCopy, orientationCopy, alphaCopy, corruptCopy }.ToDictionary(p => p, p => File.GetLastWriteTimeUtc(p));
+
+        var dataDir = Path.Combine(temp.Path, "data");
+        var paths = new AppPaths(dataDir);
+        var counting = new CountingMetadataReader(new WindowsPropertyMetadataReader());
+        var library = new LibraryService(paths, counting);
+        await library.InitializeAsync();
+        Assert(library.StoreId != Guid.Empty, "首次初始化创建 SQLite 数据区");
+        Assert(File.Exists(paths.CatalogPath), "SQLite 数据库位于 StoreRoot");
+        Assert(StoreDescriptorStore.IsValidStore(paths.StoreRoot), "store.json 与数据库匹配");
+        Equal(0, library.Sources.Count, "空库无来源");
+
+        var progress = new List<ScanProgress>();
+        library.ProgressChanged += p => { lock (progress) progress.Add(p); };
+        var first = await library.AddSourcesAndScanAsync(new[] { gallery });
+        Equal(4, first.TotalFiles, "忽略 txt，索引 4 张（含损坏图片）");
+        Equal(4, first.MetadataRead, "首次读取 4 个元数据");
+        Equal(0, first.ReusedFromIndex, "首次无复用");
+        Equal(1, first.FailedMetadata, "损坏图片元数据失败但不崩溃");
+        Equal(0, first.UnavailableSources, "来源在线");
+        Equal(1, first.SourcesAdded, "新增一个来源");
+        Equal(4, library.Images.Count, "四条图片记录");
+        Equal(4, counting.Calls, "首次每个候选文件读一次元数据");
+        var firstSource = library.SourceRecords.Single();
+        Assert(firstSource.SourceId != Guid.Empty, "来源有稳定 SourceId");
+        Assert(library.Images.All(i => i.ImageId != Guid.Empty && i.SourceId == firstSource.SourceId && !string.IsNullOrWhiteSpace(i.RelativePath)), "图片有稳定 ImageId、SourceId、RelativePath");
+        Equal(4, library.Images.Select(i => i.ImageId).Distinct().Count(), "ImageId 唯一");
+        lock (progress)
+        {
+            Assert(progress.Any(p => p.Phase.Contains("查找")), "报告查找阶段");
+            Assert(progress.Any(p => p.Phase.Contains("校对")), "报告校对阶段");
+            Assert(progress[^1].Phase.Contains("完成") && progress[^1].Processed == 4, "最终进度完成");
+        }
+
+        var idsAfterFirst = library.Images.ToDictionary(i => i.FilePath, i => i.ImageId, StringComparer.OrdinalIgnoreCase);
+        var revisionAfterFirst = library.StoreRevision;
+        var storeId = library.StoreId;
+
+        // While the first instance is alive the store lock is exclusive.
+        var blocked = new LibraryService(paths, new WindowsPropertyMetadataReader());
+        await ExpectThrowsAnyAsync<StoreInUseException>(() => blocked.InitializeAsync(), "同一数据区不允许第二个写者初始化");
+        library.Shutdown();
+
+        // New process-equivalent instance loads SQLite without metadata calls.
+        var counting2 = new CountingMetadataReader(new WindowsPropertyMetadataReader());
+        var library2 = new LibraryService(new AppPaths(dataDir), counting2);
+        await library2.InitializeAsync();
+        Equal(storeId, library2.StoreId, "重新打开得到同一 StoreId");
+        Equal(1, library2.Sources.Count, "来源持久化");
+        Equal(4, library2.Images.Count, "图片记录持久化");
+        Equal(0, counting2.Calls, "从 SQLite 载入不访问元数据读取器");
+
+        var third = new LibraryService(paths, counting2);
+        await ExpectThrowsAnyAsync<StoreInUseException>(() => third.InitializeAsync(), "第二个实例初始化时被独占锁拒绝");
+
+        var unchanged = await library2.RescanAsync();
+        Equal(4, unchanged.TotalFiles, "未变化时仍找到四张");
+        Equal(4, unchanged.ReusedFromIndex, "长度与 mtime 未变则复用 SQLite 记录");
+        Equal(0, unchanged.MetadataRead, "未变化不读元数据");
+        Equal(0, counting2.Calls, "增量扫描不调用元数据读取器");
+        Equal(revisionAfterFirst, library2.StoreRevision, "无内容变化的校对不增加修订号");
+
+        var duplicateAdd = await library2.AddSourcesAndScanAsync(new[] { gallery });
+        Equal(0, duplicateAdd.SourcesAdded, "重复添加同一来源无副作用");
+        Equal(4, library2.Images.Count, "重复添加不产生副本");
+        Equal(0, counting2.Calls, "重复添加不读取元数据");
+
+        // mtime change: same ImageId retained, only that row re-read.
+        File.SetLastWriteTimeUtc(cameraCopy, File.GetLastWriteTimeUtc(cameraCopy).AddMinutes(1));
+        var changed = await library2.RescanAsync();
+        Equal(4, changed.TotalFiles, "修改一张后总数仍为四");
+        Equal(1, changed.MetadataRead, "仅重新读取变化的一张");
+        Equal(3, changed.ReusedFromIndex, "其余三张复用索引");
+        Equal(1, counting2.Calls, "元数据读取仅一次");
+        Equal(idsAfterFirst[cameraCopy], library2.Images.Single(i => i.FilePath == cameraCopy).ImageId, "内容变化保留稳定 ImageId");
+        Equal(File.GetLastWriteTimeUtc(cameraCopy).Ticks, library2.Images.Single(i => i.FilePath == cameraCopy).ModifiedUtcTicks, "记录保存最新 mtime");
+        Assert(library2.StoreRevision > revisionAfterFirst, "内容变化推进修订号");
+
+        // New file then delete it.
+        Directory.CreateDirectory(Path.Combine(gallery, "new"));
+        var newFile = Path.Combine(gallery, "new", "fresh.png");
+        File.Copy(Path.Combine(fixtureRoot, "alpha.png"), newFile);
+        var added = await library2.RescanAsync();
+        Equal(5, added.TotalFiles, "新增文件被索引");
+        Equal(1, added.MetadataRead, "新增文件读取一次");
+        Equal(4, added.ReusedFromIndex, "已有四张复用");
+        Equal(5, library2.Images.Count, "记录变为五条");
+        Equal(2, counting2.Calls, "仅新增文件读取元数据");
+        File.Delete(newFile);
+        var deleted = await library2.RescanAsync();
+        Equal(4, deleted.TotalFiles, "删除源文件后从索引移除");
+        Equal(4, library2.Images.Count, "删除后记录四条");
+        Equal(0, deleted.MetadataRead, "删除无需读取元数据");
+        Equal(2, counting2.Calls, "删除不增加读取次数");
+
+        // Offline source preserves rows and ImageIds.
+        var offlineGallery = gallery + "-offline";
+        Directory.Move(gallery, offlineGallery);
+        var offline = await library2.RescanAsync();
+        Equal(1, offline.UnavailableSources, "识别离线来源");
+        Equal(4, library2.Images.Count, "离线来源保留上次索引");
+        Equal(0, offline.MetadataRead, "离线不对元数据重读");
+        Directory.Move(offlineGallery, gallery);
+        var online = await library2.RescanAsync();
+        Equal(0, online.UnavailableSources, "来源恢复在线");
+        Equal(4, online.ReusedFromIndex, "恢复后全部复用");
+        Equal(2, counting2.Calls, "恢复后未重读元数据");
+
+        // Relink moved source root: same SourceId/ImageId/metadata, zero metadata reads, cache key stays valid.
+        var movedGallery = gallery + "-moved";
+        Directory.Move(gallery, movedGallery);
+        var relink = await library2.RelinkSourceAsync(firstSource.SourceId, movedGallery);
+        Equal(1, relink.SourcesRelocated, "重新定位来源成功");
+        Equal(4, relink.ReusedFromIndex, "重定位按相对路径+签名复用");
+        Equal(0, relink.MetadataRead, "重定位不重读元数据");
+        Equal(2, counting2.Calls, "重定位不调用元数据读取器");
+        Equal(firstSource.SourceId, library2.SourceRecords.Single().SourceId, "重定位保持 SourceId");
+        Assert(library2.Images.All(i => i.FilePath.StartsWith(movedGallery, StringComparison.OrdinalIgnoreCase)), "重定位后解析到新根路径");
+        Equal(idsAfterFirst[cameraCopy], library2.Images.Single(i => i.RelativePath.EndsWith("IMG_20250816_143200.jpg", StringComparison.OrdinalIgnoreCase)).ImageId, "重定位保持 ImageId");
+
+        // Empty/invalid relink must not wipe old data.
+        var emptyFolder = Path.Combine(temp.Path, "empty");
+        Directory.CreateDirectory(emptyFolder);
+        await ExpectThrowsAnyAsync<InvalidOperationException>(
+            () => library2.RelinkSourceAsync(firstSource.SourceId, emptyFolder), "无图片的新根拒绝重新定位");
+        Equal(4, library2.Images.Count, "拒绝后旧记录保持");
+
+        // Overlapping sources de-duplicate; removing parent re-homes subset while preserving ImageIds.
+        var phoneNow = Path.Combine(movedGallery, "phone");
+        var beforeOverlapIds = library2.Images.ToDictionary(i => i.FilePath, i => i.ImageId, StringComparer.OrdinalIgnoreCase);
+        var overlap = await library2.AddSourcesAndScanAsync(new[] { phoneNow });
+        Equal(1, overlap.SourcesAdded, "新增重叠子来源");
+        Equal(2, library2.SourceRecords.Count, "来源为两个");
+        Equal(4, library2.Images.Count, "重叠来源不产生重复照片");
+        var removeParent = await library2.RemoveSourceAndScanAsync(movedGallery);
+        Equal(1, removeParent.SourcesRemoved, "移除根来源");
+        Equal(1, library2.SourceRecords.Count, "保留子来源");
+        Assert(library2.Images.Count is > 0 and < 4, "只剩子来源覆盖的照片");
+        foreach (var image in library2.Images)
+        {
+            Equal(beforeOverlapIds[image.FilePath], image.ImageId, "移除父来源后被覆盖图片保留 ImageId（re-home）");
+        }
+
+        // No remaining source: remove all.
+        var removeChild = await library2.RemoveSourceAndScanAsync(phoneNow);
+        Equal(1, removeChild.SourcesRemoved, "移除最后一个来源");
+        Equal(0, library2.Images.Count, "清空所有记录");
+        Equal(2, counting2.Calls, "移除操作不读取元数据");
+
+        library.Shutdown();
+        library2.Shutdown();
+        foreach (var path in originals.Keys)
+        {
+            var relocatedPath = movedGallery + path[gallery.Length..];
+            Equal(originals[path], HashFile(relocatedPath), "扫描与重定位不改写原图: " + Path.GetFileName(path));
+            if (path != cameraCopy)
+            {
+                Equal(originalTimes[path], File.GetLastWriteTimeUtc(relocatedPath), "未修改文件的 mtime 不变: " + Path.GetFileName(path));
+            }
+        }
+
+        await TestBackupRecoveryAndNewStore(dataDir, fixtureRoot);
+    }
+
+    private static async Task TestBackupRecoveryAndNewStore(string existingDataDir, string fixtureRoot)
+    {
+        using var temp = new TempDirectory("recovery");
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        var camera = Path.Combine(gallery, "a.jpg");
+        var orient = Path.Combine(gallery, "b.jpg");
+        File.Copy(Path.Combine(fixtureRoot, "DCIM", "Camera", "IMG_20250816_143200.jpg"), camera);
+        File.Copy(Path.Combine(fixtureRoot, "orientation6.jpg"), orient);
+        var dataDir = Path.Combine(temp.Path, "data");
+        var paths = new AppPaths(dataDir);
+        var library = new LibraryService(paths, new WindowsPropertyMetadataReader());
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        Equal(2, library.Images.Count, "恢复测试：首次索引两张");
+
+        // Change one file so a second revision + previous backup are created.
+        File.SetLastWriteTimeUtc(camera, File.GetLastWriteTimeUtc(camera).AddMinutes(2));
+        await library.RescanAsync();
+        Assert(File.Exists(paths.PreviousCatalogPath), "内容变化后存在上一版 SQLite 备份");
+        var originalId = library.Images.Single(i => i.FilePath == camera).ImageId;
+        library.Shutdown();
+
+        File.WriteAllBytes(paths.CatalogPath, "corrupted sqlite bytes"u8.ToArray());
+        var recovered = new LibraryService(new AppPaths(dataDir), new WindowsPropertyMetadataReader());
+        await recovered.InitializeAsync();
+        Assert(recovered.RecoveredFromBackup, "主索引损坏时从上一版备份恢复");
+        Assert(!string.IsNullOrWhiteSpace(recovered.StartupRecoveryNotice), "备份恢复有提示");
+        Equal(2, recovered.Images.Count, "恢复后的记录数");
+        Equal(originalId, recovered.Images.Single(i => i.FilePath == camera).ImageId, "恢复后稳定 ImageId 仍一致");
+        Equal(2, recovered.StoreRevision, "恢复的是上一修订版本（首次完整索引后的修订 2）");
+        // A new engine can open the repaired database normally.
+        recovered.Shutdown();
+        var reopened = new LibraryService(new AppPaths(dataDir), new WindowsPropertyMetadataReader());
+        await reopened.InitializeAsync();
+        Equal(2, reopened.Images.Count, "恢复后的数据库可正常再次打开");
+        reopened.Shutdown();
+
+        // Both main and previous missing/corrupt -> explicit StoreCorruptedException, no silent empty library.
+        File.WriteAllBytes(paths.CatalogPath, "not sqlite"u8.ToArray());
+        if (File.Exists(paths.PreviousCatalogPath))
+        {
+            File.WriteAllBytes(paths.PreviousCatalogPath, "not sqlite either"u8.ToArray());
+        }
+
+        var failed = new LibraryService(new AppPaths(dataDir), new WindowsPropertyMetadataReader());
+        await ExpectThrowsAnyAsync<StoreCorruptedException>(() => failed.InitializeAsync(), "无可用备份时进入索引损坏错误");
+        // Lock must have been released after failed initialization.
+        using (StoreLock.Acquire(dataDir))
+        {
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // 8. Single-file sources
+    // -----------------------------------------------------------------
+    private static async Task TestSingleFileSources()
+    {
+        using var temp = new TempDirectory("single-file");
+        var fixtureRoot = FixtureRoot();
+        var mixed = Path.Combine(temp.Path, "mixed");
+        Directory.CreateDirectory(mixed);
+        var camera = Path.Combine(mixed, "camera.jpg");
+        var alpha = Path.Combine(mixed, "alpha.png");
+        var orientation = Path.Combine(mixed, "orientation.jpg");
+        File.Copy(Path.Combine(fixtureRoot, "DCIM", "Camera", "IMG_20250816_143200.jpg"), camera);
+        File.Copy(Path.Combine(fixtureRoot, "alpha.png"), alpha);
+        File.Copy(Path.Combine(fixtureRoot, "orientation6.jpg"), orientation);
+        var hashes = new[] { camera, alpha, orientation }.ToDictionary(p => p, p => HashFile(p));
+        var alphaTime = File.GetLastWriteTimeUtc(alpha);
+        var orientationTime = File.GetLastWriteTimeUtc(orientation);
+
+        var dataDir = Path.Combine(temp.Path, "data");
+        var counting = new CountingMetadataReader(new WindowsPropertyMetadataReader());
+        var library = new LibraryService(new AppPaths(dataDir), counting);
+        await library.InitializeAsync();
+
+        // Adding one file must index ONLY that file, not its same-directory siblings.
+        var first = await library.AddFileSourcesAndScanAsync(new[] { camera });
+        Equal(1, first.SourcesAdded, "单文件添加新增一个来源");
+        Equal(1, first.TotalFiles, "单文件来源只统计所选文件");
+        Equal(1, first.MetadataRead, "单文件首次读取一次元数据");
+        Equal(1, library.Images.Count, "只索引特定的一张图，不自动加入同目录其他图片");
+        var image = library.Images.Single();
+        Equal(Path.GetFullPath(camera), image.FilePath, "单文件记录指向所选文件");
+        Equal("camera.jpg", image.RelativePath, "单文件来源仍保存相对文件名");
+        Equal(1, counting.Calls, "只对所选文件读取元数据");
+        var source = library.SourceRecords.Single();
+        Equal(LibrarySourceKind.File, source.Kind, "来源类型为单文件");
+        Equal(Path.GetFullPath(camera), source.RootPath, "单文件来源根为完整文件路径");
+        Equal("camera.jpg", source.DisplayName, "单文件侧栏显示文件名");
+        var cameraSourceId = source.SourceId;
+        var cameraImageId = image.ImageId;
+
+        var duplicate = await library.AddFileSourcesAndScanAsync(new[] { camera });
+        Equal(0, duplicate.SourcesAdded, "重复添加同一个文件无副作用");
+        Equal(1, library.Images.Count, "重复添加同一文件不产生副本");
+        Equal(1, counting.Calls, "重复添加不读取元数据");
+
+        // Restart-equivalent instance loads the single-file source with zero metadata reads.
+        library.Shutdown();
+        var counting2 = new CountingMetadataReader(new WindowsPropertyMetadataReader());
+        var library2 = new LibraryService(new AppPaths(dataDir), counting2);
+        await library2.InitializeAsync();
+        Equal(1, library2.Images.Count, "重启后单文件来源保留一张");
+        Equal(LibrarySourceKind.File, library2.SourceRecords.Single().Kind, "重启后来源类型保持单文件");
+        Equal(cameraSourceId, library2.SourceRecords.Single().SourceId, "重启后 SourceId 不变");
+        Equal(0, counting2.Calls, "重启载入单文件来源不访问元数据");
+        var unchanged = await library2.RescanAsync();
+        Equal(1, unchanged.ReusedFromIndex, "单文件未变化时复用索引");
+        Equal(0, unchanged.MetadataRead, "单文件未变化时不重读元数据");
+        Equal(0, counting2.Calls, "单文件未变化校对不调用元数据读取器");
+
+        // A sibling can be added explicitly as a second single-file source (still no automatic scan).
+        var second = await library2.AddFileSourcesAndScanAsync(new[] { alpha });
+        Equal(1, second.SourcesAdded, "同目录另一张图需要显式添加");
+        Equal(2, second.TotalFiles, "两个单文件来源共两张，不包含未添加的第三张");
+        Equal(1, second.MetadataRead, "只读取新加入的第二张");
+        Equal(1, second.ReusedFromIndex, "第一张复用");
+        Equal(2, library2.Images.Count, "显式添加第二张后共两张，同目录 orientation 仍未加入");
+        Equal(1, counting2.Calls, "新增第二张后累计仅一次新读取");
+        var alphaSourceId = library2.SourceRecords.Single(s => s.RootPath.EndsWith("alpha.png", StringComparison.OrdinalIgnoreCase)).SourceId;
+        var alphaImageId = library2.Images.Single(i => i.FilePath == Path.GetFullPath(alpha)).ImageId;
+
+        // Rename the explicitly selected file and re-link the single-file source: preserve ImageId without re-reading metadata.
+        var movedCamera = Path.Combine(mixed, "camera-moved.jpg");
+        File.Move(camera, movedCamera);
+        var relinked = await library2.RelinkSourceAsync(cameraSourceId, movedCamera);
+        Equal(1, relinked.SourcesRelocated, "单文件重命名后重新定位成功");
+        Equal(0, relinked.MetadataRead, "重命名但签名一致时单文件重定位不重读元数据");
+        Equal(2, relinked.ReusedFromIndex, "单文件与另一张均复用");
+        Equal(1, counting2.Calls, "单文件重定位不调用元数据读取器");
+        Equal(cameraSourceId, library2.SourceRecords.Single(s => s.SourceId == cameraSourceId).SourceId, "单文件重定位保留 SourceId");
+        Equal("camera-moved.jpg", library2.SourceRecords.Single(s => s.SourceId == cameraSourceId).DisplayName, "单文件重定位更新显示名");
+        var movedImage = library2.Images.Single(i => i.ImageId == cameraImageId);
+        Equal(Path.GetFullPath(movedCamera), movedImage.FilePath, "单文件重定位后路径解析到新文件");
+        Equal("camera-moved.jpg", movedImage.RelativePath, "单文件重定位后相对路径更新");
+
+        // Changing the chosen file's mtime keeps ImageId and re-reads only that single file.
+        File.SetLastWriteTimeUtc(movedCamera, File.GetLastWriteTimeUtc(movedCamera).AddMinutes(1));
+        var changed = await library2.RescanAsync();
+        Equal(1, changed.MetadataRead, "单文件 mtime 变化只重读这一张");
+        Equal(1, changed.ReusedFromIndex, "另一张单文件复用");
+        Equal(2, counting2.Calls, "累计元数据读取两次");
+        Equal(cameraImageId, library2.Images.Single(i => i.SourceId == cameraSourceId).ImageId, "单文件内容变化保留 ImageId");
+
+        // Offline single file keeps its cached record; restoring it reuses without reading.
+        var parkedCamera = Path.Combine(temp.Path, "camera-parked.jpg");
+        File.Move(movedCamera, parkedCamera);
+        var offline = await library2.RescanAsync();
+        Equal(1, offline.UnavailableSources, "单文件不存在时来源离线");
+        Equal(2, library2.Images.Count, "离线单文件保留缓存记录");
+        Equal(2, counting2.Calls, "离线单文件不重读元数据");
+        File.Move(parkedCamera, movedCamera);
+        var restored = await library2.RescanAsync();
+        Equal(0, restored.UnavailableSources, "单文件恢复在线");
+        Equal(2, restored.ReusedFromIndex, "单文件恢复后两张复用");
+        Equal(2, counting2.Calls, "单文件恢复不重读元数据");
+
+        // Adding the containing folder explicitly indexes the sibling orientation; existing file sources keep identity.
+        var addFolder = await library2.AddSourcesAndScanAsync(new[] { mixed });
+        Equal(1, addFolder.SourcesAdded, "显式添加包含目录新增文件夹来源");
+        Equal(3, addFolder.TotalFiles, "同目录三张现在都被索引（第三张来自文件夹来源）");
+        Equal(1, addFolder.MetadataRead, "只有原先未加入的 orientation 读取元数据");
+        Equal(2, addFolder.ReusedFromIndex, "两个单文件来源记录复用");
+        Equal(3, library2.Images.Count, "添加包含目录后三张");
+        Equal(3, counting2.Calls, "累计元数据读取三次");
+        Equal(cameraImageId, library2.Images.Single(i => i.FilePath == Path.GetFullPath(movedCamera)).ImageId, "文件夹加入后单文件相机记录 ImageId 保持");
+
+        // Remove file sources: remaining folder source re-homes those images, preserving ImageIds with zero metadata reads.
+        var removeCameraSource = await library2.RemoveSourceAndScanAsync(movedCamera);
+        Equal(1, removeCameraSource.SourcesRemoved, "移除单文件相机来源");
+        Equal(3, library2.Images.Count, "移除单文件来源后文件夹来源继续覆盖图片");
+        Equal(3, counting2.Calls, "移除单文件来源 re-home 不重读元数据");
+        Equal(cameraImageId, library2.Images.Single(i => i.FilePath == Path.GetFullPath(movedCamera)).ImageId, "移除单文件来源后相机 ImageId re-home 保留");
+        Equal(LibrarySourceKind.Folder, library2.SourceRecords.Single(s => s.SourceId == library2.Images.Single(i => i.FilePath == Path.GetFullPath(movedCamera)).SourceId).Kind, "re-home 后归属文件夹来源");
+
+        var removeAlphaSource = await library2.RemoveSourceAndScanAsync(alpha);
+        Equal(1, removeAlphaSource.SourcesRemoved, "移除单文件 alpha 来源");
+        Equal(3, library2.Images.Count, "移除第二张单文件来源后仍三张");
+        Equal(3, counting2.Calls, "移除第二张单文件来源 re-home 不重读元数据");
+        Equal(alphaImageId, library2.Images.Single(i => i.FilePath == Path.GetFullPath(alpha)).ImageId, "alpha ImageId re-home 保留");
+        Equal(1, library2.SourceRecords.Count, "仅剩文件夹来源");
+
+        var removeFolder = await library2.RemoveSourceAndScanAsync(mixed);
+        Equal(1, removeFolder.SourcesRemoved, "移除最后的文件夹来源");
+        Equal(0, library2.Images.Count, "移除最后来源后没有记录");
+        Equal(3, counting2.Calls, "移除最后来源不读取元数据");
+        library2.Shutdown();
+
+        Equal(hashes[camera], HashFile(movedCamera), "单文件添加/重命名/离线/移除后原图字节不变");
+        Equal(hashes[alpha], HashFile(alpha), "同目录 alpha 原图字节不变");
+        Equal(hashes[orientation], HashFile(orientation), "文件夹加入后 orientation 原图字节不变");
+        Equal(alphaTime, File.GetLastWriteTimeUtc(alpha), "alpha mtime 不变");
+        Equal(orientationTime, File.GetLastWriteTimeUtc(orientation), "orientation mtime 不变");
+    }
+
+    // -----------------------------------------------------------------
+    // 9. Remove images from the library only (right-click delete backend)
+    // -----------------------------------------------------------------
+    private static async Task TestRemoveImages()
+    {
+        using var temp = new TempDirectory("remove-images");
+        var fixtureRoot = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        var sub = Path.Combine(gallery, "sub");
+        Directory.CreateDirectory(sub);
+        var rootA = Path.Combine(gallery, "a.jpg");
+        var rootB = Path.Combine(gallery, "b.png");
+        var nested = Path.Combine(sub, "nested.jpg");
+        var singleDir = Path.Combine(temp.Path, "single");
+        Directory.CreateDirectory(singleDir);
+        var solo = Path.Combine(singleDir, "solo.jpg");
+        File.Copy(Path.Combine(fixtureRoot, "DCIM", "Camera", "IMG_20250816_143200.jpg"), rootA);
+        File.Copy(Path.Combine(fixtureRoot, "alpha.png"), rootB);
+        File.Copy(Path.Combine(fixtureRoot, "orientation6.jpg"), nested);
+        File.Copy(Path.Combine(fixtureRoot, "DCIM", "Camera", "IMG_20250816_143200.jpg"), solo);
+        var allFiles = new[] { rootA, rootB, nested, solo };
+        var hashes = allFiles.ToDictionary(p => p, p => HashFile(p));
+        var times = allFiles.ToDictionary(p => p, p => File.GetLastWriteTimeUtc(p));
+
+        var counting = new CountingMetadataReader(new WindowsPropertyMetadataReader());
+        var library = new LibraryService(new AppPaths(Path.Combine(temp.Path, "data")), counting);
+        await library.InitializeAsync();
+        var addRoot = await library.AddSourcesAndScanAsync(new[] { gallery });
+        Equal(3, addRoot.TotalFiles, "含子目录共 3 张");
+        var addSub = await library.AddSourcesAndScanAsync(new[] { sub });
+        Equal(1, addSub.SourcesAdded, "添加重叠的子目录来源");
+        Equal(3, library.Images.Count, "重叠来源不重复索引");
+        Equal(0, addSub.MetadataRead, "重叠来源添加不读新元数据");
+        var nestedRecord = library.Images.Single(i => i.FilePath == Path.GetFullPath(nested));
+        var nestedId = nestedRecord.ImageId;
+        var revisionBefore = library.StoreRevision;
+
+        // Delete an image covered by BOTH a folder root and an overlapping sub-folder source.
+        await library.RemoveImageAsync(nestedId);
+        Equal(2, library.Images.Count, "删除只移除选中的图片");
+        Assert(library.Images.All(i => i.ImageId != nestedId), "被删 ImageId 不再出现");
+        Assert(File.Exists(nested), "删除图库图片不删除原文件");
+        Assert(library.StoreRevision > revisionBefore, "删除推进索引修订号");
+        Equal(2, library.SourceRecords.Count, "文件夹删除不删除来源本身");
+
+        var callsBeforeRescan = counting.Calls;
+        var rescan = await library.RescanAsync();
+        Equal(2, library.Images.Count, "F5 校对后已删除图片不复发（根/重叠来源都已排除）");
+        Equal(2, rescan.TotalFiles, "被排除文件不计入扫描候选");
+        Equal(0, rescan.MetadataRead, "排除文件不读元数据");
+        Equal(callsBeforeRescan, counting.Calls, "校对未调用元数据读取器");
+
+        // New instance: exclusions are persisted and still suppress that photo.
+        library.Shutdown();
+        var counting2 = new CountingMetadataReader(new WindowsPropertyMetadataReader());
+        var library2 = new LibraryService(new AppPaths(Path.Combine(temp.Path, "data")), counting2);
+        await library2.InitializeAsync();
+        Equal(2, library2.Images.Count, "重开后仍为删除后的两张");
+        Equal(0, counting2.Calls, "重开读取索引不读原图元数据");
+        var unchanged = await library2.RescanAsync();
+        Equal(2, library2.Images.Count, "重开后未变化校对仍不恢复已删除图片");
+        Equal(2, unchanged.TotalFiles, "重开后扫描候选仍排除该图");
+        Equal(0, unchanged.MetadataRead, "扫描候选只剩未变化的两张复用");
+        Equal(0, counting2.Calls, "恢复后的排除记录不触发元数据读取");
+
+        // Removing sources clears their exclusions; adding the folder again restores all photos.
+        await library2.RemoveSourceAndScanAsync(gallery);
+        Equal(0, library2.Images.Count, "移除父来源后，重叠子来源中被排除的 nested 仍不出现");
+        Equal(1, library2.SourceRecords.Count, "仅剩子来源");
+        await library2.RemoveSourceAndScanAsync(sub);
+        Equal(0, library2.SourceRecords.Count, "删除所有来源");
+        Equal(0, library2.Images.Count, "无来源无图片记录");
+        var readdedFolder = await library2.AddSourcesAndScanAsync(new[] { gallery });
+        Equal(1, readdedFolder.SourcesAdded, "重新添加文件夹来源");
+        Equal(3, library2.Images.Count, "删除来源后排除记录级联清除，重新添加可恢复全部三张");
+        Equal(3, counting2.Calls, "重新扫描重新读取三张元数据");
+
+        // Single-file source: deleting its only photo removes that source too and never the file.
+        var addSolo = await library2.AddFileSourcesAndScanAsync(new[] { solo });
+        Equal(1, addSolo.SourcesAdded, "添加单文件来源");
+        Equal(4, library2.Images.Count, "文件夹 3 张 + 单文件 1 张");
+        var soloRecord = library2.Images.Single(i => i.FilePath == Path.GetFullPath(solo));
+        var soloSourceId = library2.SourceRecords.Single(s => s.RootPath == Path.GetFullPath(solo)).SourceId;
+        var callsAfterAddSolo = counting2.Calls;
+        await library2.RemoveImageAsync(soloRecord.ImageId);
+        Equal(3, library2.Images.Count, "删除单文件照片后剩三张");
+        Assert(library2.SourceRecords.All(s => s.SourceId != soloSourceId), "单文件来源随唯一照片删除");
+        Assert(File.Exists(solo), "删除单文件来源不删除原文件");
+        var afterSolo = await library2.RescanAsync();
+        Equal(3, library2.Images.Count, "删除单文件来源后校对不重新生成");
+        Equal(callsAfterAddSolo, counting2.Calls, "删除单文件来源后无新元数据读取");
+
+        var readdSolo = await library2.AddFileSourcesAndScanAsync(new[] { solo });
+        Equal(1, readdSolo.SourcesAdded, "被删除的单文件可重新显式添加");
+        Equal(4, library2.Images.Count, "重新添加单文件恢复四张");
+        Assert(library2.Images.Single(i => i.FilePath == Path.GetFullPath(solo)).ImageId != soloRecord.ImageId,
+            "删除后重新添加的单文件得到新的 ImageId");
+
+        // Delete a folder-sourced photo by ImageId; rescan still skips it.
+        var rootARecord = library2.Images.Single(i => i.FilePath == Path.GetFullPath(rootA));
+        var callsBeforeRootDelete = counting2.Calls;
+        await library2.RemoveImageAsync(rootARecord.ImageId);
+        Equal(3, library2.Images.Count, "删除文件夹来源单张后剩三张");
+        Assert(library2.Images.All(i => i.FilePath != Path.GetFullPath(rootA)), "指定文件夹图片已不在图库");
+        await library2.RescanAsync();
+        Equal(3, library2.Images.Count, "再次校对不恢复已删除的文件夹图片");
+        Equal(callsBeforeRootDelete, counting2.Calls, "删除与再次校对未新增元数据读取");
+        Assert(File.Exists(rootA), "删除文件夹图片仍保留原文件");
+
+        library2.Shutdown();
+        foreach (var file in allFiles)
+        {
+            Equal(hashes[file], HashFile(file), "删除图库记录/排除扫描后原图 SHA-256 不变: " + Path.GetFileName(file));
+            Equal(times[file], File.GetLastWriteTimeUtc(file), "删除图库记录/排除扫描后原图 mtime 不变: " + Path.GetFileName(file));
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // 10. Tag library, manual override, AI write-back, JSON interface
+    // -----------------------------------------------------------------
+    private static async Task TestTagSystem()
+    {
+        using var temp = new TempDirectory("tags");
+        var fixtures = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        var pathA = Path.Combine(gallery, "a.jpg");
+        var pathB = Path.Combine(gallery, "b.jpg");
+        var pathC = Path.Combine(gallery, "c.png");
+        File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), pathA);
+        File.Copy(Path.Combine(fixtures, "orientation6.jpg"), pathB);
+        File.Copy(Path.Combine(fixtures, "alpha.png"), pathC);
+        var hashes = new[] { pathA, pathB, pathC }.ToDictionary(p => p, p => HashFile(p));
+
+        var reader = new CountingMetadataReader(new WindowsPropertyMetadataReader());
+        var library = new LibraryService(new AppPaths(Path.Combine(temp.Path, "data")), reader);
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        Equal(3, library.Images.Count, "标签测试图库有 3 张");
+
+        // 1) Built-in typed tag library: every type has exactly one none value.
+        var tagLib = library.TagLibrary;
+        Equal(BuiltInTagLibrary.Version, tagLib.Version, "标签库版本为内置配置版本");
+        Equal(12, tagLib.Types.Count, "默认标签库有 2 个单选 + 10 个多选共 12 个类型");
+        var contentType = tagLib.FindType("content") ?? throw new TestFailureException("缺少 content 类型");
+        var closeupType = tagLib.FindType("closeup") ?? throw new TestFailureException("缺少 closeup 类型");
+        var ratingType = tagLib.FindType("rating") ?? throw new TestFailureException("缺少 rating 类型");
+        Equal("内容", contentType.Name, "content 类型名称");
+        Equal("人物特写", closeupType.Name, "closeup 类型名称");
+        Equal(1, contentType.Values.Count(v => v.IsNone), "内容类型恰有一个无属性");
+        Equal(1, closeupType.Values.Count(v => v.IsNone), "人物特写类型恰有一个无属性");
+        Equal("无法判断", contentType.NoneValue.Name, "内容无属性名称");
+        Equal("无", closeupType.NoneValue.Name, "特写无属性名称");
+        Assert(contentType.FindValue("photo") is not null && contentType.FindValue("illustration") is not null &&
+               contentType.FindValue("anime_frame") is not null && contentType.FindValue("game_cg") is not null &&
+               contentType.FindValue("comic") is not null && contentType.FindValue("sketch") is not null &&
+               contentType.FindValue("render_3d") is not null && contentType.FindValue("ui_screenshot") is not null &&
+               contentType.FindValue("meme") is not null && contentType.FindValue("text") is not null,
+            "升级后的内容类型包含全部新画面形态");
+        Assert(closeupType.FindValue("foot") is not null && closeupType.FindValue("hand") is not null &&
+               closeupType.FindValue("chest") is not null && closeupType.FindValue("no_closeup") is not null,
+            "人物特写类型包含足部/手部/胸部/无明显特写");
+        Assert(new[] { "legs", "thighs", "hips", "armpits", "navel" }.All(k => closeupType.FindValue(k) is not null),
+            "人物特写扩展包含腿部/大腿/臀部/腋下/肚脐");
+        Equal("内容分级", ratingType.Name, "rating 类型名称");
+        Assert(ratingType.FindValue("general") is not null && ratingType.FindValue("suggestive") is not null &&
+               ratingType.FindValue("explicit") is not null && ratingType.NoneValue.Name == "无法判断",
+            "rating 包含全年龄/色图/黄图以及无法判断");
+        Assert(!contentType.MultiSelect && closeupType.MultiSelect && !ratingType.MultiSelect,
+            "v4 中 content/rating 仍单选，closeup 改为多选");
+        var multiExpect = new Dictionary<string, int>
+        {
+            ["closeup"] = 9, ["foot_decor"] = 17, ["outfit"] = 28, ["accessories"] = 17,
+            ["character_features"] = 9, ["pose_action"] = 23, ["props"] = 14, ["scene"] = 21,
+            ["theme"] = 17, ["adult_elements"] = 22
+        };
+        foreach (var (key, positiveCount) in multiExpect)
+        {
+            var multiType = tagLib.FindType(key) ?? throw new TestFailureException("缺少内置多选类型 " + key);
+            Assert(multiType.MultiSelect, $"内置 {key} 为多选");
+            Equal(positiveCount + 1, multiType.Values.Count, $"内置 {key} 的 positive + none 值数");
+            Equal(1, multiType.Values.Count(v => v.IsNone), $"内置 {key} 恰有一个无属性");
+            Assert(multiType.NameEn.Length > 0 && multiType.Values.All(v => v.NameEn.Length > 0), $"内置 {key} 中英文名完整");
+            Assert(multiType.Description.Contains("多选", StringComparison.Ordinal), $"内置 {key} 的 AI 说明含多选规则");
+        }
+        Assert(tagLib.FindType("outfit")!.FindValue("sailor_uniform") is not null &&
+               tagLib.FindType("outfit")!.FindValue("military_uniform") is not null &&
+               tagLib.FindType("outfit")!.FindValue("magical_girl") is not null, "outfit 包含 P0 服装值");
+        var accessories = tagLib.FindType("accessories")!;
+        Assert(accessories.FindValue("glasses") is not null && accessories.FindValue("blindfold") is not null &&
+               accessories.FindValue("gloves") is not null, "accessories 包含头部/眼部/手部配饰值");
+        Assert(new[] { "stockings", "thighhighs", "pantyhose", "garter_belt", "boots", "high_heels" }
+            .All(k => accessories.FindValue(k) is null), "原 accessories 的袜类/丝袜/吊袜带/鞋履值已迁移到 foot_decor");
+        var footDecor = tagLib.FindType("foot_decor")!;
+        Equal("足部装饰", footDecor.Name, "foot_decor 中文名");
+        Equal("Footwear & hosiery", footDecor.NameEn, "foot_decor 英文名");
+        Assert(new[] { "cotton_socks", "black_stockings", "white_stockings", "other_color_stockings", "thighhighs",
+                "garter_belt", "tabi_socks", "barefoot", "high_heels", "mary_janes", "loafers", "sneakers",
+                "boots", "sandals", "slippers", "japanese_sandals", "other_shoes" }
+            .All(k => footDecor.FindValue(k) is not null), "foot_decor 包含棉袜/黑丝/白丝/其他颜色丝袜/裸足与各类鞋等 17 个正选值");
+        Assert(footDecor.FindValue("cotton_socks")!.Name == "棉袜" && footDecor.FindValue("black_stockings")!.Name == "黑丝" &&
+               footDecor.FindValue("white_stockings")!.Name == "白丝" &&
+               footDecor.FindValue("other_color_stockings")!.Name == "其他颜色丝袜" &&
+               footDecor.FindValue("barefoot")!.Name == "裸足", "foot_decor 用户指定中文值齐全");
+        Assert(new[] { "foot", "hand", "chest", "legs", "thighs", "hips", "armpits", "navel" }
+            .All(k => closeupType.FindValue(k) is not null) && closeupType.Description.Contains("多选", StringComparison.Ordinal),
+            "closeup 保留全部身体特写值且说明为多选");
+        Assert(tagLib.FindType("character_features")!.FindValue("animal_ears") is not null &&
+               tagLib.FindType("character_features")!.FindValue("mechanical_parts") is not null, "character_features 包含角色特征值");
+        Assert(tagLib.FindType("pose_action")!.FindValue("looking_at_viewer") is not null &&
+               tagLib.FindType("pose_action")!.FindValue("peace_sign") is not null, "pose_action 包含姿势动作值");
+        Assert(tagLib.FindType("props")!.FindValue("sword") is not null &&
+               tagLib.FindType("props")!.FindValue("umbrella") is not null, "props 包含道具值");
+        Assert(tagLib.FindType("scene")!.FindValue("sunset") is not null &&
+               tagLib.FindType("scene")!.FindValue("abstract_background") is not null, "scene 包含场景元素值");
+        Assert(tagLib.FindType("theme")!.FindValue("cyberpunk") is not null &&
+               tagLib.FindType("theme")!.FindValue("historical") is not null, "theme 包含 P1 主题值");
+        Assert(tagLib.FindType("adult_elements")!.FindValue("bondage") is not null &&
+               tagLib.FindType("adult_elements")!.FindValue("ahegao") is not null &&
+               tagLib.FindType("adult_elements")!.FindValue("tentacles") is not null, "adult_elements 包含 P1 成人元素值");
+        Equal(0, library.TagAssignments.Count, "初始没有显式标签（界面按类型的无属性显示）");
+
+        var photoId = contentType.FindValue("photo")!.ValueId;
+        var animationId = contentType.FindValue("illustration")!.ValueId;
+        var screenshotId = contentType.FindValue("ui_screenshot")!.ValueId;
+        var closeupFootId = closeupType.FindValue("foot")!.ValueId;
+        var closeupHandId = closeupType.FindValue("hand")!.ValueId;
+        var closeupChestId = closeupType.FindValue("chest")!.ValueId;
+        var closeupNoneId = closeupType.NoneValue.ValueId;
+        var a = library.Images.Single(i => i.FilePath == Path.GetFullPath(pathA));
+        var b = library.Images.Single(i => i.FilePath == Path.GetFullPath(pathB));
+        var c = library.Images.Single(i => i.FilePath == Path.GetFullPath(pathC));
+
+        // 2) Manual tags are Override; manual "无" is a valid explicit override too.
+        var manualContent = await library.SetImageTagAsync(a.ImageId, contentType.TypeId, photoId);
+        Assert(manualContent.IsManual && manualContent.ValueId == photoId, "a 内容=照片 人工");
+        var manualNone = await library.SetImageTagAsync(b.ImageId, closeupType.TypeId, closeupNoneId);
+        Assert(manualNone.IsManual && manualNone.ValueId == closeupNoneId, "b 人物特写=无 人工，可显式覆盖");
+        await library.SetImageTagAsync(b.ImageId, contentType.TypeId, screenshotId);
+        Equal(3, library.TagAssignments.Count, "人工标签写入 3 条");
+        Equal(3, library.TagAssignments.Count(t => t.IsManual), "三条均为人工来源");
+        Assert(library.TagAssignments.All(t => t.AssignedUtcTicks > 0), "人工标签有时间戳");
+
+        // 3) AI suggestions fill unassigned types, never overwrite manual ones.
+        var suggestions = new[]
+        {
+            new TagSuggestion(a.ImageId, "content", "illustration", 0.7), // manual override => skip
+            new TagSuggestion(a.ImageId, "closeup", "foot", 0.83),       // apply
+            new TagSuggestion(b.ImageId, "content", "photo", 0.9),       // manual override => skip
+            new TagSuggestion(b.ImageId, "closeup", "foot", 0.9),        // manual none override => skip
+            new TagSuggestion(a.ImageId, "unknown_type", "foot", 0.5),   // unknown => count
+            new TagSuggestion(Guid.NewGuid(), "content", "photo", 0.5)   // unknown image => count
+        };
+        var aiResult = await library.ApplyAiTagSuggestionsAsync(suggestions);
+        Equal(1, aiResult.AppliedCount, "AI 只应用未被人工 Override 的类型");
+        Equal(3, aiResult.SkippedManualCount, "AI 遇到 3 个 manual Override 类型全部跳过");
+        Equal(2, aiResult.UnknownCount, "未知类型/未知图片计数且不抛异常");
+        Equal(0, aiResult.Errors.Count, "AI 应用无错误列表");
+        var aContentAfterAi = library.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == contentType.TypeId);
+        Equal(photoId, aContentAfterAi.ValueId, "a 内容人工照片未被 AI animation 覆盖");
+        Assert(aContentAfterAi.IsManual, "a 内容仍为人工来源");
+        var aCloseupAfterAi = library.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == closeupType.TypeId);
+        Equal(closeupFootId, aCloseupAfterAi.ValueId, "AI 为 a 填充足部");
+        Assert(aCloseupAfterAi.IsAi, "a 特写来源为 AI");
+        Near(0.83, aCloseupAfterAi.Confidence ?? double.NaN, 1e-9, "AI 置信度保存");
+        Equal(screenshotId, library.TagAssignments.Single(t => t.ImageId == b.ImageId && t.TypeId == contentType.TypeId).ValueId,
+            "b 内容人工截图未被 AI photo 覆盖");
+        Equal(closeupNoneId, library.TagAssignments.Single(t => t.ImageId == b.ImageId && t.TypeId == closeupType.TypeId).ValueId,
+            "b 特写人工无未被 AI foot 覆盖");
+        Assert(library.TagAssignments.All(t => t.ImageId != c.ImageId), "没有 AI 建议的 c 不生成显式标签（默认无）");
+
+        // 4) A second AI pass may replace earlier AI values, still never manual ones; manual after AI also overrides.
+        var secondAi = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(a.ImageId, "closeup", "chest", 1.7),
+            new TagSuggestion(b.ImageId, "content", "illustration", 0.4),
+            new TagSuggestion(c.ImageId, "content", "ui_screenshot", -0.2)
+        });
+        Equal(2, secondAi.AppliedCount, "第二遍 AI 更新 a 特写并填充 c 内容");
+        Equal(1, secondAi.SkippedManualCount, "第二遍仍跳过 b 内容人工 Override");
+        var aCloseupAi2 = library.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == closeupType.TypeId);
+        Equal(closeupChestId, aCloseupAi2.ValueId, "AI 可替换自己的旧值");
+        Near(1.0, aCloseupAi2.Confidence ?? double.NaN, 1e-9, "AI 置信度限制在 0..1");
+        var cContent = library.TagAssignments.Single(t => t.ImageId == c.ImageId && t.TypeId == contentType.TypeId);
+        Equal(screenshotId, cContent.ValueId, "c 内容由 AI 标记为截图");
+        Near(0.0, cContent.Confidence ?? double.NaN, 1e-9, "负置信度限制为 0");
+        var manualAfterAi = await library.SetImageTagAsync(a.ImageId, closeupType.TypeId, closeupHandId);
+        Assert(manualAfterAi.IsManual && manualAfterAi.ValueId == closeupHandId, "AI 标签后人工选择手部成为 Override");
+        var blockedAgain = await library.ApplyAiTagSuggestionsAsync(new[] { new TagSuggestion(a.ImageId, "closeup", "foot", 0.99) });
+        Equal(0, blockedAgain.AppliedCount, "人工覆盖后 AI 不再改写 a 特写");
+        Equal(1, blockedAgain.SkippedManualCount, "人工覆盖的 a 特写被跳过");
+        Equal(closeupHandId, library.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == closeupType.TypeId).ValueId,
+            "a 特写保持人工手部");
+
+        // 5) Persistence across restart; manual flags and confidence remain.
+        library.Shutdown();
+        var reopened = new LibraryService(new AppPaths(Path.Combine(temp.Path, "data")), new WindowsPropertyMetadataReader());
+        await reopened.InitializeAsync();
+        Equal(tagLib.Version, reopened.TagLibrary.Version, "重开后标签库版本保持");
+        Equal(12, reopened.TagLibrary.Types.Count, "重开后标签类型保持 12 个");
+        Equal(library.TagAssignments.Count, reopened.TagAssignments.Count, "重开后标签分配数量保持");
+        Assert(reopened.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == closeupType.TypeId).IsManual,
+            "重开后 a 特写仍为人工 Override");
+        Assert(reopened.TagAssignments.Single(t => t.ImageId == c.ImageId && t.TypeId == contentType.TypeId).IsAi,
+            "重开后 c 内容仍为 AI");
+        Near(0.0, reopened.TagAssignments.Single(t => t.ImageId == c.ImageId && t.TypeId == contentType.TypeId).Confidence ?? double.NaN,
+            1e-9, "AI 置信度持久化（负值夹到 0）");
+
+        // 6) Removing an image/source cascades its tag assignments but keeps tags of other photos.
+        var beforeCount = reopened.TagAssignments.Count;
+        var aAssignmentCount = reopened.TagAssignments.Count(t => t.ImageId == a.ImageId);
+        await reopened.RemoveImageAsync(a.ImageId);
+        Equal(beforeCount - aAssignmentCount, reopened.TagAssignments.Count, "删除图片时其标签分配级联移除");
+        Assert(reopened.TagAssignments.All(t => t.ImageId != a.ImageId), "被删图片的标签全部消失");
+        Assert(reopened.TagAssignments.Any(t => t.ImageId == b.ImageId), "其他图片的标签保留");
+        reopened.Shutdown();
+
+        // 7) JSON AI interface: export tag library + images, parse/validate result, apply respecting manual.
+        var jsonData = Path.Combine(temp.Path, "json-data");
+        var jsonLibrary = new LibraryService(new AppPaths(jsonData), new WindowsPropertyMetadataReader());
+        await jsonLibrary.InitializeAsync();
+        await jsonLibrary.AddSourcesAndScanAsync(new[] { gallery });
+        var jsonA = jsonLibrary.Images.Single(i => i.FilePath == Path.GetFullPath(pathA));
+        var jsonB = jsonLibrary.Images.Single(i => i.FilePath == Path.GetFullPath(pathB));
+        var jContent = jsonLibrary.TagLibrary.FindType("content")!;
+        var jCloseup = jsonLibrary.TagLibrary.FindType("closeup")!;
+        await jsonLibrary.SetImageTagAsync(jsonA.ImageId, jContent.TypeId, jContent.FindValue("photo")!.ValueId);
+
+        var job = TaggingJobCodec.CreateJob(jsonLibrary, new DateTimeOffset(2026, 12, 18, 19, 0, 0, TimeSpan.FromHours(8)));
+        Equal("MeowGallery.TagJob", job.Kind, "导出任务 kind");
+        Equal(BuiltInTagLibrary.Version, job.LibraryVersion, "导出任务携带标签库版本");
+        Equal(12, job.Types.Count, "导出任务携带全部 12 个标签类型");
+        Equal(3, job.Images.Count, "导出任务携带所有图片");
+        Assert(job.Types.All(t => t.Values.Count(v => v.IsNone) == 1), "导出每个类型都含无属性");
+        var exportedA = job.Images.Single(i => i.ImageId == jsonA.ImageId.ToString("N"));
+        Equal(jsonA.FilePath, exportedA.Path, "导出图片带可读取的完整路径");
+        Equal(jsonA.Width, exportedA.Width, "导出图片带宽高");
+        Assert(exportedA.ExistingTags.Count == 1 && exportedA.ExistingTags[0].Type == "content" &&
+               exportedA.ExistingTags[0].Value == "photo" && exportedA.ExistingTags[0].Source == "manual",
+            "导出图片携带现有人工 Override 标签");
+        var jobJson = JsonSerializer.Serialize(job, TaggingJobCodec.JsonOptions);
+        var roundTripJob = JsonSerializer.Deserialize<TaggingJobDocument>(jobJson, TaggingJobCodec.JsonOptions)!;
+        Equal(3, roundTripJob.Images.Count, "任务 JSON 序列化/反序列化往返");
+        Assert(roundTripJob.Types.Any(t => t.Key == "content" &&
+                                          t.Values.Any(v => v.Key == "photo" && v.Name == "照片" && !v.IsNone)),
+            "任务 JSON 标签类型/值/中文名可读");
+
+        var resultDocument = new TaggingResultDocument
+        {
+            SchemaVersion = 1,
+            LibraryVersion = job.LibraryVersion,
+            Items = new List<TaggingResultItem>
+            {
+                new()
+                {
+                    ImageId = jsonA.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry>
+                    {
+                        new() { Type = "content", Value = "illustration", Confidence = 0.8 }, // manual photo override
+                        new() { Type = "closeup", Value = "foot", Confidence = 0.86 }
+                    }
+                },
+                new()
+                {
+                    ImageId = jsonB.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry>
+                    {
+                        new() { Type = "content", Value = "ui_screenshot", Confidence = 0.91 },
+                        new() { Type = "closeup", Value = "none", Confidence = 0.99 }
+                    }
+                }
+            }
+        };
+        var resultJson = JsonSerializer.Serialize(resultDocument, TaggingJobCodec.JsonOptions);
+        var roundTripResult = JsonSerializer.Deserialize<TaggingResultDocument>(resultJson, TaggingJobCodec.JsonOptions)!;
+        var parseErrors = new List<string>();
+        var parsedSuggestions = TaggingJobCodec.ToSuggestions(roundTripResult, jsonLibrary.TagLibrary, parseErrors);
+        Equal(0, parseErrors.Count, "合法 AI 结果 JSON 校验通过");
+        Equal(4, parsedSuggestions.Count, "合法结果解析出 4 条类型/值建议");
+        var jsonApplied = await jsonLibrary.ApplyAiTagSuggestionsAsync(parsedSuggestions);
+        Equal(3, jsonApplied.AppliedCount, "JSON 接口回写应用 3 条（人工内容 Override 被跳过）");
+        Equal(1, jsonApplied.SkippedManualCount, "JSON 接口尊重人工 Override");
+        Equal(0, jsonApplied.UnknownCount, "合法结果没有未知建议");
+        var jsonAContent = jsonLibrary.TagAssignments.Single(t => t.ImageId == jsonA.ImageId && t.TypeId == jContent.TypeId);
+        Equal(jContent.FindValue("photo")!.ValueId, jsonAContent.ValueId, "JSON 回写不覆盖人工照片");
+        Assert(jsonAContent.IsManual, "JSON 回写后人工来源保持");
+        Equal(jCloseup.FindValue("foot")!.ValueId,
+            jsonLibrary.TagAssignments.Single(t => t.ImageId == jsonA.ImageId && t.TypeId == jCloseup.TypeId).ValueId,
+            "JSON 回写 AI 标记足部");
+        Equal(jContent.FindValue("ui_screenshot")!.ValueId,
+            jsonLibrary.TagAssignments.Single(t => t.ImageId == jsonB.ImageId && t.TypeId == jContent.TypeId).ValueId,
+            "JSON 回写 AI 标记截图");
+        Equal(jCloseup.NoneValue.ValueId,
+            jsonLibrary.TagAssignments.Single(t => t.ImageId == jsonB.ImageId && t.TypeId == jCloseup.TypeId).ValueId,
+            "JSON 回写 AI 标记特写无");
+
+        var badValue = new TaggingResultDocument
+        {
+            SchemaVersion = 1, LibraryVersion = job.LibraryVersion,
+            Items = new List<TaggingResultItem>
+            {
+                new()
+                {
+                    ImageId = jsonA.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry> { new() { Type = "content", Value = "not_a_value" } }
+                }
+            }
+        };
+        var badErrors = new List<string>();
+        var badSuggestions = TaggingJobCodec.ToSuggestions(badValue, jsonLibrary.TagLibrary, badErrors);
+        Assert(badErrors.Count > 0 && badSuggestions.Count == 0, "未知标签值校验失败且不返回部分建议");
+        var mismatch = new TaggingResultDocument { SchemaVersion = 1, LibraryVersion = "other-version" };
+        var mismatchErrors = new List<string>();
+        _ = TaggingJobCodec.ToSuggestions(mismatch, jsonLibrary.TagLibrary, mismatchErrors);
+        Assert(mismatchErrors.Count > 0, "标签库版本不一致被拒绝");
+        jsonLibrary.Shutdown();
+
+        // 8) Pristine builtin-v1 libraries auto-upgrade to the current builtin-v4 on the next
+        // LibraryService initialization; custom libraries are not touched. Old labels expire.
+        var legacyUpgradePaths = new AppPaths(Path.Combine(temp.Path, "legacy-builtin-upgrade-data"));
+        var legacyLibrary = new LibraryService(legacyUpgradePaths, new WindowsPropertyMetadataReader());
+        await legacyLibrary.InitializeAsync();
+        await legacyLibrary.AddSourcesAndScanAsync(new[] { gallery });
+        await legacyLibrary.ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLegacyV1Library(), BuiltInTagLibrary.LegacyV1Version);
+        Equal(BuiltInTagLibrary.LegacyV1Version, legacyLibrary.TagLibrary.Version, "测试准备：降为内置 builtin-v1");
+        Equal(2, legacyLibrary.TagLibrary.Types.Count, "builtin-v1 有两个内置类型");
+        var legacyContent = legacyLibrary.TagLibrary.FindType("content")!;
+        var legacyA = legacyLibrary.Images.Single(i => i.FilePath == Path.GetFullPath(pathA));
+        var legacyManual = await legacyLibrary.SetImageTagAsync(legacyA.ImageId, legacyContent.TypeId,
+            legacyContent.FindValue("photo")!.ValueId);
+        legacyLibrary.Shutdown();
+
+        var upgradedLibrary = new LibraryService(legacyUpgradePaths, new WindowsPropertyMetadataReader());
+        await upgradedLibrary.InitializeAsync();
+        Equal(BuiltInTagLibrary.Version, upgradedLibrary.TagLibrary.Version, "重新初始化自动把完备的 builtin-v1 升级为 builtin-v4");
+        Equal(12, upgradedLibrary.TagLibrary.Types.Count, "v1 升级后的内置库有 12 个类型");
+        var upgradedContent = upgradedLibrary.TagLibrary.FindType("content")!;
+        var upgradedCloseup = upgradedLibrary.TagLibrary.FindType("closeup")!;
+        var upgradedRating = upgradedLibrary.TagLibrary.FindType("rating")!;
+        Assert(upgradedContent.FindValue("illustration") is not null && upgradedContent.FindValue("animation") is null &&
+               upgradedContent.FindValue("screenshot") is null, "builtin-v2 内容类型使用新画面形态值");
+        Assert(upgradedCloseup.FindValue("legs") is not null && upgradedCloseup.FindValue("thighs") is not null &&
+               upgradedCloseup.FindValue("hips") is not null && upgradedCloseup.FindValue("armpits") is not null &&
+               upgradedCloseup.FindValue("navel") is not null, "builtin-v2 人物特写含新扩展值");
+        Assert(upgradedRating.FindValue("general") is not null && upgradedRating.FindValue("suggestive") is not null &&
+               upgradedRating.FindValue("explicit") is not null, "builtin-v2 含 rating 全年龄/色图/黄图");
+        Assert(upgradedLibrary.TagLibrary.FindType("outfit")!.MultiSelect &&
+               upgradedLibrary.TagLibrary.FindType("adult_elements")!.MultiSelect &&
+               upgradedLibrary.TagLibrary.FindType("closeup")!.MultiSelect &&
+               upgradedLibrary.TagLibrary.FindType("foot_decor")!.MultiSelect, "v1 直升 v4 后 closeup/foot_decor 及 P0/P1 多选类型存在");
+        var upgradedOldTag = upgradedLibrary.TagAssignments.Single(a =>
+            a.ImageId == legacyA.ImageId && a.TypeId == upgradedContent.TypeId);
+        Assert(upgradedOldTag.IsManual && TagLibraryRules.IsAssignmentExpired(upgradedLibrary.TagLibrary, upgradedOldTag),
+            "内置 v1→v2 后旧 photo 人工标签因定义改变而过期而不是静默保留");
+        var legacyRefresh = await upgradedLibrary.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(legacyA.ImageId, "content", "illustration", 0.95),
+            new TagSuggestion(legacyA.ImageId, "rating", "general", 0.9)
+        });
+        Equal(2, legacyRefresh.AppliedCount, "升级后旧人工过期不阻塞 AI 重新标注新 content/rating");
+        var refreshedLegacyContent = upgradedLibrary.TagAssignments.Single(a =>
+            a.ImageId == legacyA.ImageId && a.TypeId == upgradedContent.TypeId);
+        Assert(refreshedLegacyContent.IsAi && refreshedLegacyContent.ValueId ==
+               upgradedContent.FindValue("illustration")!.ValueId, "生成新值插画的 AI 标签");
+        upgradedLibrary.Shutdown();
+
+        // 9) Pristine builtin-v2 auto-upgrades to builtin-v4: original definitions that did not
+        // change stay valid; new multi types and foot_decor are added without overwriting custom.
+        var v2UpgradePaths = new AppPaths(Path.Combine(temp.Path, "legacy-builtin-v2-upgrade-data"));
+        var v2Library = new LibraryService(v2UpgradePaths, new WindowsPropertyMetadataReader());
+        await v2Library.InitializeAsync();
+        await v2Library.AddSourcesAndScanAsync(new[] { gallery });
+        await v2Library.ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLegacyV2Library(), BuiltInTagLibrary.LegacyV2Version);
+        Equal(BuiltInTagLibrary.LegacyV2Version, v2Library.TagLibrary.Version, "测试准备：降为 builtin-v2");
+        Equal(3, v2Library.TagLibrary.Types.Count, "builtin-v2 有 3 个单选类型");
+        Assert(BuiltInTagLibrary.IsPristineLegacyV2(v2Library.TagLibrary) && !BuiltInTagLibrary.IsPristineLegacyV2(BuiltInTagLibrary.CreateLibrary()),
+            "只有完全等于 v2 种子才识别为 pristine builtin-v2");
+        var v2Content = v2Library.TagLibrary.FindType("content")!;
+        var v2A = v2Library.Images.Single(i => i.FilePath == Path.GetFullPath(pathA));
+        await v2Library.SetImageTagAsync(v2A.ImageId, v2Content.TypeId, v2Content.FindValue("photo")!.ValueId);
+        v2Library.Shutdown();
+
+        var v3Library = new LibraryService(v2UpgradePaths, new WindowsPropertyMetadataReader());
+        await v3Library.InitializeAsync();
+        Equal(BuiltInTagLibrary.Version, v3Library.TagLibrary.Version, "重新初始化自动把完备的 builtin-v2 升级为 builtin-v4");
+        Equal(12, v3Library.TagLibrary.Types.Count, "v2→v4 后共 12 个类型");
+        var v3Content = v3Library.TagLibrary.FindType("content")!;
+        var v3Rating = v3Library.TagLibrary.FindType("rating")!;
+        var v3Closeup = v3Library.TagLibrary.FindType("closeup")!;
+        Assert(!v3Content.MultiSelect && v3Closeup.MultiSelect && !v3Rating.MultiSelect,
+            "v2→v4 后 closeup 改多选，content/rating 仍单选");
+        Assert(new[] { "outfit", "accessories", "character_features", "pose_action", "props", "scene", "theme", "adult_elements", "foot_decor" }
+            .All(k => v3Library.TagLibrary.FindType(k) is { MultiSelect: true }), "v2→v4 含全部多选类型与 foot_decor");
+        Equal("服装", v3Library.TagLibrary.FindType("outfit")!.Name, "新增 outfit 中文名");
+        Equal("Outfit", v3Library.TagLibrary.FindType("outfit")!.NameEn, "新增 outfit 英文名");
+        Equal(29, v3Library.TagLibrary.FindType("outfit")!.Values.Count, "新增 outfit 有 28 positive + none");
+        var v3Preserved = v3Library.TagAssignments.Single(a => a.ImageId == v2A.ImageId && a.TypeId == v3Content.TypeId);
+        Assert(v3Preserved.IsManual && !TagLibraryRules.IsAssignmentExpired(v3Library.TagLibrary, v3Preserved),
+            "v2→v4 不修改原 content 定义，旧人工 photo 标签保持有效");
+        var v3Applied = await v3Library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(v2A.ImageId, "outfit", "sailor_uniform", 0.9),
+            new TagSuggestion(v2A.ImageId, "outfit", "maid", 0.8)
+        });
+        Equal(2, v3Applied.AppliedCount, "v2→v4 后 AI 可给新增 outfit 写入两个多选值");
+        Assert(v3Library.TagAssignments.Count(a => a.ImageId == v2A.ImageId && a.TypeId == v3Library.TagLibrary.FindType("outfit")!.TypeId && a.IsAi) == 2,
+            "v2→v4 新增 outfit 多选分配两行");
+        v3Library.Shutdown();
+
+        // 10) Pristine builtin-v3 auto-upgrades to builtin-v4: closeup becomes multi-select,
+        // foot_decor is added, moved accessories values are gone and affected old labels expire.
+        var v3UpgradePaths = new AppPaths(Path.Combine(temp.Path, "legacy-builtin-v3-upgrade-data"));
+        var v3SeedLibrary = new LibraryService(v3UpgradePaths, new WindowsPropertyMetadataReader());
+        await v3SeedLibrary.InitializeAsync();
+        await v3SeedLibrary.AddSourcesAndScanAsync(new[] { gallery });
+        await v3SeedLibrary.ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLegacyV3Library(), BuiltInTagLibrary.LegacyV3Version);
+        Equal(BuiltInTagLibrary.LegacyV3Version, v3SeedLibrary.TagLibrary.Version, "测试准备：降为 builtin-v3");
+        Equal(11, v3SeedLibrary.TagLibrary.Types.Count, "builtin-v3 有 11 个类型");
+        Assert(BuiltInTagLibrary.IsPristineLegacyV3(v3SeedLibrary.TagLibrary) &&
+               !BuiltInTagLibrary.IsPristineLegacyV3(BuiltInTagLibrary.CreateLibrary()),
+            "只有完全等于 v3 种子才识别为 pristine builtin-v3");
+        var oldV3Content = v3SeedLibrary.TagLibrary.FindType("content")!;
+        var oldV3Closeup = v3SeedLibrary.TagLibrary.FindType("closeup")!;
+        var oldV3Accessories = v3SeedLibrary.TagLibrary.FindType("accessories")!;
+        var oldV3A = v3SeedLibrary.Images.Single(i => i.FilePath == Path.GetFullPath(pathA));
+        await v3SeedLibrary.SetImageTagAsync(oldV3A.ImageId, oldV3Content.TypeId, oldV3Content.FindValue("photo")!.ValueId);
+        await v3SeedLibrary.SetImageTagAsync(oldV3A.ImageId, oldV3Closeup.TypeId, oldV3Closeup.FindValue("foot")!.ValueId);
+        await v3SeedLibrary.SetImageTagAsync(oldV3A.ImageId, oldV3Accessories.TypeId, oldV3Accessories.FindValue("glasses")!.ValueId);
+        v3SeedLibrary.Shutdown();
+
+        var v4Library = new LibraryService(v3UpgradePaths, new WindowsPropertyMetadataReader());
+        await v4Library.InitializeAsync();
+        Equal(BuiltInTagLibrary.Version, v4Library.TagLibrary.Version, "重新初始化自动把完备的 builtin-v3 升级为 builtin-v4");
+        Equal(12, v4Library.TagLibrary.Types.Count, "v3→v4 后共 12 个类型");
+        var v4Content = v4Library.TagLibrary.FindType("content")!;
+        var v4Closeup = v4Library.TagLibrary.FindType("closeup")!;
+        var v4Accessories = v4Library.TagLibrary.FindType("accessories")!;
+        var v4Foot = v4Library.TagLibrary.FindType("foot_decor")!;
+        Assert(v4Closeup.MultiSelect && v4Foot.MultiSelect && !v4Content.MultiSelect && !v4Library.TagLibrary.FindType("rating")!.MultiSelect,
+            "v3→v4 closeup/foot_decor 为多选，content/rating 仍单选");
+        Equal("足部装饰", v4Foot.Name, "v4 新增 foot_decor 中文名");
+        Equal("Footwear & hosiery", v4Foot.NameEn, "v4 新增 foot_decor 英文名");
+        Assert(new[] { "cotton_socks", "black_stockings", "white_stockings", "other_color_stockings", "thighhighs",
+                "garter_belt", "tabi_socks", "barefoot", "high_heels", "mary_janes", "loafers", "sneakers",
+                "boots", "sandals", "slippers", "japanese_sandals", "other_shoes" }
+            .All(k => v4Foot.FindValue(k) is not null), "v4 foot_decor 含全部 17 个正选");
+        Assert(new[] { "stockings", "thighhighs", "pantyhose", "garter_belt", "boots", "high_heels" }
+            .All(k => v4Accessories.FindValue(k) is null), "v4 accessories 不再重复袜/丝袜/鞋类");
+        var v4PreservedContent = v4Library.TagAssignments.Single(a => a.ImageId == oldV3A.ImageId && a.TypeId == v4Content.TypeId);
+        Assert(v4PreservedContent.IsManual && !TagLibraryRules.IsAssignmentExpired(v4Library.TagLibrary, v4PreservedContent),
+            "v3→v4 content 定义未变，旧人工 photo 标签保持有效");
+        var v4ExpiredCloseup = v4Library.TagAssignments.Single(a => a.ImageId == oldV3A.ImageId && a.TypeId == v4Closeup.TypeId);
+        var v4ExpiredAccessories = v4Library.TagAssignments.Single(a => a.ImageId == oldV3A.ImageId && a.TypeId == v4Accessories.TypeId);
+        Assert(TagLibraryRules.IsAssignmentExpired(v4Library.TagLibrary, v4ExpiredCloseup),
+            "v3→v4 closeup 改多选/说明后旧 closeup 分配过期");
+        Assert(TagLibraryRules.IsAssignmentExpired(v4Library.TagLibrary, v4ExpiredAccessories),
+            "v3→v4 accessories 说明变化使旧 accessories 分配过期");
+        var v4CloseupSet = await v4Library.SetImageTypeTagsAsync(oldV3A.ImageId, v4Closeup.TypeId,
+            new[] { v4Closeup.FindValue("foot")!.ValueId, v4Closeup.FindValue("chest")!.ValueId });
+        Equal(2, v4CloseupSet.Count, "v4 closeup 人工可同时写入 foot+chest 两条");
+        Assert(v4CloseupSet.All(a => a.IsManual && !TagLibraryRules.IsAssignmentExpired(v4Library.TagLibrary, a)),
+            "v4 closeup 多选两条均有效手工");
+        var v4FootSet = await v4Library.SetImageTypeTagsAsync(oldV3A.ImageId, v4Foot.TypeId,
+            new[] { v4Foot.FindValue("black_stockings")!.ValueId, v4Foot.FindValue("high_heels")!.ValueId });
+        Equal(2, v4FootSet.Count, "v4 foot_decor 可同时写入黑丝+高跟鞋两条");
+        Assert(v4Library.TagAssignments.Count(a => a.ImageId == oldV3A.ImageId && a.TypeId == v4Foot.TypeId &&
+                                                   !TagLibraryRules.IsAssignmentExpired(v4Library.TagLibrary, a)) == 2,
+            "v4 foot_decor 当前有效分配两行");
+        v4Library.Shutdown();
+
+        foreach (var file in hashes.Keys)
+        {
+            Equal(hashes[file], HashFile(file), "打标签/重新打开/JSON 接口后原图字节不变: " + Path.GetFileName(file));
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // 11. AI bridge queue + added-image deltas + batch delete
+    // -----------------------------------------------------------------
+    private static async Task TestAiQueueAndBatch()
+    {
+        using var temp = new TempDirectory("ai-queue");
+        Equal(false, new AppSettings().AutoTagOnImport, "AutoTagOnImport 默认关闭");
+        var fixtures = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        var pathA = Path.Combine(gallery, "a.jpg");
+        var pathB = Path.Combine(gallery, "b.jpg");
+        var pathC = Path.Combine(gallery, "c.png");
+        var pathD = Path.Combine(gallery, "d.jpg");
+        File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), pathA);
+        File.Copy(Path.Combine(fixtures, "orientation6.jpg"), pathB);
+        File.Copy(Path.Combine(fixtures, "alpha.png"), pathC);
+        var hashes = new[] { pathA, pathB, pathC }.ToDictionary(p => p, p => HashFile(p));
+
+        var paths = new AppPaths(Path.Combine(temp.Path, "queue-data"));
+        var library = new LibraryService(paths, new WindowsPropertyMetadataReader());
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        var a = library.Images.Single(i => i.FilePath == Path.GetFullPath(pathA));
+        var b = library.Images.Single(i => i.FilePath == Path.GetFullPath(pathB));
+        var c = library.Images.Single(i => i.FilePath == Path.GetFullPath(pathC));
+        var content = library.TagLibrary.FindType("content")!;
+        var closeup = library.TagLibrary.FindType("closeup")!;
+        var rating = library.TagLibrary.FindType("rating")!;
+        var photoId = content.FindValue("photo")!.ValueId;
+        var screenshotId = content.FindValue("ui_screenshot")!.ValueId;
+        var animationId = content.FindValue("illustration")!.ValueId;
+        var footId = closeup.FindValue("foot")!.ValueId;
+        var closeupNoneId = closeup.NoneValue.ValueId;
+
+        // New-image delta: only first-seen ImageIds are reported; unchanged rescan reports none.
+        File.Copy(Path.Combine(fixtures, "orientation6.jpg"), pathD);
+        var scanWithNew = await library.RescanAsync();
+        var d = library.Images.Single(i => i.FilePath == Path.GetFullPath(pathD));
+        Assert(scanWithNew.AddedImageIds is { Count: 1 } && scanWithNew.AddedImageIds[0] == d.ImageId,
+            "扫描结果只报告首次进入图库的新 ImageId");
+        var noChange = await library.RescanAsync();
+        Equal(0, noChange.AddedImageIds?.Count ?? 0, "未变化重扫不报告新增图片");
+
+        await library.SetImageTagAsync(a.ImageId, content.TypeId, photoId);
+        await library.SetImageTagAsync(b.ImageId, content.TypeId, screenshotId);
+        await library.SetImageTagAsync(b.ImageId, closeup.TypeId, closeupNoneId);
+        await library.SetImageTagAsync(b.ImageId, rating.TypeId, rating.NoneValue.ValueId);
+        foreach (var extraType in library.TagLibrary.Types.Where(t =>
+                     t.TypeId != content.TypeId && t.TypeId != closeup.TypeId && t.TypeId != rating.TypeId))
+        {
+            await library.SetImageTagAsync(b.ImageId, extraType.TypeId, extraType.NoneValue.ValueId);
+        }
+
+        var queue = new AiTagQueueService(paths, library);
+        await queue.InitializeAsync();
+        var enqueue = await queue.EnqueueAsync(new[] { a.ImageId, b.ImageId, c.ImageId }, AiTagRunReasons.BatchUpdate);
+        Assert(enqueue.Run is not null, "批量 AI 标签入队成功");
+        Equal(2, enqueue.Run!.ImageCount, "全类型人工覆盖的 b 不进入任务，只入队 a/c");
+        Equal(1, enqueue.SkippedAllManualImageIds.Count, "报告被跳过的全人工覆盖图片");
+        Equal(AiTagRunStatuses.Queued, enqueue.Run.Status, "新任务台账状态为 queued");
+        var outboxPath = queue.GetOutboxPath(enqueue.Run.RunId);
+        Assert(File.Exists(outboxPath), "入队写入 outbox 任务文件");
+        var nextForWorker = await queue.GetNextQueuedRunWithoutInboxAsync();
+        Equal(enqueue.Run.RunId, nextForWorker?.RunId ?? Guid.Empty,
+            "queued run 且无 inbox 时成为 worker 的下一个任务");
+        var job = JsonSerializer.Deserialize<TaggingJobDocument>(
+            await File.ReadAllTextAsync(outboxPath), TaggingJobCodec.JsonOptions)!;
+        Equal(enqueue.Run.RunId.ToString("N"), job.RunId, "任务文件回传 runId");
+        Equal(AiTagRunReasons.BatchUpdate, job.Reason, "任务文件记录 reason=batch-update");
+        Equal(2, job.Images.Count, "任务文件只包含入队图片");
+        Assert(job.Images.All(i => i.ImageId == a.ImageId.ToString("N") || i.ImageId == c.ImageId.ToString("N")),
+            "任务文件不包含被全部人工覆盖的 b");
+        Equal(12, job.Types.Count, "任务文件携带完整的内置 12 个标签类型");
+        Assert(File.Exists(queue.GetOutboxPath(enqueue.Run.RunId)), "outbox job 文件存在于 StoreRoot/ai-bridge/outbox");
+
+        TaggingResultDocument MakeResult(Guid runId, Guid imageId, string type, string value, double confidence)
+            => new()
+            {
+                SchemaVersion = 1, RunId = runId.ToString("N"), LibraryVersion = library.TagLibrary.Version,
+                Items = new List<TaggingResultItem>
+                {
+                    new()
+                    {
+                        ImageId = imageId.ToString("N"),
+                        Tags = new List<TaggingResultEntry>
+                        {
+                            new() { Type = type, Value = value, Confidence = confidence }
+                        }
+                    }
+                }
+            };
+
+        // Valid result: a content is manual (skip), a closeup/c both types apply.
+        var result = new TaggingResultDocument
+        {
+            SchemaVersion = 1, RunId = enqueue.Run.RunId.ToString("N"), LibraryVersion = library.TagLibrary.Version,
+            Items = new List<TaggingResultItem>
+            {
+                new()
+                {
+                    ImageId = a.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry>
+                    {
+                        new() { Type = "content", Value = "illustration", Confidence = 0.8 },
+                        new() { Type = "closeup", Value = "foot", Confidence = 0.9 }
+                    }
+                },
+                new()
+                {
+                    ImageId = c.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry>
+                    {
+                        new() { Type = "content", Value = "ui_screenshot", Confidence = 0.95 },
+                        new() { Type = "closeup", Value = "none", Confidence = 0.92 }
+                    }
+                }
+            }
+        };
+        await File.WriteAllTextAsync(queue.GetInboxPath(enqueue.Run.RunId),
+            JsonSerializer.Serialize(result, TaggingJobCodec.JsonOptions));
+        Equal<AiTagRun?>(null, await queue.GetNextQueuedRunWithoutInboxAsync(),
+            "已有 inbox 结果的 queued run 不再交给 worker 重复处理");
+        var poll = await queue.PollAndApplyAsync();
+        Equal(1, poll.AppliedThisPoll, "轮询发现 inbox 结果并应用 1 个 run");
+        Equal(0, poll.QueuedCount, "应用后不再有 queued 任务");
+        Equal(0, poll.FailedThisPoll, "合法结果无失败");
+        Assert(poll.AppliedRunIds.Contains(enqueue.Run.RunId), "返回已应用 runId");
+        var ledger = new SqliteCatalogStore(paths.StoreRoot);
+        var appliedRun = ledger.LoadAiTagRuns().Single(r => r.RunId == enqueue.Run.RunId);
+        Equal(AiTagRunStatuses.Applied, appliedRun.Status, "run 台账更新为 applied");
+        Equal(3, appliedRun.AppliedCount, "appliedCount=3");
+        Equal(1, appliedRun.SkippedManualCount, "skippedManualCount=1");
+        Equal(0, appliedRun.UnknownCount, "unknownCount=0");
+        Equal(photoId, library.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == content.TypeId).ValueId,
+            "人工 a 内容=照片 未被 AI 覆盖");
+        Assert(library.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == content.TypeId).IsManual,
+            "a 内容仍是人工来源");
+        Equal(footId, library.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == closeup.TypeId).ValueId,
+            "AI 写入 a 特写=足部");
+        Equal(screenshotId, library.TagAssignments.Single(t => t.ImageId == c.ImageId && t.TypeId == content.TypeId).ValueId,
+            "AI 写入 c 内容=截图");
+        Equal(closeupNoneId, library.TagAssignments.Single(t => t.ImageId == c.ImageId && t.TypeId == closeup.TypeId).ValueId,
+            "AI 写入 c 特写=无");
+        Assert(!File.Exists(queue.GetOutboxPath(enqueue.Run.RunId)) &&
+               !File.Exists(queue.GetInboxPath(enqueue.Run.RunId)),
+            "成功后 outbox/inbox 文件移出");
+        Assert(File.Exists(Path.Combine(queue.ProcessedDirectory, enqueue.Run.RunId.ToString("N"), "job.json")) &&
+               File.Exists(Path.Combine(queue.ProcessedDirectory, enqueue.Run.RunId.ToString("N"), "result.json")),
+            "成功任务归档到 processed/<runId>/");
+        var revAfterApply = library.StoreRevision;
+        var pollAgain = await queue.PollAndApplyAsync();
+        Equal(0, pollAgain.AppliedThisPoll, "重复轮询不重复应用");
+        Equal(revAfterApply, library.StoreRevision, "无 inbox 结果时 revision 不变");
+
+        // Supersede: a newer run overlapping an image makes the older queued run stale.
+        var r1 = (await queue.EnqueueAsync(new[] { a.ImageId, c.ImageId }, AiTagRunReasons.BatchUpdate)).Run!;
+        var r2 = (await queue.EnqueueAsync(new[] { c.ImageId }, AiTagRunReasons.BatchUpdate)).Run!;
+        var runsAfterSupersede = ledger.LoadAiTagRuns();
+        Equal(AiTagRunStatuses.Superseded, runsAfterSupersede.Single(r => r.RunId == r1.RunId).Status,
+            "较新的重叠 run 取代旧 queued run");
+        Equal(AiTagRunStatuses.Queued, runsAfterSupersede.Single(r => r.RunId == r2.RunId).Status, "新 run 保持 queued");
+        Assert(File.Exists(Path.Combine(queue.SupersededDirectory, r1.RunId.ToString("N"), "job.json")),
+            "被取代任务的 outbox 文件归档到 superseded");
+        // A stale result for superseded r1 must not be applied.
+        var stale = MakeResult(r1.RunId, c.ImageId, "content", "photo", 0.5);
+        await File.WriteAllTextAsync(queue.GetInboxPath(r1.RunId),
+            JsonSerializer.Serialize(stale, TaggingJobCodec.JsonOptions));
+        var pollStale = await queue.PollAndApplyAsync();
+        Equal(0, pollStale.AppliedThisPoll, "被取代 run 的旧结果被忽略");
+        Equal(screenshotId, library.TagAssignments.Single(t => t.ImageId == c.ImageId && t.TypeId == content.TypeId).ValueId,
+            "旧结果未修改 c 内容");
+        var r2Result = MakeResult(r2.RunId, c.ImageId, "content", "illustration", 0.7);
+        await File.WriteAllTextAsync(queue.GetInboxPath(r2.RunId),
+            JsonSerializer.Serialize(r2Result, TaggingJobCodec.JsonOptions));
+        var pollR2 = await queue.PollAndApplyAsync();
+        Equal(1, pollR2.AppliedThisPoll, "新 run 的结果正常应用");
+        Equal(animationId, library.TagAssignments.Single(t => t.ImageId == c.ImageId && t.TypeId == content.TypeId).ValueId,
+            "AI 可更新自己之前的 AI 标签（截图→动画）");
+        Assert(library.TagAssignments.Single(t => t.ImageId == c.ImageId && t.TypeId == content.TypeId).IsAi,
+            "更新后 c 内容来源为 AI");
+
+        // Invalid result: unknown tag value => run failed, assignment unchanged, files archived with error.
+        var r3 = (await queue.EnqueueAsync(new[] { c.ImageId }, AiTagRunReasons.SingleUpdate)).Run!;
+        var bad = MakeResult(r3.RunId, c.ImageId, "content", "bogus", 0.6);
+        await File.WriteAllTextAsync(queue.GetInboxPath(r3.RunId),
+            JsonSerializer.Serialize(bad, TaggingJobCodec.JsonOptions));
+        var pollBad = await queue.PollAndApplyAsync();
+        Equal(1, pollBad.FailedThisPoll, "未知标签值的结果标记 failed");
+        var failedRun = ledger.LoadAiTagRuns().Single(r => r.RunId == r3.RunId);
+        Equal(AiTagRunStatuses.Failed, failedRun.Status, "失败 run 状态持久化");
+        Assert(!string.IsNullOrWhiteSpace(failedRun.Error) && failedRun.Error!.Contains("bogus", StringComparison.Ordinal),
+            "失败原因记录未知标签值");
+        Equal(animationId, library.TagAssignments.Single(t => t.ImageId == c.ImageId && t.TypeId == content.TypeId).ValueId,
+            "失败结果不修改 c 内容");
+        Assert(File.Exists(Path.Combine(queue.FailedDirectory, r3.RunId.ToString("N"), "error.txt")) &&
+               File.Exists(Path.Combine(queue.FailedDirectory, r3.RunId.ToString("N"), "result.json")),
+            "失败任务归档到 failed/<runId>/ 并带 error.txt");
+
+        // Cancelling auto-import runs affects only queued auto runs, not a user batch run.
+        var autoRun = (await queue.EnqueueAsync(new[] { c.ImageId }, AiTagRunReasons.AutoImport)).Run!;
+        var manualRun = (await queue.EnqueueAsync(new[] { d.ImageId }, AiTagRunReasons.BatchUpdate)).Run!;
+        var cancelledCount = await queue.CancelQueuedAutoImportRunsAsync();
+        Equal(1, cancelledCount, "关闭开关只取消 1 个 queued auto-import 任务");
+        var afterCancel = ledger.LoadAiTagRuns();
+        Equal(AiTagRunStatuses.Cancelled, afterCancel.Single(r => r.RunId == autoRun.RunId).Status, "auto run 标 cancelled");
+        Equal(AiTagRunStatuses.Queued, afterCancel.Single(r => r.RunId == manualRun.RunId).Status, "用户 batch run 不受取消影响");
+        Assert(queue.GetSummary().QueuedCount == 1 && queue.GetQueuedImageIds().Contains(d.ImageId),
+            "队列摘要和等待图片 ID 正确");
+
+        // Batch remove: one revision bump for multiple removals, exclusions persist, originals untouched.
+        var delGallery = Path.Combine(temp.Path, "del-gallery");
+        Directory.CreateDirectory(delGallery);
+        var delPaths = new[] { "del-a.jpg", "del-b.jpg", "del-c.png" };
+        File.Copy(pathA, Path.Combine(delGallery, delPaths[0]));
+        File.Copy(pathB, Path.Combine(delGallery, delPaths[1]));
+        File.Copy(pathC, Path.Combine(delGallery, delPaths[2]));
+        var delFiles = delPaths.Select(p => Path.Combine(delGallery, p)).ToArray();
+        var delHashes = delFiles.ToDictionary(p => p, p => HashFile(p));
+        var delTimes = delFiles.ToDictionary(p => p, p => File.GetLastWriteTimeUtc(p));
+        var delLibrary = new LibraryService(new AppPaths(Path.Combine(temp.Path, "del-data")),
+            new WindowsPropertyMetadataReader());
+        await delLibrary.InitializeAsync();
+        await delLibrary.AddSourcesAndScanAsync(new[] { delGallery });
+        var delOrdered = delLibrary.Images.OrderBy(i => i.FileName, StringComparer.OrdinalIgnoreCase).ToList();
+        var delContent = delLibrary.TagLibrary.FindType("content")!;
+        await delLibrary.SetImageTagAsync(delOrdered[0].ImageId, delContent.TypeId, delContent.FindValue("photo")!.ValueId);
+        var revBeforeBatchDelete = delLibrary.StoreRevision;
+        var batch = await delLibrary.RemoveImagesAsync(new[]
+        {
+            delOrdered[0].ImageId, delOrdered[1].ImageId, Guid.NewGuid()
+        });
+        Equal(3, batch.RequestedCount, "批量删除 requested=3");
+        Equal(2, batch.RemovedCount, "批量删除移除 2 张");
+        Equal(1, batch.MissingCount, "批量删除缺失 ID 计数 1");
+        Equal(1, delLibrary.Images.Count, "批量删除后图库剩 1 张");
+        Equal(revBeforeBatchDelete + 1, delLibrary.StoreRevision, "批量删除整个批次只增加一次 revision");
+        Assert(delLibrary.TagAssignments.All(t => t.ImageId == delOrdered[2].ImageId || t.ImageId == delOrdered[0].ImageId || t.ImageId == delOrdered[1].ImageId),
+            "批量删除不留下失效分配");
+        Assert(delLibrary.TagAssignments.All(t => t.ImageId != delOrdered[0].ImageId && t.ImageId != delOrdered[1].ImageId),
+            "被删图片的标签分配随事务移除");
+        var delRescan = await delLibrary.RescanAsync();
+        Equal(1, delLibrary.Images.Count, "批量删除后 F5 不恢复被删图片");
+        Equal(0, delRescan.AddedImageIds?.Count ?? 0, "批量删除后的重扫没有新增图片");
+        foreach (var file in delFiles)
+        {
+            Assert(File.Exists(file), "批量删除不删原文件: " + Path.GetFileName(file));
+            Equal(delHashes[file], HashFile(file), "批量删除后原图 SHA-256 不变: " + Path.GetFileName(file));
+            Equal(delTimes[file], File.GetLastWriteTimeUtc(file), "批量删除后原图 mtime 不变: " + Path.GetFileName(file));
+        }
+
+        delLibrary.Shutdown();
+        library.Shutdown();
+        foreach (var file in hashes.Keys)
+        {
+            Equal(hashes[file], HashFile(file), "AI 队列/批量操作后原图字节不变: " + Path.GetFileName(file));
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // 12. Custom tag library: validation, codec, apply/cascade/version, AI job
+    // -----------------------------------------------------------------
+    private static async Task TestCustomTagLibrary()
+    {
+        using var temp = new TempDirectory("custom-tags");
+        var fixtures = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), Path.Combine(gallery, "a.jpg"));
+        File.Copy(Path.Combine(fixtures, "orientation6.jpg"), Path.Combine(gallery, "b.jpg"));
+        var paths = new AppPaths(Path.Combine(temp.Path, "custom-data"));
+        var library = new LibraryService(paths, new WindowsPropertyMetadataReader());
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        var a = library.Images.Single(i => i.FileName == "a.jpg");
+        var b = library.Images.Single(i => i.FileName == "b.jpg");
+        var content = library.TagLibrary.FindType("content")!;
+        var closeup = library.TagLibrary.FindType("closeup")!;
+        await library.SetImageTagAsync(a.ImageId, content.TypeId, content.FindValue("photo")!.ValueId);
+        await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(b.ImageId, "closeup", "foot", 0.8)
+        });
+
+        // JSON codec roundtrip and built-in descriptions.
+        var serialized = TagLibraryCodec.Serialize(library.TagLibrary);
+        Assert(TagLibraryCodec.TryDeserialize(serialized, out var decoded, out var decodeErrors),
+            "自定义标签库 JSON 可反序列化：" + string.Join(";", decodeErrors));
+        Equal(12, decoded!.Types.Count, "标签库 JSON 往返保留内置 12 个类型");
+        Equal("内容", decoded.Types[0].Name, "标签库 JSON 往返保留类型名称");
+        Equal("Content", decoded.Types[0].NameEn, "标签库 JSON 往返保留类型英文显示名");
+        Equal("Photo", decoded.Types[0].FindValue("photo")!.NameEn, "标签库 JSON 往返保留值英文显示名");
+        Assert(decoded.Types[0].Description.Contains("实拍照片", StringComparison.Ordinal), "JSON 往返保留 AI 说明");
+        Equal(content.Values.Count, decoded.Types[0].Values.Count, "标签库 JSON 往返保留值");
+
+        // Validation rules.
+        var duplicateTypeErrors = TagLibraryRules.Validate(new[] { content, content with { Name = "副本" } });
+        Assert(duplicateTypeErrors.Any(e => e.Contains("key 重复", StringComparison.Ordinal)), "重复类型 key 被拒绝");
+        var missingNone = library.TagLibrary.Types
+            .Select(t => t with { Values = t.Values.Where(v => !v.IsNone).ToList() }).ToList();
+        var noneErrors = TagLibraryRules.Validate(missingNone);
+        Assert(noneErrors.Count > 0 && noneErrors.Any(e => e.Contains("无", StringComparison.Ordinal)), "缺少无属性被拒绝");
+        var duplicateNone = library.TagLibrary.Types.Take(1).Select(t => t with
+        {
+            Values = t.Values.Concat(new[]
+            {
+                new TagValueDefinition(999, t.TypeId, "extra_none", "另一个无", true, t.Values.Count)
+            }).ToList()
+        }).ToList();
+        Assert(TagLibraryRules.Validate(duplicateNone).Any(e => e.Contains("只能有一个", StringComparison.Ordinal)),
+            "多个无属性被拒绝");
+        var duplicateName = library.TagLibrary.Types.Take(1).Select(t => t with
+        {
+            Values = t.Values.Concat(new[]
+            {
+                new TagValueDefinition(998, t.TypeId, "other_photo", "照片", false, t.Values.Count)
+            }).ToList()
+        }).ToList();
+        Assert(TagLibraryRules.Validate(duplicateName).Any(e => e.Contains("值名称重复", StringComparison.Ordinal)),
+            "同一类型内重复值名称被拒绝");
+        var badKey = library.TagLibrary.Types.Select(t => t with { Key = "bad key" }).ToList();
+        Assert(TagLibraryRules.Validate(badKey).Any(e => e.Contains("key 无效", StringComparison.Ordinal)),
+            "非法 key 被拒绝");
+        var duplicateEnName = library.TagLibrary.Types.Take(1).Select(t => t with
+        {
+            Values = t.Values.Select(v => v.Key == "illustration" ? v with { NameEn = "Photo" } : v).ToList()
+        }).ToList();
+        Assert(TagLibraryRules.Validate(duplicateEnName).Any(e => e.Contains("英文显示名称重复", StringComparison.Ordinal)),
+            "同一类型内重复英文显示名被拒绝");
+        var tooFew = library.TagLibrary.Types.Take(1).Select(t => t with
+        {
+            Values = t.Values.Where(v => v.IsNone).ToList()
+        }).ToList();
+        Assert(TagLibraryRules.Validate(tooFew).Any(e => e.Contains("至少需要 2 个值", StringComparison.Ordinal)),
+            "只有无属性的类型被拒绝");
+
+        // Add a third custom type and rename/describe content while keeping keys/ids.
+        var customContent = content with
+        {
+            Name = "画面内容",
+            Description = "自定义说明：photo=实拍，animation=动漫风格，screenshot=界面，none=不适用。"
+        };
+        var scene = new TagTypeDefinition(0, "scene_test", "场景", 2, new List<TagValueDefinition>
+        {
+            new(0, 0, "indoor", "室内", false, 0),
+            new(0, 0, "outdoor", "户外", false, 1),
+            new(0, 0, "none", "无", true, 2)
+        }, "根据背景判断场景：indoor=室内，outdoor=室外，none=无法判断。");
+        var draft = new TagLibrary("ignored-draft-version", new[] { customContent, closeup, scene });
+        var preview = TagLibraryRules.PreviewChange(library.TagLibrary, draft.Types, library.TagAssignments);
+        Equal(1, preview.AddedTypes, "新增 scene 类型 preview");
+        Equal(3, preview.AddedValues, "新增 scene 的 3 个值 preview");
+        Equal(0, preview.RemovedAssignments, "改 type 名/说明不立即级联删除分配");
+        Equal(1, preview.ExpiredAssignments, "改 type 名/说明使该类型的旧分配过期 preview");
+        Equal(1, preview.ExpiredManualAssignments, "过期预览统计人工 Override");
+        Assert(preview.HasChanges && preview.HasDestructiveChanges, "含过期旧标签的修改需要确认");
+        var applied = await library.ApplyTagLibraryAsync(draft);
+        Assert(applied.Changed, "自定义标签库应用成功");
+        Equal(3, applied.Library.Types.Count, "应用后三个类型");
+        Assert(applied.Library.Version.StartsWith("custom-", StringComparison.Ordinal), "自定义标签库生成新版本");
+        var appliedContent = applied.Library.FindType("content")!;
+        Equal(content.TypeId, appliedContent.TypeId, "同 key content 保留 TypeId");
+        Equal(content.FindValue("photo")!.ValueId, appliedContent.FindValue("photo")!.ValueId, "同 key photo 保留 ValueId");
+        Equal("画面内容", appliedContent.Name, "自定义名称生效");
+        Equal("自定义说明：photo=实拍，animation=动漫风格，screenshot=界面，none=不适用。", appliedContent.Description, "自定义说明生效");
+        var appliedScene = applied.Library.FindType("scene_test")!;
+        Equal("根据背景判断场景：indoor=室内，outdoor=室外，none=无法判断。", appliedScene.Description, "新增类型说明生效");
+        var expiredContentAssignment = library.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == appliedContent.TypeId);
+        Assert(expiredContentAssignment.IsManual, "改名/改说明暂存原人工内容分配直到该图下次更新");
+        Assert(TagLibraryRules.IsAssignmentExpired(applied.Library, expiredContentAssignment),
+            "类型名称或说明修改使旧人工标签过期（内容修改视作删除）");
+        Equal(content.FindValue("photo")!.ValueId,
+            expiredContentAssignment.ValueId,
+            "同 key 的人工值原件保持");
+        var survivingCloseupAssignment = library.TagAssignments.Single(t => t.ImageId == b.ImageId && t.TypeId == closeup.TypeId);
+        Assert(survivingCloseupAssignment.IsAi &&
+               !TagLibraryRules.IsAssignmentExpired(applied.Library, survivingCloseupAssignment),
+            "definition 未变化的旧 AI 特写标签仍有效");
+
+        // Job carries arbitrary types and descriptions for DSH prompt.
+        var job = TaggingJobCodec.CreateJob(library, DateTimeOffset.Now, new[] { a.ImageId });
+        Equal(applied.Library.Version, job.LibraryVersion, "任务带新标签库版本");
+        Equal(3, job.Types.Count, "任务带自定义的全部 3 个类型");
+        Equal("根据背景判断场景：indoor=室内，outdoor=室外，none=无法判断。",
+            job.Types.Single(t => t.Key == "scene_test").Description, "任务 JSON 携带自定义类型 AI 说明");
+        Equal("自定义说明：photo=实拍，animation=动漫风格，screenshot=界面，none=不适用。",
+            job.Types.Single(t => t.Key == "content").Description, "任务 JSON 携带改名后的说明");
+        Equal(3, job.Types.Single(t => t.Key == "scene_test").Values.Count, "任务 JSON 携带自定义值");
+        Equal(0, job.Images.Single().ExistingTags.Count, "过期的人工标签不会出现在新任务 existingTags 中");
+        Assert(TagLibraryRules.IsAssignmentExpired(applied.Library, expiredContentAssignment),
+            "生成任务后过期标记仍在，等待该图实际结果写回时清除");
+
+        // The image's next AI update clears the expired manual Override and writes the new AI result.
+        var refreshed = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(a.ImageId, "content", "illustration", 0.92)
+        });
+        Equal(1, refreshed.AppliedCount, "过期人工标签不妨碍 AI 重新标注该类型");
+        Equal(0, refreshed.SkippedManualCount, "过期的 manual 不算有效人工 Override");
+        var refreshedContent = library.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == appliedContent.TypeId);
+        Assert(refreshedContent.IsAi && refreshedContent.ValueId == appliedContent.FindValue("illustration")!.ValueId,
+            "刷新后旧人工标签已由新 AI 标签取代");
+        Assert(!TagLibraryRules.IsAssignmentExpired(applied.Library, refreshedContent),
+            "新 AI 标签写入当前定义哈希而不过期");
+
+        // AI suggestion on new type.
+        var sceneId = appliedScene.TypeId;
+        var indoorId = appliedScene.FindValue("indoor")!.ValueId;
+        var sceneApply = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(b.ImageId, "scene_test", "indoor", 0.9)
+        });
+        Equal(1, sceneApply.AppliedCount, "AI 可标记新增的自定义类型");
+        Assert(library.TagAssignments.Any(t => t.ImageId == b.ImageId && t.TypeId == sceneId && t.IsAi),
+            "自定义 scene 的 AI 标签已写入");
+
+        // Removing a value cascades its assignments; preview counts it; manual/other assignments survive.
+        var sceneWithoutIndoor = scene with
+        {
+            Values = new List<TagValueDefinition>
+            {
+                new(0, 0, "outdoor", "户外", false, 0),
+                new(0, 0, "none", "无", true, 1),
+                new(0, 0, "studio", "摄影棚", false, 2)
+            }
+        };
+        var draft2 = new TagLibrary("ignored", new[] { customContent, closeup, sceneWithoutIndoor });
+        var preview2 = TagLibraryRules.PreviewChange(library.TagLibrary, draft2.Types, library.TagAssignments);
+        Equal(1, preview2.RemovedValues, "移除 scene.indoor preview");
+        Equal(1, preview2.AddedValues, "新增 scene.studio preview");
+        Equal(1, preview2.RemovedAssignments, "移除带 AI 标签的值会清除 1 条分配 preview");
+        Equal(0, preview2.RemovedManualAssignments, "预览没有人工分配丢失");
+        Assert(preview2.HasDestructiveChanges, "移除值被识别为破坏性变更");
+        var applied2 = await library.ApplyTagLibraryAsync(draft2);
+        Assert(applied2.Changed, "移除值后应用成功");
+        Assert(applied2.Library.FindType("scene_test")!.FindValue("indoor") is null, "被移除的值不再存在");
+        Assert(applied2.Library.FindType("scene_test")!.FindValue("studio") is not null, "新增值存在");
+        Assert(applied2.Library.FindType("scene_test")!.FindValue("outdoor") is not null, "保留值存在");
+        Assert(library.TagAssignments.All(t => !(t.ImageId == b.ImageId && t.TypeId == sceneId)), "移除值的 AI 分配级联删除");
+        var contentAfterRemoval = library.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == appliedContent.TypeId);
+        Assert(contentAfterRemoval.IsAi && !TagLibraryRules.IsAssignmentExpired(applied2.Library, contentAfterRemoval),
+            "移除其他值不影响已刷新的 content AI 分配");
+
+        // Queued AI runs cancelled when the tag library changes.
+        var queue = new AiTagQueueService(paths, library);
+        await queue.InitializeAsync();
+        var run = (await queue.EnqueueAsync(new[] { a.ImageId }, AiTagRunReasons.BatchUpdate)).Run!;
+        var cancelled = await queue.CancelQueuedRunsForLibraryChangeAsync();
+        Equal(1, cancelled, "标签库变更时取消 queued AI run");
+        var cancelledRun = new SqliteCatalogStore(paths.StoreRoot).LoadAiTagRuns().Single(r => r.RunId == run.RunId);
+        Equal(AiTagRunStatuses.Cancelled, cancelledRun.Status, "库变更取消 run 标 cancelled");
+        Assert(cancelledRun.Error is not null && cancelledRun.Error.Contains("标签库已更新", StringComparison.Ordinal),
+            "库变更取消原因写入台账");
+        Assert(Directory.Exists(Path.Combine(queue.SupersededDirectory, run.RunId.ToString("N"))), "旧 outbox 归档 superseded");
+
+        // Removing a whole type previews manual assignment loss.
+        await library.SetImageTagAsync(a.ImageId, appliedContent.TypeId, appliedContent.FindValue("photo")!.ValueId);
+        var onlyScene = new TagLibrary("ignored", new[] { applied2.Library.FindType("scene_test")! });
+        var preview3 = TagLibraryRules.PreviewChange(library.TagLibrary, onlyScene.Types, library.TagAssignments);
+        Equal(1, preview3.RemovedManualAssignments, "移除含人工标签的 content 类型前预览人工丢失数");
+        Equal(2, preview3.RemovedTypes, "移除 content+closeup 两个类型 preview");
+        var applied3 = await library.ApplyTagLibraryAsync(onlyScene);
+        Equal(1, applied3.Library.Types.Count, "仅保留 scene 类型");
+        Assert(library.TagAssignments.All(t => t.TypeId != appliedContent.TypeId && t.TypeId != closeup.TypeId),
+            "移除类型级联删除对应所有分配");
+
+        // Restore built-in default with explicit version.
+        var restored = await library.ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLibrary(), BuiltInTagLibrary.Version);
+        Assert(restored.Changed, "恢复内置默认标签库 Changed");
+        Equal(BuiltInTagLibrary.Version, restored.Library.Version, "恢复内置默认版本为当前 builtin 版本");
+        Equal(12, restored.Library.Types.Count, "恢复内置 12 个类型（content/rating 单选 + 10 多选）");
+        Equal("内容", restored.Library.FindType("content")!.Name, "恢复内置类型名称");
+        Assert(restored.Library.FindType("content")!.Description.Contains("实拍照片", StringComparison.Ordinal),
+            "恢复内置默认描述");
+
+        // Changing a value's display name counts as deleting the old tag and expires only that tag.
+        var restoredContent = restored.Library.FindType("content")!;
+        var restoredCloseup = restored.Library.FindType("closeup")!;
+        await library.SetImageTagAsync(a.ImageId, restoredContent.TypeId, restoredContent.FindValue("photo")!.ValueId);
+        await library.SetImageTagAsync(a.ImageId, restoredCloseup.TypeId, restoredCloseup.FindValue("foot")!.ValueId);
+        var renamedFootCloseup = restoredCloseup with
+        {
+            Values = restoredCloseup.Values
+                .Select(v => v.Key == "foot" ? v with { Name = "足部特写" } : v).ToList()
+        };
+        var namedDraft = new TagLibrary("ignored", new[] { restoredContent, renamedFootCloseup });
+        var namePreview = TagLibraryRules.PreviewChange(restored.Library, namedDraft.Types, library.TagAssignments);
+        Equal(0, namePreview.RemovedAssignments, "仅改值名称不立即删除分配");
+        Equal(1, namePreview.ExpiredAssignments, "值名称修改使该值的旧分配过期 preview");
+        Equal(1, namePreview.ExpiredManualAssignments, "值名称修改的过期人工统计 preview");
+        var namedApplied = await library.ApplyTagLibraryAsync(namedDraft);
+        Assert(namedApplied.Changed, "值名称修改应用成功并生成新版本");
+        var manualContentAfterNameChange = library.TagAssignments.Single(t =>
+            t.ImageId == a.ImageId && t.TypeId == restoredContent.TypeId);
+        Assert(manualContentAfterNameChange.IsManual &&
+               !TagLibraryRules.IsAssignmentExpired(namedApplied.Library, manualContentAfterNameChange),
+            "未修改值的人工 Override 不随同类型其他值改名而过期");
+        var expiredFoot = library.TagAssignments.Single(t =>
+            t.ImageId == a.ImageId && t.TypeId == restoredCloseup.TypeId);
+        Assert(expiredFoot.IsManual && TagLibraryRules.IsAssignmentExpired(namedApplied.Library, expiredFoot),
+            "值显示名称修改后旧标签过期（内容修改视作删除）");
+        var namedJob = TaggingJobCodec.CreateJob(library, DateTimeOffset.Now, new[] { a.ImageId });
+        Equal(1, namedJob.Images.Single().ExistingTags.Count, "改名过期后任务只保留仍然有效的人工 content 标签");
+        Equal("content", namedJob.Images.Single().ExistingTags[0].Type, "仍然有效的人工标签是 content");
+        var nameRefreshed = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(a.ImageId, "closeup", "foot", 0.93)
+        });
+        Equal(1, nameRefreshed.AppliedCount, "下次 AI 更新可按新值名重新写入过期类型");
+        var refreshedFoot = library.TagAssignments.Single(t =>
+            t.ImageId == a.ImageId && t.TypeId == restoredCloseup.TypeId);
+        Assert(refreshedFoot.IsAi && refreshedFoot.ValueId == restoredCloseup.FindValue("foot")!.ValueId &&
+               !TagLibraryRules.IsAssignmentExpired(namedApplied.Library, refreshedFoot),
+            "旧人工 closeup 过期标签被清除并替换为新 AI 标签");
+        Assert(library.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == restoredContent.TypeId)
+                   .IsManual, "更新 closeup 不会影响仍有效的 content 人工 Override");
+        library.Shutdown();
+    }
+
+    // -----------------------------------------------------------------
+    // 13. Multi-select tag types (schema v9): multiple rows per image/type,
+    // manual toggles, AI multi-value write-back, per-value expiry, job checks.
+    // -----------------------------------------------------------------
+    private static async Task TestMultiSelectTags()
+    {
+        using var temp = new TempDirectory("multi-tags");
+        var fixtures = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), Path.Combine(gallery, "a.jpg"));
+        File.Copy(Path.Combine(fixtures, "orientation6.jpg"), Path.Combine(gallery, "b.jpg"));
+        File.Copy(Path.Combine(fixtures, "alpha.png"), Path.Combine(gallery, "c.png"));
+        var paths = new AppPaths(Path.Combine(temp.Path, "data"));
+        var library = new LibraryService(paths, new WindowsPropertyMetadataReader());
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        var a = library.Images.Single(i => i.FileName == "a.jpg");
+        var b = library.Images.Single(i => i.FileName == "b.jpg");
+        var c = library.Images.Single(i => i.FileName == "c.png");
+
+        var outfit = new TagTypeDefinition(0, "outfit_test", "服装与配饰", 3, new List<TagValueDefinition>
+        {
+            new(0, 0, "sailor", "水手服", false, 0, "Sailor uniform"),
+            new(0, 0, "maid", "女仆装", false, 1, "Maid outfit"),
+            new(0, 0, "glasses", "眼镜", false, 2, "Glasses"),
+            new(0, 0, "none", "无", true, 3, "None")
+        }, "多选服装/配饰测试：sailor=水手服/制服；maid=女仆装；glasses=眼镜；none=以上都不符合时只选无。", "Outfit & accessories", true);
+        var applied = await library.ApplyTagLibraryAsync(new TagLibrary("ignored", library.TagLibrary.Types.Append(outfit).ToList()));
+        Assert(applied.Changed, "添加多选类型成功");
+        var appliedOutfit = library.TagLibrary.FindType("outfit_test")!;
+        Assert(appliedOutfit.MultiSelect, "outfit_test 类型标记为多选");
+        Equal(4, appliedOutfit.Values.Count, "多选类型有 4 个值");
+        Assert(new[] { "content", "rating" }.All(k => library.TagLibrary.FindType(k) is { MultiSelect: false }),
+            "原有内置 content/rating 保持单选");
+        Assert(library.TagLibrary.FindType("outfit") is { MultiSelect: true } &&
+               library.TagLibrary.FindType("closeup") is { MultiSelect: true } &&
+               library.TagLibrary.FindType("foot_decor") is { MultiSelect: true },
+            "内置 outfit/closeup/foot_decor 多选与测试自定义类型并存");
+        Assert(!string.Equals(
+            TagLibraryRules.ComputeDefinitionHash(appliedOutfit, appliedOutfit.FindValue("sailor")!),
+            TagLibraryRules.ComputeDefinitionHash(appliedOutfit with { MultiSelect = false }, appliedOutfit.FindValue("sailor")!),
+            StringComparison.Ordinal), "切换多选标记会改变定义指纹（旧分配过期）");
+
+        var serialized = TagLibraryCodec.Serialize(library.TagLibrary);
+        Assert(TagLibraryCodec.TryDeserialize(serialized, out var decoded, out var decodeErrors),
+            "含多选类型的标签库 JSON 可反序列化：" + string.Join(";", decodeErrors));
+        Assert(decoded!.FindType("outfit_test")!.MultiSelect, "JSON 往返保留 MultiSelect=true");
+        Assert(decoded.FindType("outfit") is { MultiSelect: true } &&
+               decoded.FindType("closeup") is { MultiSelect: true } &&
+               decoded.FindType("foot_decor") is { MultiSelect: true } &&
+               new[] { "content", "rating" }.All(k => decoded.FindType(k) is { MultiSelect: false }),
+            "JSON 往返保留内置单选与多选类型标记");
+
+        var job = TaggingJobCodec.CreateJob(library, DateTimeOffset.Now, new[] { a.ImageId });
+        Assert(job.Types.Single(t => t.Key == "outfit_test").MultiSelect, "导出任务携带多选标记");
+        Assert(job.Types.Single(t => t.Key == "outfit").MultiSelect &&
+               job.Types.Single(t => t.Key == "closeup").MultiSelect &&
+               job.Types.Single(t => t.Key == "foot_decor").MultiSelect &&
+               new[] { "content", "rating" }.All(k => job.Types.Single(t => t.Key == k) is { MultiSelect: false }),
+            "导出任务携带内置多选/单选标记");
+
+        var sailor = appliedOutfit.FindValue("sailor")!;
+        var maid = appliedOutfit.FindValue("maid")!;
+        var glasses = appliedOutfit.FindValue("glasses")!;
+        var none = appliedOutfit.NoneValue;
+        IReadOnlyList<ImageTagAssignment> ActiveOutfit(Guid imageId) => library.TagAssignments
+            .Where(t => t.ImageId == imageId && t.TypeId == appliedOutfit.TypeId &&
+                        !TagLibraryRules.IsAssignmentExpired(library.TagLibrary, t))
+            .OrderBy(t => t.ValueId).ToList();
+
+        // Manual multi-select set write, replace, toggle, none exclusivity.
+        var manualA = await library.SetImageTypeTagsAsync(a.ImageId, appliedOutfit.TypeId, new[] { sailor.ValueId, maid.ValueId });
+        Equal(2, manualA.Count, "手工多选写入两个值");
+        var activeA = ActiveOutfit(a.ImageId);
+        Equal(2, activeA.Count, "手工多选两条分配均为当前有效");
+        Assert(activeA.All(t => t.IsManual) && activeA.All(t => t.AssignedBy == "manual"), "两条手工多选均标记 manual");
+        Equal(2, new SqliteCatalogStore(paths.StoreRoot).LoadTagAssignments().Count(t =>
+            t.ImageId == a.ImageId && t.TypeId == appliedOutfit.TypeId), "SQLite 每图每类型保存两条多选分配");
+
+        var toggled1 = await library.ToggleImageTagAsync(a.ImageId, appliedOutfit.TypeId, sailor.ValueId);
+        Equal(1, toggled1.Count, "取消一个已选值后剩一个手工值");
+        Equal(maid.ValueId, toggled1.Single().ValueId, "取消 sailor 后剩 maid");
+        Assert(toggled1.Single().IsManual, "切换后仍为人工 Override");
+        var toggled2 = await library.ToggleImageTagAsync(a.ImageId, appliedOutfit.TypeId, glasses.ValueId);
+        Equal(2, toggled2.Count, "多选可追加一个新值");
+        Assert(toggled2.Select(t => t.ValueId).OrderBy(x => x).SequenceEqual(new[] { maid.ValueId, glasses.ValueId }.OrderBy(x => x)),
+            "多选追加后为 maid+glasses");
+        var toggled3 = await library.ToggleImageTagAsync(a.ImageId, appliedOutfit.TypeId, none.ValueId);
+        Equal(1, toggled3.Count, "点击无会清除其他选中值");
+        Equal(none.ValueId, toggled3.Single().ValueId, "点击无后只剩无");
+        var toggled4 = await library.ToggleImageTagAsync(a.ImageId, appliedOutfit.TypeId, sailor.ValueId);
+        Equal(1, toggled4.Count, "点击正选值会替换掉无");
+        Equal(sailor.ValueId, toggled4.Single().ValueId, "点击 sailor 后只选 sailor");
+        await ExpectThrowsAnyAsync<InvalidOperationException>(async () =>
+            await library.SetImageTypeTagsAsync(a.ImageId, appliedOutfit.TypeId, new[] { sailor.ValueId, none.ValueId }),
+            "无与其他值不能同时写入");
+        Assert(TagLibraryRules.Validate(new[] { appliedOutfit }).Count == 0, "多选类型通过标签库校验");
+
+        // AI write-back: several values of the same multi type are stored together.
+        var aiMulti = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(b.ImageId, "outfit_test", "maid", 0.9),
+            new TagSuggestion(b.ImageId, "outfit_test", "glasses", 0.82)
+        });
+        Equal(2, aiMulti.AppliedCount, "AI 同类型返回两个多选值并写入两条");
+        Equal(0, aiMulti.SkippedManualCount, "无人工覆盖时不跳过");
+        var activeB = ActiveOutfit(b.ImageId);
+        Equal(2, activeB.Count, "b 有两条当前 AI 多选分配");
+        Assert(activeB.All(t => t.IsAi), "b 两条多选均为 AI");
+        Assert(activeB.Select(t => t.ValueId).OrderBy(x => x).SequenceEqual(new[] { maid.ValueId, glasses.ValueId }.OrderBy(x => x)),
+            "b 多选为 maid+glasses");
+        var aiNone = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(b.ImageId, "outfit_test", "none", 0.6)
+        });
+        Equal(1, aiNone.AppliedCount, "AI 多选改判为无");
+        activeB = ActiveOutfit(b.ImageId);
+        Equal(1, activeB.Count, "AI 更新会用无替换旧的两个 AI 多选值");
+        Equal(none.ValueId, activeB.Single().ValueId, "b 的 outfit 现在是 none");
+        Assert(activeB.Single().IsAi, "b 的 outfit none 是 AI");
+
+        // Manual multi Override freezes the whole type; AI cannot add/remove any value.
+        var manualB = await library.SetImageTypeTagsAsync(b.ImageId, appliedOutfit.TypeId, new[] { maid.ValueId, glasses.ValueId });
+        Equal(2, manualB.Count, "b 人工多选两个值");
+        var blocked = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(b.ImageId, "outfit_test", "sailor", 0.99)
+        });
+        Equal(0, blocked.AppliedCount, "多选类型人工 Override 后 AI 不能新增值");
+        Equal(1, blocked.SkippedManualCount, "多选类型人工 Override 整个类型被跳过");
+        activeB = ActiveOutfit(b.ImageId);
+        Equal(2, activeB.Count, "AI 被跳过之后仍保持人工两个值");
+        Assert(activeB.All(t => t.IsManual) && !activeB.Any(t => t.ValueId == sailor.ValueId), "b 仍为 maid+glasses 人工");
+        var jobB = TaggingJobCodec.CreateJob(library, DateTimeOffset.Now, new[] { b.ImageId });
+        var existingOutfit = jobB.Images.Single().ExistingTags.Where(t => t.Type == "outfit_test").ToList();
+        Equal(2, existingOutfit.Count, "任务 existingTags 同时列出多选的两个人工值");
+        Assert(existingOutfit.All(t => t.Source == "manual"), "多选人工值在任务中标为 manual");
+        Assert(existingOutfit.Select(t => t.Value).OrderBy(x => x).SequenceEqual(new[] { "glasses", "maid" }.OrderBy(x => x)),
+            "任务 existingTags 的值为 glasses/maid");
+
+        // Result validation: multi accepts several values, rejects none+positive and duplicates;
+        // a single-select type still rejects more than one value.
+        var validDoc = new TaggingResultDocument
+        {
+            SchemaVersion = 1, LibraryVersion = library.TagLibrary.Version,
+            Items = new List<TaggingResultItem>
+            {
+                new()
+                {
+                    ImageId = b.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry>
+                    {
+                        new() { Type = "outfit_test", Value = "sailor", Confidence = 0.8 },
+                        new() { Type = "outfit_test", Value = "maid", Confidence = 0.7 }
+                    }
+                }
+            }
+        };
+        var validErrors = new List<string>();
+        var validSuggestions = TaggingJobCodec.ToSuggestions(validDoc, library.TagLibrary, validErrors);
+        Equal(0, validErrors.Count, "多选类型两个不同值的结果校验通过");
+        Equal(2, validSuggestions.Count, "多选类型转换出两个建议");
+        var badNoneDoc = new TaggingResultDocument
+        {
+            SchemaVersion = 1, LibraryVersion = library.TagLibrary.Version,
+            Items = new List<TaggingResultItem>
+            {
+                new()
+                {
+                    ImageId = b.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry>
+                    {
+                        new() { Type = "outfit_test", Value = "sailor", Confidence = 0.8 },
+                        new() { Type = "outfit_test", Value = "none", Confidence = 0.7 }
+                    }
+                }
+            }
+        };
+        var badNoneErrors = new List<string>();
+        Equal(0, TaggingJobCodec.ToSuggestions(badNoneDoc, library.TagLibrary, badNoneErrors).Count,
+            "多选结果混合无与其他值时不返回任何建议");
+        Assert(badNoneErrors.Any(e => e.Contains("不能同时返回无", StringComparison.Ordinal)), "多选无与正选混用被校验拒绝");
+        var badSingleDoc = new TaggingResultDocument
+        {
+            SchemaVersion = 1, LibraryVersion = library.TagLibrary.Version,
+            Items = new List<TaggingResultItem>
+            {
+                new()
+                {
+                    ImageId = b.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry>
+                    {
+                        new() { Type = "content", Value = "photo", Confidence = 0.8 },
+                        new() { Type = "content", Value = "illustration", Confidence = 0.7 }
+                    }
+                }
+            }
+        };
+        var badSingleErrors = new List<string>();
+        Equal(0, TaggingJobCodec.ToSuggestions(badSingleDoc, library.TagLibrary, badSingleErrors).Count,
+            "单选类型返回两个值时不返回任何建议");
+        Assert(badSingleErrors.Any(e => e.Contains("单选类型只能返回一个值", StringComparison.Ordinal)),
+            "单选类型返回多个值被校验拒绝");
+
+        // AI queue write-back path (ApplyAiTagRunResult): a multi result writes several rows and
+        // a later AI result replaces the previous multi AI set without touching manual values.
+        var queue = new AiTagQueueService(paths, library);
+        await queue.InitializeAsync();
+        var run1 = (await queue.EnqueueAsync(new[] { c.ImageId }, AiTagRunReasons.SingleUpdate)).Run!;
+        var result1 = new TaggingResultDocument
+        {
+            SchemaVersion = 1, RunId = run1.RunId.ToString("N"), LibraryVersion = library.TagLibrary.Version,
+            Items = new List<TaggingResultItem>
+            {
+                new()
+                {
+                    ImageId = c.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry>
+                    {
+                        new() { Type = "outfit_test", Value = "sailor", Confidence = 0.9 },
+                        new() { Type = "outfit_test", Value = "maid", Confidence = 0.8 }
+                    }
+                }
+            }
+        };
+        await File.WriteAllTextAsync(queue.GetInboxPath(run1.RunId), JsonSerializer.Serialize(result1, TaggingJobCodec.JsonOptions));
+        var poll1 = await queue.PollAndApplyAsync();
+        Equal(1, poll1.AppliedThisPoll, "AI 队列结果含多选两个值应用一个 run");
+        Equal(0, poll1.FailedThisPoll, "合法多选队列结果不失败");
+        var activeC = ActiveOutfit(c.ImageId);
+        Equal(2, activeC.Count, "AI 队列多选结果写入 c 两条分配");
+        Assert(activeC.All(t => t.IsAi), "c 的两条多选由 AI 写回");
+        Assert(activeC.Select(t => t.ValueId).OrderBy(x => x).SequenceEqual(new[] { sailor.ValueId, maid.ValueId }.OrderBy(x => x)),
+            "c 多选为 sailor+maid");
+
+        var run2 = (await queue.EnqueueAsync(new[] { c.ImageId }, AiTagRunReasons.SingleUpdate)).Run!;
+        var result2 = new TaggingResultDocument
+        {
+            SchemaVersion = 1, RunId = run2.RunId.ToString("N"), LibraryVersion = library.TagLibrary.Version,
+            Items = new List<TaggingResultItem>
+            {
+                new()
+                {
+                    ImageId = c.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry>
+                    {
+                        new() { Type = "outfit_test", Value = "glasses", Confidence = 0.77 }
+                    }
+                }
+            }
+        };
+        await File.WriteAllTextAsync(queue.GetInboxPath(run2.RunId), JsonSerializer.Serialize(result2, TaggingJobCodec.JsonOptions));
+        var poll2 = await queue.PollAndApplyAsync();
+        Equal(1, poll2.AppliedThisPoll, "AI 队列第二次多选结果应用成功");
+        activeC = ActiveOutfit(c.ImageId);
+        Equal(1, activeC.Count, "队列 AI 第二次结果替换旧多选集合为一条");
+        Equal(glasses.ValueId, activeC.Single().ValueId, "c 的多选更新为 glasses");
+        Assert(activeC.Single().IsAi, "c 的 glasses 为 AI");
+
+        // Per-value expiry in a multi type: renaming one value expires only that value's rows;
+        // the other selected value remains active. Next AI update for the image clears/re-writes.
+        await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(c.ImageId, "outfit_test", "sailor", 0.8),
+            new TagSuggestion(c.ImageId, "outfit_test", "maid", 0.8)
+        });
+        var changedOutfit = appliedOutfit with
+        {
+            Values = appliedOutfit.Values.Select(v => v.Key == "maid" ? v with { Name = "女仆装（改）" } : v).ToList()
+        };
+        var changedDraft = new TagLibrary("ignored", library.TagLibrary.Types
+            .Select(t => t.Key == "outfit_test" ? changedOutfit : t).ToList());
+        var expiryPreview = TagLibraryRules.PreviewChange(library.TagLibrary, changedDraft.Types, library.TagAssignments);
+        Assert(expiryPreview.ExpiredAssignments >= 1 && expiryPreview.RemovedAssignments == 0,
+            "多选值改名只产生过期而非立即移除");
+        var changedApplied = await library.ApplyTagLibraryAsync(changedDraft);
+        Assert(changedApplied.Changed, "多选值改名应用成功");
+        var sailorAfter = library.TagAssignments.Single(t => t.ImageId == c.ImageId && t.ValueId == sailor.ValueId);
+        var maidAfter = library.TagAssignments.Single(t => t.ImageId == c.ImageId && t.ValueId == maid.ValueId);
+        Assert(!TagLibraryRules.IsAssignmentExpired(library.TagLibrary, sailorAfter), "只改 maid 名称时 sailor 仍有效");
+        Assert(TagLibraryRules.IsAssignmentExpired(library.TagLibrary, maidAfter), "改 maid 名称使 maid 旧分配过期");
+        var reactivated = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(c.ImageId, "outfit_test", "sailor", 0.82),
+            new TagSuggestion(c.ImageId, "outfit_test", "maid", 0.81)
+        });
+        Equal(2, reactivated.AppliedCount, "下次 AI 更新可同时写入新名的多个值");
+        activeC = ActiveOutfit(c.ImageId);
+        Equal(2, activeC.Count, "更新后 c 的两条多选都有效");
+        Assert(activeC.All(t => t.IsAi), "更新后 c 的两条新多选为 AI");
+        library.Shutdown();
+    }
+
+    // -----------------------------------------------------------------
+    // 7. Legacy v1 migration + thumbnail key migration + store relocation
+    // -----------------------------------------------------------------
+    private static async Task TestLegacyMigrationAndRelocation()
+    {
+        using var temp = new TempDirectory("legacy");
+        var fixtureRoot = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        var cameraPath = Path.Combine(gallery, "IMG_20250816_143200.jpg");
+        var orientPath = Path.Combine(gallery, "orientation6.jpg");
+        var alphaPath = Path.Combine(gallery, "alpha.png");
+        File.Copy(Path.Combine(fixtureRoot, "DCIM", "Camera", "IMG_20250816_143200.jpg"), cameraPath);
+        File.Copy(Path.Combine(fixtureRoot, "orientation6.jpg"), orientPath);
+        File.Copy(Path.Combine(fixtureRoot, "alpha.png"), alphaPath);
+        var reader = new WindowsPropertyMetadataReader();
+        var oldCamera = reader.Read(Identity(cameraPath));
+        var oldOrient = reader.Read(Identity(orientPath));
+        var oldAlpha = reader.Read(Identity(alphaPath));
+        var oldSourceRoot = Path.GetFullPath(gallery);
+        var legacyData = Path.Combine(temp.Path, "legacy-data");
+        var legacyPaths = new AppPaths(legacyData);
+        Directory.CreateDirectory(legacyPaths.StoreRoot);
+        var legacyStore = new CatalogStore(legacyPaths.LegacyCatalogPath);
+        legacyStore.Save(new CatalogData
+        {
+            Sources = new List<string> { oldSourceRoot },
+            Images = new List<ImageRecord> { oldCamera, oldOrient, oldAlpha }
+        });
+        var legacyThumbDir = Path.Combine(legacyPaths.StoreRoot, "thumbnails");
+        Directory.CreateDirectory(legacyThumbDir);
+        foreach (var old in new[] { oldCamera, oldOrient, oldAlpha })
+        {
+            var ext = ThumbnailService.UsePngCache(old) ? ".png" : ".jpg";
+            File.WriteAllText(Path.Combine(legacyThumbDir, ThumbnailService.GetLegacyCacheKey(old, 480) + ext), "legacy-thumb-" + old.FileName);
+        }
+
+        var counting = new CountingMetadataReader(new WindowsPropertyMetadataReader());
+        var migratedLibrary = new LibraryService(new AppPaths(legacyData), counting);
+        await migratedLibrary.InitializeAsync();
+        Equal(3, migratedLibrary.Images.Count, "v1 图片全部迁移");
+        Equal(1, migratedLibrary.SourceRecords.Count, "v1 来源迁移");
+        Equal(0, counting.Calls, "v1 索引迁移不重新读取原图元数据");
+        Assert(File.Exists(legacyPaths.LegacyCatalogBackupPath), "原 catalog.bin 保留为 catalog.v1.bak");
+        Assert(!File.Exists(legacyPaths.LegacyCatalogPath), "旧 catalog.bin 已改名备份");
+        Assert(File.Exists(legacyPaths.CatalogPath), "生成 SQLite library.sqlite");
+        Assert(migratedLibrary.Images.All(i => i.ImageId != Guid.Empty && i.RelativePath.Length > 0 && !string.IsNullOrEmpty(i.SourceId.ToString())), "迁移后具备稳定身份与相对路径");
+        foreach (var image in migratedLibrary.Images)
+        {
+            var ext = ThumbnailService.UsePngCache(image) ? ".png" : ".jpg";
+            Assert(File.Exists(Path.Combine(legacyThumbDir, ThumbnailService.BuildCacheKey(image, 480) + ext)), "旧缩略图缓存键已迁移为 v4: " + image.FileName);
+            Assert(!File.Exists(Path.Combine(legacyThumbDir, ThumbnailService.GetLegacyCacheKey(image, 480) + ext)), "旧键文件不再遗留: " + image.FileName);
+        }
+
+        // Re-open migrated store: zero metadata reads.
+        var counting2 = new CountingMetadataReader(new WindowsPropertyMetadataReader());
+        var migratedStoreId = migratedLibrary.StoreId;
+        var migratedPaths = migratedLibrary.Images.Select(i => i.FilePath)
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+        migratedLibrary.Shutdown();
+        var reopened = new LibraryService(new AppPaths(legacyData), counting2);
+        await reopened.InitializeAsync();
+        Equal(migratedStoreId, reopened.StoreId, "迁移后的 SQLite 数据区可重新打开");
+        Equal(3, reopened.Images.Count, "重开后仍为三张");
+        Equal(0, counting2.Calls, "重开不访问元数据");
+        AssertSequence(
+            migratedPaths,
+            reopened.Images.Select(i => i.FilePath).OrderBy(p => p, StringComparer.OrdinalIgnoreCase),
+            "迁移后路径保持");
+        reopened.Shutdown();
+
+        // Generate a real v4 thumbnail in the legacy/migrated store before relocation.
+        var beforeRelocatePaths = new AppPaths(legacyData);
+        var migratedForThumbs = new LibraryService(beforeRelocatePaths, new WindowsPropertyMetadataReader());
+        await migratedForThumbs.InitializeAsync();
+        var cameraRecord = migratedForThumbs.Images.Single(i => i.FileName == "IMG_20250816_143200.jpg");
+        using (var thumb = new ThumbnailService(beforeRelocatePaths.ThumbnailCacheDirectory, 480, 2))
+        {
+            Assert(await thumb.GetThumbnailAsync(cameraRecord) is not null, "迁移后的缩略图可解码生成");
+        }
+        migratedForThumbs.Shutdown();
+
+        // Copy the complete store to a new directory (e.g. D:\MeowGalleryData).
+        var targetRoot = Path.Combine(temp.Path, "D-Drive", "MeowGalleryData");
+        var copy = await StoreRelocationService.CopyCurrentStoreAsync(beforeRelocatePaths, targetRoot);
+        Assert(copy.StoreId != Guid.Empty && copy.ThumbnailFiles >= 3, "复制结果包含索引与缩略图");
+        Assert(StoreDescriptorStore.IsValidStore(targetRoot), "复制目标为有效数据区");
+        Assert(File.Exists(Path.Combine(targetRoot, "store.json")) && File.Exists(Path.Combine(targetRoot, "library.sqlite")), "目标包含 store.json 与 library.sqlite");
+        Assert(File.Exists(Path.Combine(targetRoot, "thumbnails", ThumbnailService.BuildCacheKey(cameraRecord) + ".jpg")), "缩略图随数据区复制");
+        Assert(File.Exists(beforeRelocatePaths.CatalogPath) && Directory.Exists(beforeRelocatePaths.ThumbnailCacheDirectory), "复制后旧数据区仍保留（默认不删除）");
+
+        // Switch pointer in config root; new AppPaths resolves the new store; same library opens with 0 metadata reads.
+        var configRoot = Path.Combine(temp.Path, "config");
+        Directory.CreateDirectory(configRoot);
+        var bootstrap = new BootstrapStore().Save(configRoot, targetRoot, previousStore: legacyData, storeId: copy.StoreId.ToString("N"));
+        var switchedPaths = AppPaths.CreateForConfigRoot(configRoot);
+        Equal(Path.GetFullPath(targetRoot), switchedPaths.StoreRoot, "bootstrap 指针指向新数据区");
+        var counting3 = new CountingMetadataReader(new WindowsPropertyMetadataReader());
+        var switched = new LibraryService(switchedPaths, counting3);
+        await switched.InitializeAsync();
+        Equal(copy.StoreId, switched.StoreId, "新位置打开的是同一 StoreId");
+        Equal(3, switched.Images.Count, "新位置载入全部三张记录");
+        Assert(switched.Images.Any(i => i.ImageId == cameraRecord.ImageId), "新位置保留迁移后的 ImageId");
+        Equal(0, counting3.Calls, "切换位置后启动不从原图重读元数据");
+        using (var thumbAtNew = new ThumbnailService(switchedPaths.ThumbnailCacheDirectory, 480, 2))
+        {
+            var cached = await thumbAtNew.GetThumbnailAsync(switched.Images.Single(i => i.ImageId == cameraRecord.ImageId));
+            Assert(cached is not null, "新位置缩略图可用");
+            var stats = await thumbAtNew.GetStatsAsync();
+            Assert(stats.DiskHitCount >= 1 && stats.GeneratedCount == 0, "迁移后缩略图命中磁盘缓存，无需重解码");
+        }
+        switched.Shutdown();
+
+        // Reject non-empty / nested targets.
+        var nonEmpty = Path.Combine(temp.Path, "nonempty");
+        Directory.CreateDirectory(nonEmpty);
+        File.WriteAllText(Path.Combine(nonEmpty, "x.txt"), "x");
+        await ExpectThrowsAnyAsync<IOException>(
+            () => StoreRelocationService.CopyCurrentStoreAsync(beforeRelocatePaths, nonEmpty), "非空目标目录被拒绝，不覆盖");
+        await ExpectThrowsAnyAsync<InvalidOperationException>(
+            () => StoreRelocationService.CopyCurrentStoreAsync(beforeRelocatePaths, Path.Combine(beforeRelocatePaths.StoreRoot, "child")), "数据区内部目标被拒绝");
+    }
+
+    // -----------------------------------------------------------------
+    // Helpers
+    // -----------------------------------------------------------------
+    private static string FixtureRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "tests", "fixtures");
+            if (Directory.Exists(candidate) && File.Exists(Path.Combine(dir.FullName, "PicViewer.slnx")))
+            {
+                return candidate;
+            }
+
+            dir = dir.Parent;
+        }
+
+        throw new DirectoryNotFoundException("找不到 tests/fixtures，测试必须从仓库中运行。");
+    }
+
+    private static ImageRecord Identity(string path)
+    {
+        var info = new FileInfo(path);
+        return new ImageRecord
+        {
+            FilePath = path,
+            FileSize = info.Length,
+            ModifiedUtcTicks = info.LastWriteTimeUtc.Ticks,
+            CreatedUtcTicks = info.CreationTimeUtc.Ticks,
+            Orientation = 1
+        };
+    }
+
+    private static ImageRecord WithIdentity(ImageRecord record)
+    {
+        return record with
+        {
+            ImageId = Guid.NewGuid(),
+            SourceId = Guid.NewGuid(),
+            RelativePath = Path.GetFileName(record.FilePath)
+        };
+    }
+
+    private static string RootForTests(this AppPaths paths) => paths.StoreRoot;
+
+    private static string HashFile(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+
+    private static Color PixelAt(BitmapSource source, int x, int y)
+    {
+        BitmapSource converted = source.Format == PixelFormats.Bgra32
+            ? source
+            : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+        var pixels = new byte[4];
+        converted.CopyPixels(new Int32Rect(x, y, 1, 1), pixels, 4, 0);
+        return Color.FromArgb(pixels[3], pixels[2], pixels[1], pixels[0]);
+    }
+
+    private static void AssertNearestColor(Color actual, (int R, int G, int B) expected, int tolerance, string what)
+    {
+        var distance = Math.Abs(actual.R - expected.R) + Math.Abs(actual.G - expected.G) + Math.Abs(actual.B - expected.B);
+        if (distance > tolerance)
+        {
+            throw new TestFailureException($"{what}: 实际 RGB({actual.R},{actual.G},{actual.B})，期望约 RGB({expected.R},{expected.G},{expected.B})，误差 {distance} > {tolerance}");
+        }
+    }
+
+    private static void AssertBefore(IReadOnlyList<ImageRecord> records, string first, string second)
+    {
+        var list = records.ToList();
+        var i = list.FindIndex(r => r.FileName == first);
+        var j = list.FindIndex(r => r.FileName == second);
+        Assert(i >= 0 && j >= 0 && i < j, $"期望 {first} 排在 {second} 之前（实际 {i}, {j}）");
+    }
+
+    private static void AssertSequence<T>(IEnumerable<T> actual, IEnumerable<T> expected, string what)
+    {
+        var a = actual.ToList();
+        var e = expected.ToList();
+        if (!a.SequenceEqual(e))
+        {
+            throw new TestFailureException($"{what}: 实际 [{string.Join(", ", a)}]，期望 [{string.Join(", ", e)}]");
+        }
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition)
+        {
+            throw new TestFailureException(message);
+        }
+    }
+
+    private static void Equal<T>(T expected, T actual, string what)
+    {
+        if (!EqualityComparer<T>.Default.Equals(expected, actual))
+        {
+            throw new TestFailureException($"{what}: 期望 [{expected}]，实际 [{actual}]");
+        }
+    }
+
+    private static void Near(double expected, double actual, double tolerance, string what)
+    {
+        if (double.IsNaN(actual) || Math.Abs(expected - actual) > tolerance)
+        {
+            throw new TestFailureException($"{what}: 期望 {expected} ± {tolerance}，实际 {actual}");
+        }
+    }
+
+    private static void ExpectThrows<T>(Action action, string what) where T : Exception
+    {
+        try
+        {
+            action();
+        }
+        catch (T)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            throw new TestFailureException($"{what}: 期望 {typeof(T).Name}，实际 {ex.GetType().Name}: {ex.Message}");
+        }
+
+        throw new TestFailureException($"{what}: 未抛出 {typeof(T).Name}");
+    }
+
+    private static async Task ExpectThrowsAnyAsync<T>(Func<Task> action, string what) where T : Exception
+    {
+        try
+        {
+            await action();
+        }
+        catch (T)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            throw new TestFailureException($"{what}: 期望 {typeof(T).Name}，实际 {ex.GetType().Name}: {ex.Message}");
+        }
+
+        throw new TestFailureException($"{what}: 未抛出 {typeof(T).Name}");
+    }
+
+    private sealed class CountingMetadataReader : IImageMetadataReader
+    {
+        private readonly IImageMetadataReader _inner;
+        private int _calls;
+
+        public CountingMetadataReader(IImageMetadataReader inner)
+        {
+            _inner = inner;
+        }
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public ImageRecord Read(ImageRecord fileIdentity)
+        {
+            Interlocked.Increment(ref _calls);
+            return _inner.Read(fileIdentity);
+        }
+    }
+
+    private sealed class TempDirectory : IDisposable
+    {
+        private readonly string _path;
+
+        public TempDirectory(string label)
+        {
+            _path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "PicViewerTests", label + "-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_path);
+        }
+
+        public string Path => _path;
+
+        public void Dispose()
+        {
+            try
+            {
+                if (Directory.Exists(_path))
+                {
+                    Directory.Delete(_path, recursive: true);
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    private sealed class TestFailureException : Exception
+    {
+        public TestFailureException(string message) : base(message)
+        {
+        }
+    }
+}

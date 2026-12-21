@@ -1,0 +1,80 @@
+ok - v9 migration keeps real 585 images
+ok - v9 migration keeps revision 24
+ok - v9 migration keeps 3 built-in types
+ok - all built-in types remain single-select after migration
+ok - v9 migration keeps 14 old tombstones
+ok - all 14 old assignments remain expired after v9 migration
+ok - WPF VM storage ready
+status after VM init: AI 标签队列：空闲 | DSH CLI：可用 · deepseek-account/deepseek-flash · 使用当前 DSH 登录
+ok - fresh WPF builtin-v2
+ok - fresh WPF has 3 built-in single types
+ok - 3 demo images added
+ok - multi-select type applied via VM
+ok - library now has 4 types (3 single + 1 multi)
+ok - scene_elements is multi-select
+ok - built-in content/closeup/rating stay single-select
+ok - sidebar multi-select filter group uses checkbox mode
+ok - unfiltered multi group marks only All selected by default
+ok - right-panel row uses checkbox mode
+ok - all options are multi checkboxes
+ok - unlabeled multi row defaults to none
+ok - right-panel row uses checkbox mode
+ok - all options are multi checkboxes
+ok - unlabeled multi row badge
+ok - right-panel row uses checkbox mode
+ok - all options are multi checkboxes
+ok - click adds sky as manual
+ok - right-panel row uses checkbox mode
+ok - all options are multi checkboxes
+ok - right-panel row uses checkbox mode
+ok - all options are multi checkboxes
+ok - multi row shows manual Override
+ok - right-panel row uses checkbox mode
+ok - all options are multi checkboxes
+ok - click adds building, now two selected
+ok - right-panel row uses checkbox mode
+ok - all options are multi checkboxes
+ok - click sky again removes only sky, building stays
+ok - right-panel row uses checkbox mode
+ok - all options are multi checkboxes
+ok - removing last positive value falls back to none
+ok - right-panel row uses checkbox mode
+ok - all options are multi checkboxes
+ok - clicking none keeps only none
+ok - right-panel row uses checkbox mode
+ok - all options are multi checkboxes
+ok - clicking sky replaces none with sky
+ok - SQLite has exactly one current manual row for a
+ok - stored row is manual sky
+ok - right-panel row uses checkbox mode
+ok - all options are multi checkboxes
+ok - b manually selects building
+ok - filter sky -> only a
+ok - filter sky matches a
+ok - filter sky OR building -> a+b (multiple checkboxes)
+ok - both sky and building filters show checked, All unchecked
+ok - filter building only -> only b
+ok - filter building matches b
+ok - Clear returns all 3 photos
+ok - editor loads MultiSelect=true
+ok - editor BuildTypes keeps MultiSelect=true
+ok - editor BuildTypes keeps built-ins single
+ok - settings window has checked MultiSelect checkbox for the multi type
+status before enqueue: AI 标签队列：空闲 | DSH CLI：可用 · deepseek-account/deepseek-flash · 使用当前 DSH 登录
+status after enqueue: AI 标签：等待 1 个任务 · 已应用 0 · 失败 0 | DSH CLI：可用 · deepseek-account/deepseek-flash · 使用当前 DSH 登录
+... queue=AI 标签：等待 1 个任务 · 已应用 0 · 失败 0 | dsh=DSH CLI：可用 · deepseek-account/deepseek-flash · 使用当前 DSH 登录 | inbox=0
+ok - no failed run: AI 标签：等待 0 个任务 · 已应用 1 · 失败 0
+ok - right-panel row uses checkbox mode
+ok - all options are multi checkboxes
+real DSH scene_elements -> 天空 / 建筑 / 夜色 / 水面 | AI
+ok - multi-select row got AI tags from real DSH
+ok - real DSH returned at least one allowed multi value
+ok - real DSH did not mix none with positive values
+ok - real DSH multi values persisted as separate rows
+ok - all DSH multi rows are AI
+ok - real DSH returned multiple values for an image with several applicable elements
+ok - right-panel row uses checkbox mode
+ok - all options are multi checkboxes
+ok - a now manually has two selected values for screenshot
+screenshot saved: <repo>\docs\screenshots\11-multi-select-tags.png (1540x960)
+MULTI TAG QA PASS: schema v8->v9 preserved real 585-image library; fresh WPF multi-select manual toggles/filter OR/editor checkbox and real DSH multi-value tagging work

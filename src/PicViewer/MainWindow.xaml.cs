@@ -1,0 +1,1185 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using PicViewer.Core;
+using PicViewer.Core.Models;
+using PicViewer.Core.Storage;
+using PicViewer.ViewModels;
+
+namespace PicViewer;
+
+public partial class MainWindow : Window
+{
+    private readonly AppViewModel _vm;
+    private readonly IReadOnlyList<string> _startupFolders;
+    private readonly DispatcherTimer _layoutTimer;
+    private readonly DispatcherTimer _statsTimer;
+    private bool _initialized;
+    private bool _suppressListSelection;
+    private bool _scrollScheduled;
+    private bool _centerScrollPending;
+    private PhotoItemViewModel? _contextPhoto;
+
+    public MainWindow(AppViewModel viewModel, IReadOnlyList<string> startupFolders, AppSettings settings)
+    {
+        InitializeComponent();
+        _vm = viewModel;
+        _startupFolders = startupFolders;
+        DataContext = viewModel;
+
+        ApplyWindowPlacement(settings);
+
+        _layoutTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(110) };
+        _layoutTimer.Tick += (_, _) =>
+        {
+            _layoutTimer.Stop();
+            ApplyGridWidth();
+        };
+
+        _statsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1400) };
+        _statsTimer.Tick += async (_, _) =>
+        {
+            try
+            {
+                await _vm.RefreshCacheStatsAsync();
+            }
+            catch (Exception)
+            {
+            }
+        };
+
+        _vm.PropertyChanged += ViewModel_PropertyChanged;
+        SourceInitialized += MainWindow_SourceInitialized;
+    }
+
+    private void ApplyWindowPlacement(AppSettings settings)
+    {
+        var area = SystemParameters.WorkArea;
+        var maxWidth = Math.Max(MinWidth, area.Width);
+        var maxHeight = Math.Max(MinHeight, area.Height);
+        Width = Math.Clamp(settings.WindowWidth, MinWidth, maxWidth);
+        Height = Math.Clamp(settings.WindowHeight, MinHeight, maxHeight);
+        if (settings.IsMaximized)
+        {
+            WindowState = WindowState.Maximized;
+        }
+    }
+
+    private void MainWindow_SourceInitialized(object? sender, EventArgs e)
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            var dark = 1;
+            _ = DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
+            var caption = 0x00E1EAEF; // COLORREF (#EFEAE1)
+            var text = 0x002E3127;    // COLORREF (#27312E)
+            _ = DwmSetWindowAttribute(hwnd, 35, ref caption, sizeof(int));
+            _ = DwmSetWindowAttribute(hwnd, 36, ref text, sizeof(int));
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private async void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        _initialized = true;
+        ApplyGridWidth();
+        await _vm.InitializeAsync();
+        _statsTimer.Start();
+        if (_vm.HasStorageError)
+        {
+            return;
+        }
+
+        ApplyGridWidth();
+        await _vm.OnLoadedAsync(_startupFolders);
+        if (!string.IsNullOrWhiteSpace(_vm.StartupNotice))
+        {
+            _vm.ShowToast(_vm.StartupNotice);
+        }
+
+        SyncListSelection();
+        ScheduleScrollToSelection();
+        FocusGallery();
+    }
+
+    private void Window_Closing(object? sender, CancelEventArgs e)
+    {
+        if (_vm is null)
+        {
+            return;
+        }
+
+        _layoutTimer?.Stop();
+        _statsTimer?.Stop();
+        _vm.PropertyChanged -= ViewModel_PropertyChanged;
+
+        var bounds = WindowState == WindowState.Normal
+            ? new Rect(Left, Top, ActualWidth, ActualHeight)
+            : RestoreBounds;
+        var width = bounds.Width > 0 ? bounds.Width : Width;
+        var height = bounds.Height > 0 ? bounds.Height : Height;
+        _vm.Shutdown(width, height, WindowState == WindowState.Maximized);
+    }
+
+    private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(AppViewModel.SelectedPhoto))
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                SyncListSelection();
+                if (_vm.IsListView)
+                {
+                    ScrollListToSelection();
+                }
+                else
+                {
+                    ScheduleScrollToSelection(center: false);
+                }
+            }));
+        }
+        else if (e.PropertyName == nameof(AppViewModel.Rows))
+        {
+            if (_vm.IsGridView)
+            {
+                ScheduleScrollToSelection(center: true);
+            }
+        }
+        else if (e.PropertyName == nameof(AppViewModel.IsStorageReady) && _vm.IsStorageReady)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                _layoutTimer.Stop();
+                ApplyGridWidth();
+                SyncListSelection();
+                ScheduleScrollToSelection(center: true);
+                FocusGallery();
+            }));
+        }
+        else if (e.PropertyName == nameof(AppViewModel.IsGridView))
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (_vm.IsGridView)
+                {
+                    _layoutTimer.Stop();
+                    ApplyGridWidth();
+                    ScheduleScrollToSelection(center: true);
+                }
+                else
+                {
+                    SyncListSelection();
+                    ScrollListToSelection();
+                }
+            }));
+        }
+    }
+
+    private void ApplyGridWidth()
+    {
+        if (!_initialized)
+        {
+            return;
+        }
+
+        var width = GridListBox.ActualWidth;
+        if (width > 0 && _vm.IsGridView)
+        {
+            _vm.UpdateAvailableGridWidth(width);
+        }
+        else if (width > 0 && _vm.CurrentColumns <= 0)
+        {
+            _vm.UpdateAvailableGridWidth(width);
+        }
+    }
+
+    private void GridListBox_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_initialized || !_vm.IsGridView || e.NewSize.Width <= 0)
+        {
+            return;
+        }
+
+        _layoutTimer.Stop();
+        _layoutTimer.Start();
+    }
+
+    private void ScheduleScrollToSelection(bool center = false)
+    {
+        if (center)
+        {
+            _centerScrollPending = true;
+        }
+
+        if (_scrollScheduled || !_initialized)
+        {
+            return;
+        }
+
+        _scrollScheduled = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            _scrollScheduled = false;
+            if (_vm.IsGridView && _vm.HasPhotos)
+            {
+                var centerNow = _centerScrollPending;
+                _centerScrollPending = false;
+                var row = _vm.RowIndexForCurrentSelection;
+                if (row >= 0 && row < _vm.Rows.Count)
+                {
+                    if (centerNow && ScrollGridSelectionCentered())
+                    {
+                        return;
+                    }
+
+                    GridListBox.ScrollIntoView(_vm.Rows[row]);
+                }
+            }
+        }));
+    }
+
+    private bool ScrollGridSelectionCentered()
+    {
+        var row = _vm.RowIndexForCurrentSelection;
+        if (row < 0 || row >= _vm.Rows.Count)
+        {
+            return false;
+        }
+
+        GridListBox.UpdateLayout();
+        var scrollViewer = FindDescendant<ScrollViewer>(GridListBox);
+        if (scrollViewer is null || scrollViewer.ViewportHeight <= 0)
+        {
+            return false;
+        }
+
+        // Each thumbnail card is 218 DIPs tall plus a 16 DIP bottom margin.
+        const double rowHeight = 234.0;
+        var target = row * rowHeight + rowHeight / 2.0 - scrollViewer.ViewportHeight / 2.0;
+        target = Math.Clamp(target, 0, Math.Max(0, scrollViewer.ScrollableHeight));
+        scrollViewer.ScrollToVerticalOffset(target);
+        return true;
+    }
+
+    private void SyncListSelection()
+    {
+        if (_vm.IsGridView)
+        {
+            return;
+        }
+
+        _suppressListSelection = true;
+        try
+        {
+            PhotoListBox.SelectedItem = _vm.SelectedPhoto;
+        }
+        finally
+        {
+            _suppressListSelection = false;
+        }
+    }
+
+    private void ScrollListToSelection()
+    {
+        if (!_vm.IsListView || _vm.SelectedPhoto is null)
+        {
+            return;
+        }
+
+        _suppressListSelection = true;
+        try
+        {
+            PhotoListBox.SelectedItem = _vm.SelectedPhoto;
+            PhotoListBox.ScrollIntoView(_vm.SelectedPhoto);
+        }
+        finally
+        {
+            _suppressListSelection = false;
+        }
+    }
+
+    private void FocusGallery()
+    {
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            if (_vm.IsLightboxOpen)
+            {
+                return;
+            }
+
+            if (_vm.IsGridView)
+            {
+                GridListBox.Focus();
+            }
+            else
+            {
+                PhotoListBox.Focus();
+            }
+        }));
+    }
+
+    // ---------------------------------------------------------------------
+    // Photo selection and preview
+    // ---------------------------------------------------------------------
+
+    private void PhotoCard_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: PhotoItemViewModel photo })
+        {
+            _vm.SelectPhoto(photo);
+            if (_vm.IsBatchMode)
+            {
+                _vm.ToggleBatchPhoto(photo);
+            }
+        }
+    }
+
+    private void PhotoCard_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || _vm.IsBatchMode)
+        {
+            return;
+        }
+
+        if (sender is FrameworkElement { DataContext: PhotoItemViewModel photo })
+        {
+            _vm.SelectPhoto(photo);
+            _vm.OpenLightbox();
+            e.Handled = true;
+        }
+    }
+
+    private void PhotoCard_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: PhotoItemViewModel photo })
+        {
+            _contextPhoto = photo;
+            _vm.SelectPhoto(photo);
+        }
+    }
+
+    private void PhotoListBox_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject) is { DataContext: PhotoItemViewModel photo })
+        {
+            _contextPhoto = photo;
+            _vm.SelectPhoto(photo);
+        }
+    }
+
+    private void PhotoListBox_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject) is not { DataContext: PhotoItemViewModel photo })
+        {
+            e.Handled = true;
+            _contextPhoto = null;
+            return;
+        }
+
+        _contextPhoto = photo;
+        _vm.SelectPhoto(photo);
+    }
+
+    private void PhotoContextMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu menu)
+        {
+            return;
+        }
+
+        // Grid cards own the context menu directly; the detail list attaches one menu to its ListBox.
+        if (menu.PlacementTarget is Button { DataContext: PhotoItemViewModel photo })
+        {
+            _contextPhoto = photo;
+            _vm.SelectPhoto(photo);
+        }
+
+        if (menu.Items.Count > 1 && menu.Items[0] is MenuItem aiItem)
+        {
+            aiItem.IsEnabled = _contextPhoto is not null;
+            aiItem.Header = _contextPhoto is null
+                ? "更新 AI 标签…"
+                : $"更新 AI 标签“{_contextPhoto.FileName}”…";
+            aiItem.Tag = _contextPhoto;
+        }
+
+        if (menu.Items.Count > 1 && menu.Items[1] is MenuItem item)
+        {
+            item.IsEnabled = _contextPhoto is not null;
+            item.Header = _contextPhoto is null
+                ? "从图库删除…"
+                : $"从图库删除“{_contextPhoto.FileName}”…";
+            item.Tag = _contextPhoto;
+        }
+    }
+
+    private void PhotoContextMenu_Closed(object sender, RoutedEventArgs e)
+    {
+        _contextPhoto = null;
+    }
+
+    private async void UpdatePhotoAiTags_Click(object sender, RoutedEventArgs e)
+    {
+        var photo = (sender as FrameworkElement)?.Tag as PhotoItemViewModel ?? _contextPhoto;
+        if (photo is null)
+        {
+            return;
+        }
+
+        if (!_vm.IsStorageReady)
+        {
+            _vm.ShowToast("图库尚未就绪。");
+            return;
+        }
+
+        var confirm = MessageBox.Show(this,
+            $"提交“{photo.FileName}”给 AI 更新标签。\n\n" +
+            "只有未标注或旧的 AI 类型会被更新；人工 · Override 的类型不会改变（包括人工选择的“无”）。\n" +
+            "任务会交给本机 DSH CLI 自动判断（使用当前 DSH 登录的模型），结果校验后写回 SQLite；原图不会被修改。\n\n" +
+            "继续？",
+            "更新 AI 标签",
+            MessageBoxButton.OKCancel,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.OK)
+        {
+            return;
+        }
+
+        await _vm.EnqueueAiTagUpdateAsync(new[] { photo.Record.ImageId }, AiTagRunReasons.SingleUpdate);
+    }
+
+    private async void RemovePhotoFromLibrary_Click(object sender, RoutedEventArgs e)
+    {
+        var photo = (sender as FrameworkElement)?.Tag as PhotoItemViewModel ?? _contextPhoto;
+        if (photo is null)
+        {
+            return;
+        }
+
+        if (!_vm.CanScan)
+        {
+            _vm.ShowToast("正在扫描或迁移，请稍候…");
+            return;
+        }
+
+        var confirm = MessageBox.Show(this,
+            $"仅从图库删除“{photo.FileName}”的索引记录，不会删除或修改原文件。\n\n" +
+            "如果这张图来自文件夹来源，之后按 F5 校对不会自动把它加回来。\n" +
+            "若要恢复，可先移除该文件夹来源，再重新添加该文件夹。\n\n" +
+            "继续从图库删除？",
+            "从图库删除图片",
+            MessageBoxButton.OKCancel,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.OK)
+        {
+            return;
+        }
+
+        await _vm.RemovePhotoAsync(photo.Record.ImageId);
+    }
+
+    private void PhotoListBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressListSelection)
+        {
+            return;
+        }
+
+        if (e.AddedItems.Count > 0 && e.AddedItems[0] is PhotoItemViewModel photo)
+        {
+            _vm.SelectPhoto(photo);
+        }
+    }
+
+    private void PhotoListBox_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_vm.IsBatchMode)
+        {
+            return;
+        }
+
+        if (FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject) is { DataContext: PhotoItemViewModel photo })
+        {
+            _vm.SelectPhoto(photo);
+            _vm.ToggleBatchPhoto(photo);
+            e.Handled = true;
+        }
+    }
+
+    private void PhotoListBox_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || !_vm.HasSelection || _vm.IsBatchMode)
+        {
+            return;
+        }
+
+        if (FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject) is not null)
+        {
+            _vm.OpenLightbox();
+            e.Handled = true;
+        }
+    }
+
+    private async void PhotoTagValue_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagOptionViewModel option })
+        {
+            await _vm.SetPhotoTagAsync(option.TypeId, option.ValueId);
+        }
+    }
+
+    private void TagFilter_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagFilterOptionViewModel option })
+        {
+            _vm.ToggleTagFilter(option.TypeId, option.ValueId);
+        }
+    }
+
+    private void ClearTagFilters_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ClearTagFilters();
+    }
+
+    private void ToggleBatchMode_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ToggleBatchMode();
+    }
+
+    private void ExitBatchMode_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ExitBatchMode();
+    }
+
+    private void ClearBatchSelection_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ClearBatchSelection();
+    }
+
+    private void SelectAllVisibleBatch_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.SelectAllVisibleBatch();
+    }
+
+    private async void BatchAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: BatchActionViewModel action })
+        {
+            return;
+        }
+
+        if (!_vm.HasBatchSelection)
+        {
+            _vm.ShowToast("请先勾选要处理的图片。");
+            return;
+        }
+
+        var message = string.Format(CultureInfo.CurrentCulture, action.ConfirmMessageFormat, _vm.BatchSelectedCount);
+        var confirm = MessageBox.Show(this, message, action.Title, MessageBoxButton.OKCancel,
+            action.IsDestructive ? MessageBoxImage.Warning : MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.OK)
+        {
+            return;
+        }
+
+        await _vm.ExecuteBatchActionAsync(action.Id);
+    }
+
+    private void PreviewButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.HasSelection)
+        {
+            _vm.OpenLightbox();
+        }
+    }
+
+    private void LightboxPrevious_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.MoveSelection(-1, wrap: true);
+    }
+
+    private void LightboxNext_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.MoveSelection(1, wrap: true);
+    }
+
+    private void CloseLightbox_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.CloseLightbox();
+        FocusGallery();
+    }
+
+    // ---------------------------------------------------------------------
+    // Sidebar, sorting and cache
+    // ---------------------------------------------------------------------
+
+    private void SourceButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: SourceFilterViewModel filter })
+        {
+            _vm.SelectSource(filter);
+            FocusGallery();
+        }
+    }
+
+    private async void RemoveSource_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: SourceFilterViewModel filter } && filter.FullPath is not null)
+        {
+            await _vm.RemoveSourceAsync(filter.FullPath);
+        }
+    }
+
+    private async void AddFolder_Click(object sender, RoutedEventArgs e)
+    {
+        await OpenAddFolderDialogAsync();
+    }
+
+    private async void AddImage_Click(object sender, RoutedEventArgs e)
+    {
+        await OpenAddImageDialogAsync();
+    }
+
+    private async Task OpenAddImageDialogAsync()
+    {
+        if (!_vm.CanScan)
+        {
+            return;
+        }
+
+        var dialog = new OpenFileDialog
+        {
+            Title = "选择要添加的图片文件（只添加所选文件，不扫描整个文件夹）",
+            Multiselect = true,
+            CheckFileExists = true,
+            Filter = BuildImageFileDialogFilter()
+        };
+        if (dialog.ShowDialog(this) == true)
+        {
+            await _vm.AddImageFilesAsync(dialog.FileNames);
+        }
+    }
+
+    private static string BuildImageFileDialogFilter()
+    {
+        var patterns = string.Join(";", ImageFileTypes.All.OrderBy(e => e, StringComparer.OrdinalIgnoreCase).Select(e => "*" + e));
+        return $"支持的图片|{patterns}|所有文件|*.*";
+    }
+
+    private async Task OpenAddFolderDialogAsync()
+    {
+        if (!_vm.CanScan)
+        {
+            return;
+        }
+
+        var dialog = new OpenFolderDialog
+        {
+            Title = "选择照片文件夹",
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(this) == true)
+        {
+            await _vm.AddFoldersAsync(new[] { dialog.FolderName });
+        }
+    }
+
+    private async void Refresh_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.RescanAsync();
+    }
+
+    private void ToggleSortOrder_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ToggleSortOrder();
+    }
+
+    private async void ClearCache_Click(object sender, RoutedEventArgs e)
+    {
+        var result = MessageBox.Show(
+            this,
+            "仅清理喵喵图库生成的缩略图缓存，不会删除或修改任何原图。\n下次浏览时会按需重新生成。",
+            "清理缩略图缓存",
+            MessageBoxButton.OKCancel,
+            MessageBoxImage.Question);
+        if (result == MessageBoxResult.OK)
+        {
+            await _vm.ClearCacheAsync();
+        }
+    }
+
+    private void OpenStorageSettings_Click(object sender, RoutedEventArgs e)
+    {
+        var window = new StorageSettingsWindow(_vm) { Owner = this };
+        window.ShowDialog();
+    }
+
+    private async void RelinkSource_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: SourceFilterViewModel source } || source.FullPath is null)
+        {
+            return;
+        }
+
+        if (source.IsSingleFile)
+        {
+            var fileDialog = new OpenFileDialog
+            {
+                Title = "重新定位这张图片的原始文件",
+                Multiselect = false,
+                CheckFileExists = true,
+                Filter = BuildImageFileDialogFilter()
+            };
+            if (fileDialog.ShowDialog(this) == true)
+            {
+                e.Handled = true;
+                await _vm.RelinkSourceAsync(source, fileDialog.FileName);
+            }
+
+            return;
+        }
+
+        var dialog = new OpenFolderDialog
+        {
+            Title = "重新定位原图文件夹",
+            Multiselect = false
+        };
+        if (Directory.Exists(source.FullPath))
+        {
+            dialog.InitialDirectory = source.FullPath;
+        }
+
+        if (dialog.ShowDialog(this) == true)
+        {
+            e.Handled = true;
+            await _vm.RelinkSourceAsync(source, dialog.FolderName);
+        }
+    }
+
+    private async void RetryStorage_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await _vm.RetryStorageAsync();
+            if (_vm.IsStorageReady)
+            {
+                SyncListSelection();
+                ScheduleScrollToSelection(center: true);
+                FocusGallery();
+            }
+        }
+        catch (Exception ex)
+        {
+            _vm.ShowToast($"重试失败：{ex.Message}");
+        }
+    }
+
+    private async void ChooseRecoveryLocation_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "选择图库数据位置",
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        try
+        {
+            var selected = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dialog.FolderName));
+            string? existing = null;
+            if (StoreDescriptorStore.IsValidStore(selected))
+            {
+                existing = selected;
+            }
+            else
+            {
+                var child = Path.Combine(selected, "MeowGalleryData");
+                if (StoreDescriptorStore.IsValidStore(child))
+                {
+                    existing = child;
+                }
+            }
+
+            if (existing is not null)
+            {
+                var switchConfirm = MessageBox.Show(this,
+                    $"切换使用这个现有图库数据区？\n\n{existing}\n\n旧数据位置会保留，原图不受影响。",
+                    "使用现有图库", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+                if (switchConfirm == MessageBoxResult.OK)
+                {
+                    await _vm.SwitchToExistingStoreAsync(existing);
+                }
+
+                return;
+            }
+
+            var target = Path.GetFileName(selected).Equals("MeowGalleryData", StringComparison.OrdinalIgnoreCase)
+                ? selected
+                : Path.Combine(selected, "MeowGalleryData");
+            if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any())
+            {
+                MessageBox.Show(this, $"目标目录不是空目录，未覆盖：\n{target}\n\n请选择空目录或其他位置。",
+                    "无法使用该位置", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            var confirm = MessageBox.Show(this,
+                $"将在以下位置新建图库数据区：\n\n{target}\n\n旧数据不会被删除，原图不受影响。继续？",
+                "新建图库数据区", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+            if (confirm == MessageBoxResult.OK)
+            {
+                await _vm.CreateNewStoreAtAsync(target);
+            }
+        }
+        catch (Exception ex)
+        {
+            _vm.ShowToast($"切换数据位置失败：{ex.Message}");
+            MessageBox.Show(this, $"无法使用所选位置：\n{ex.Message}", "切换数据位置失败",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void RecoverDefault_Click(object sender, RoutedEventArgs e)
+    {
+        var confirm = MessageBox.Show(this,
+            "将在默认位置建立或使用图库数据区。旧数据不会被删除，原图不受影响。\n\n继续？",
+            "在默认位置新建", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.OK)
+        {
+            return;
+        }
+
+        try
+        {
+            await _vm.RecoverWithDefaultStoreAsync();
+            if (_vm.IsStorageReady)
+            {
+                SyncListSelection();
+                ScheduleScrollToSelection(center: true);
+                FocusGallery();
+            }
+        }
+        catch (Exception ex)
+        {
+            _vm.ShowToast($"无法在默认位置新建：{ex.Message}");
+            MessageBox.Show(this, $"无法在默认位置建立图库数据区：\n{ex.Message}", "喵喵图库",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Opening originals / locations
+    // ---------------------------------------------------------------------
+
+    private void OpenOriginal_Click(object sender, RoutedEventArgs e)
+    {
+        var path = _vm.SelectedPhoto?.FilePath;
+        if (string.IsNullOrEmpty(path))
+        {
+            return;
+        }
+
+        if (!File.Exists(path))
+        {
+            _vm.ShowToast("原文件当前不可用，可能已被移动、重命名或磁盘已断开。");
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _vm.ShowToast($"无法打开原图：{ex.Message}");
+        }
+    }
+
+    private void ShowInFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var path = _vm.SelectedPhoto?.FilePath;
+        if (string.IsNullOrEmpty(path))
+        {
+            return;
+        }
+
+        if (!File.Exists(path))
+        {
+            _vm.ShowToast("原文件当前不可用，无法在文件夹中定位。");
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
+            {
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            _vm.ShowToast($"无法打开资源管理器：{ex.Message}");
+        }
+    }
+
+    private void OpenLocation_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.SelectedPhoto?.Record is not { Latitude: { } latitude, Longitude: { } longitude })
+        {
+            return;
+        }
+
+        var lat = latitude.ToString("F6", CultureInfo.InvariantCulture);
+        var lon = longitude.ToString("F6", CultureInfo.InvariantCulture);
+        var url = $"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=15/{lat}/{lon}";
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _vm.ShowToast($"无法打开地图链接：{ex.Message}");
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Drag and drop, keyboard
+    // ---------------------------------------------------------------------
+
+    private void Window_DragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private async void Window_Drop(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            return;
+        }
+
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] paths && paths.Length > 0)
+        {
+            e.Handled = true;
+            await _vm.AddPathsAsync(paths);
+        }
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+
+        if (_vm.IsLightboxOpen)
+        {
+            switch (key)
+            {
+                case Key.Escape:
+                    _vm.CloseLightbox();
+                    FocusGallery();
+                    e.Handled = true;
+                    break;
+                case Key.Left:
+                    _vm.MoveSelection(-1, wrap: true);
+                    e.Handled = true;
+                    break;
+                case Key.Right:
+                    _vm.MoveSelection(1, wrap: true);
+                    e.Handled = true;
+                    break;
+                case Key.Home:
+                    _vm.SelectFirst();
+                    e.Handled = true;
+                    break;
+                case Key.End:
+                    _vm.SelectLast();
+                    e.Handled = true;
+                    break;
+            }
+
+            return;
+        }
+
+        if (_vm.IsBatchMode && key == Key.Escape)
+        {
+            _vm.ExitBatchMode();
+            e.Handled = true;
+            return;
+        }
+
+        if (_vm.IsBatchMode && Keyboard.Modifiers == ModifierKeys.Control && key == Key.A)
+        {
+            _vm.SelectAllVisibleBatch();
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.O)
+        {
+            e.Handled = true;
+            _ = OpenAddImageDialogAsync();
+            return;
+        }
+
+        if (Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            if (key == Key.O)
+            {
+                e.Handled = true;
+                _ = OpenAddFolderDialogAsync();
+                return;
+            }
+
+            if (key is Key.D1 or Key.NumPad1)
+            {
+                _vm.IsGridView = true;
+                e.Handled = true;
+                FocusGallery();
+                return;
+            }
+
+            if (key is Key.D2 or Key.NumPad2)
+            {
+                _vm.IsListView = true;
+                e.Handled = true;
+                FocusGallery();
+                return;
+            }
+        }
+
+        if (key == Key.F5)
+        {
+            e.Handled = true;
+            _ = _vm.RescanAsync();
+            return;
+        }
+
+        if (_vm.IsGridView && key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End)
+        {
+            if (!CanUseGridArrowKeys() || !_vm.HasPhotos)
+            {
+                return;
+            }
+
+            switch (key)
+            {
+                case Key.Left:
+                    _vm.MoveSelection(-1);
+                    break;
+                case Key.Right:
+                    _vm.MoveSelection(1);
+                    break;
+                case Key.Up:
+                    _vm.MoveSelectionByPage(-1);
+                    break;
+                case Key.Down:
+                    _vm.MoveSelectionByPage(1);
+                    break;
+                case Key.Home:
+                    _vm.SelectFirst();
+                    break;
+                case Key.End:
+                    _vm.SelectLast();
+                    break;
+            }
+
+            e.Handled = true;
+            return;
+        }
+
+        if (key == Key.Enter && _vm.HasSelection && !IsTextInputFocused())
+        {
+            var focused = Keyboard.FocusedElement;
+            if (focused is ListBox ||
+                focused is ListBoxItem ||
+                (focused is Button button && button.DataContext is PhotoItemViewModel))
+            {
+                _vm.OpenLightbox();
+                e.Handled = true;
+            }
+        }
+    }
+
+    private bool CanUseGridArrowKeys()
+    {
+        var focused = Keyboard.FocusedElement;
+        if (focused is TextBoxBase or PasswordBox or ToggleButton or RadioButton)
+        {
+            return false;
+        }
+
+        if (focused is Button button)
+        {
+            return button.DataContext is PhotoItemViewModel;
+        }
+
+        return true;
+    }
+
+    private static bool IsTextInputFocused()
+    {
+        return Keyboard.FocusedElement is TextBoxBase or PasswordBox;
+    }
+
+    private static T? FindAncestor<T>(DependencyObject? current) where T : DependencyObject
+    {
+        while (current is not null)
+        {
+            if (current is T match)
+            {
+                return match;
+            }
+
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+
+        return null;
+    }
+
+    private static T? FindDescendant<T>(DependencyObject parent) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(parent);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match)
+            {
+                return match;
+            }
+
+            var descendant = FindDescendant<T>(child);
+            if (descendant is not null)
+            {
+                return descendant;
+            }
+        }
+
+        return null;
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+}

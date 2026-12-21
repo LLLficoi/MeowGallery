@@ -1,0 +1,1325 @@
+{
+  "version": "builtin-v4",
+  "types": [
+    {
+      "key": "content",
+      "name": "内容",
+      "nameEn": "Content",
+      "multiSelect": false,
+      "description": "按画面形态单选：photo=实拍照片；illustration=二次元插画、动漫风格/同人插画；anime_frame=动画或番剧视频截图；game_cg=游戏立绘/CG；comic=漫画或分格漫画；sketch=线稿/草稿；render_3d=3D渲染/CG建模；ui_screenshot=网页、软件或聊天界面截图；meme=表情包、梗图；text=纯文字或文章页；none=无法判断或不适用。",
+      "values": [
+        {
+          "key": "photo",
+          "name": "照片",
+          "nameEn": "Photo",
+          "isNone": false
+        },
+        {
+          "key": "illustration",
+          "name": "插画",
+          "nameEn": "Illustration",
+          "isNone": false
+        },
+        {
+          "key": "anime_frame",
+          "name": "动画截图",
+          "nameEn": "Anime frame",
+          "isNone": false
+        },
+        {
+          "key": "game_cg",
+          "name": "游戏CG",
+          "nameEn": "Game CG",
+          "isNone": false
+        },
+        {
+          "key": "comic",
+          "name": "漫画",
+          "nameEn": "Comic",
+          "isNone": false
+        },
+        {
+          "key": "sketch",
+          "name": "线稿/草稿",
+          "nameEn": "Sketch",
+          "isNone": false
+        },
+        {
+          "key": "render_3d",
+          "name": "3D渲染",
+          "nameEn": "3D render",
+          "isNone": false
+        },
+        {
+          "key": "ui_screenshot",
+          "name": "界面截图",
+          "nameEn": "UI screenshot",
+          "isNone": false
+        },
+        {
+          "key": "meme",
+          "name": "表情包/梗图",
+          "nameEn": "Meme",
+          "isNone": false
+        },
+        {
+          "key": "text",
+          "name": "文字/文章",
+          "nameEn": "Text",
+          "isNone": false
+        },
+        {
+          "key": "none",
+          "name": "无法判断",
+          "nameEn": "Unknown",
+          "isNone": true
+        }
+      ]
+    },
+    {
+      "key": "closeup",
+      "name": "人物特写",
+      "nameEn": "Close-up",
+      "multiSelect": true,
+      "description": "多选：按画面中明显可见的身体部位特写选出所有项，可以同时选多个（如 foot + legs）。foot=足部特写明显；hand=手部特写明显；chest=胸部特写明显；legs=腿部特写明显；thighs=大腿特写明显；hips=臀部特写明显；armpits=腋下特写明显；navel=肚脐特写明显。no_closeup=有人物或人物画像但无明显身体部位特写，它与任何身体部位特写值互斥，不可同时选。none=画面中没有人物、不适用或无法判断（系统无值，不可与其他值同选）。不要混淆 no_closeup 与 none。",
+      "values": [
+        {
+          "key": "no_closeup",
+          "name": "无明显特写",
+          "nameEn": "No close-up",
+          "isNone": false
+        },
+        {
+          "key": "foot",
+          "name": "足部",
+          "nameEn": "Foot",
+          "isNone": false
+        },
+        {
+          "key": "hand",
+          "name": "手部",
+          "nameEn": "Hand",
+          "isNone": false
+        },
+        {
+          "key": "chest",
+          "name": "胸部",
+          "nameEn": "Chest",
+          "isNone": false
+        },
+        {
+          "key": "legs",
+          "name": "腿部",
+          "nameEn": "Legs",
+          "isNone": false
+        },
+        {
+          "key": "thighs",
+          "name": "大腿",
+          "nameEn": "Thighs",
+          "isNone": false
+        },
+        {
+          "key": "hips",
+          "name": "臀部",
+          "nameEn": "Hips",
+          "isNone": false
+        },
+        {
+          "key": "armpits",
+          "name": "腋下",
+          "nameEn": "Armpits",
+          "isNone": false
+        },
+        {
+          "key": "navel",
+          "name": "肚脐",
+          "nameEn": "Navel",
+          "isNone": false
+        },
+        {
+          "key": "none",
+          "name": "无",
+          "nameEn": "None",
+          "isNone": true
+        }
+      ]
+    },
+    {
+      "key": "foot_decor",
+      "name": "足部装饰",
+      "nameEn": "Footwear & hosiery",
+      "multiSelect": true,
+      "description": "多选足部装饰：按画面中实际可见的袜类、丝袜、鞋履与赤足选择。cotton_socks=棉袜（棉质短袜/学生袜/及膝棉袜；白色棉袜也选它，不选白丝）；black_stockings=黑丝（黑色透肉丝袜/黑丝连裤袜/黑丝长筒袜）；white_stockings=白丝（白色丝袜/透肉白色连裤袜/长筒袜）；other_color_stockings=其他颜色丝袜（肉色/灰色/蓝色等非黑非白丝袜）；thighhighs=明显过膝的长袜款式（可与颜色/材质同时选）；garter_belt=吊袜带；tabi_socks=日式足袋；barefoot=裸足（明确没有穿袜或鞋，不与任何袜/鞋同选）。鞋履：high_heels=高跟鞋；mary_janes=玛丽珍鞋（脚背搭带圆头鞋）；loafers=乐福鞋；sneakers=运动鞋；boots=靴子；sandals=凉鞋；slippers=拖鞋；japanese_sandals=木屐/草履；other_shoes=其他明显鞋类。可同时选袜/丝袜+鞋（例如 black_stockings + high_heels），但同一双袜/鞋只选最符合的一个颜色/材质项；画面没有脚/无法判断只选 none。",
+      "values": [
+        {
+          "key": "cotton_socks",
+          "name": "棉袜",
+          "nameEn": "Cotton socks",
+          "isNone": false
+        },
+        {
+          "key": "black_stockings",
+          "name": "黑丝",
+          "nameEn": "Black stockings",
+          "isNone": false
+        },
+        {
+          "key": "white_stockings",
+          "name": "白丝",
+          "nameEn": "White stockings",
+          "isNone": false
+        },
+        {
+          "key": "other_color_stockings",
+          "name": "其他颜色丝袜",
+          "nameEn": "Other color stockings",
+          "isNone": false
+        },
+        {
+          "key": "thighhighs",
+          "name": "过膝袜",
+          "nameEn": "Thigh-highs",
+          "isNone": false
+        },
+        {
+          "key": "garter_belt",
+          "name": "吊袜带",
+          "nameEn": "Garter belt",
+          "isNone": false
+        },
+        {
+          "key": "tabi_socks",
+          "name": "足袋",
+          "nameEn": "Tabi socks",
+          "isNone": false
+        },
+        {
+          "key": "barefoot",
+          "name": "裸足",
+          "nameEn": "Barefoot",
+          "isNone": false
+        },
+        {
+          "key": "high_heels",
+          "name": "高跟鞋",
+          "nameEn": "High heels",
+          "isNone": false
+        },
+        {
+          "key": "mary_janes",
+          "name": "玛丽珍鞋",
+          "nameEn": "Mary Jane shoes",
+          "isNone": false
+        },
+        {
+          "key": "loafers",
+          "name": "乐福鞋",
+          "nameEn": "Loafers",
+          "isNone": false
+        },
+        {
+          "key": "sneakers",
+          "name": "运动鞋",
+          "nameEn": "Sneakers",
+          "isNone": false
+        },
+        {
+          "key": "boots",
+          "name": "靴子",
+          "nameEn": "Boots",
+          "isNone": false
+        },
+        {
+          "key": "sandals",
+          "name": "凉鞋",
+          "nameEn": "Sandals",
+          "isNone": false
+        },
+        {
+          "key": "slippers",
+          "name": "拖鞋",
+          "nameEn": "Slippers",
+          "isNone": false
+        },
+        {
+          "key": "japanese_sandals",
+          "name": "木屐/草履",
+          "nameEn": "Geta & zori",
+          "isNone": false
+        },
+        {
+          "key": "other_shoes",
+          "name": "其他鞋",
+          "nameEn": "Other shoes",
+          "isNone": false
+        },
+        {
+          "key": "none",
+          "name": "无",
+          "nameEn": "None",
+          "isNone": true
+        }
+      ]
+    },
+    {
+      "key": "rating",
+      "name": "内容分级",
+      "nameEn": "Rating",
+      "multiSelect": false,
+      "description": "按画面成人程度单选（只评画面表现，不推断角色年龄）：general=全年龄，健康向，无衣着暴露或性暗示；suggestive=色图/擦边，泳装、内衣、低胸暴露、性感姿势或其他明显性暗示，但没有露骨性器官或性行为；explicit=黄图/R-18，露骨色情、性器官暴露或明确性行为；none=无法判断或不适用。不要因可爱或幼态画风就直接评为色图或黄图。",
+      "values": [
+        {
+          "key": "general",
+          "name": "全年龄",
+          "nameEn": "General",
+          "isNone": false
+        },
+        {
+          "key": "suggestive",
+          "name": "色图",
+          "nameEn": "Suggestive",
+          "isNone": false
+        },
+        {
+          "key": "explicit",
+          "name": "黄图",
+          "nameEn": "Explicit",
+          "isNone": false
+        },
+        {
+          "key": "none",
+          "name": "无法判断",
+          "nameEn": "Unknown",
+          "isNone": true
+        }
+      ]
+    },
+    {
+      "key": "outfit",
+      "name": "服装",
+      "nameEn": "Outfit",
+      "multiSelect": true,
+      "description": "多选：按画面中人物实际穿着的服装主题选出所有明显项；配饰、武器、道具不计入本类型。school_uniform=校服（不属于更具体校服类的通用项）；sailor_uniform=水手服；gym_uniform=体操服；school_swimsuit=死库水/学校泳装；maid=女仆装；nurse=护士装；miko=巫女装；nun=修女服；cheongsam=旗袍；kimono=和服；yukata=浴衣；dress=普通连衣裙/洋装；wedding_dress=婚纱；lolita=洛丽塔洋装；gothic_lolita=哥特萝莉；one_piece_swimsuit=非学校款连体泳衣；bikini=比基尼；leotard=紧身连体衣；bunny_girl=兔女郎；lingerie=内衣/情趣内衣；sleepwear=睡衣；casual=日常便服；suit=正装/西装；sportswear=运动服；armor=盔甲；fantasy_costume=奇幻服装；magical_girl=魔法少女装；military_uniform=军装。优先具体子类，无法归入更具体项时才选 school_uniform/dress/casual；可以同时选多个；没有人物、看不清或都不符合时只选 none。",
+      "values": [
+        {
+          "key": "school_uniform",
+          "name": "校服",
+          "nameEn": "School uniform",
+          "isNone": false
+        },
+        {
+          "key": "sailor_uniform",
+          "name": "水手服",
+          "nameEn": "Sailor uniform",
+          "isNone": false
+        },
+        {
+          "key": "gym_uniform",
+          "name": "体操服",
+          "nameEn": "Gym uniform",
+          "isNone": false
+        },
+        {
+          "key": "school_swimsuit",
+          "name": "死库水",
+          "nameEn": "School swimsuit",
+          "isNone": false
+        },
+        {
+          "key": "maid",
+          "name": "女仆装",
+          "nameEn": "Maid outfit",
+          "isNone": false
+        },
+        {
+          "key": "nurse",
+          "name": "护士装",
+          "nameEn": "Nurse outfit",
+          "isNone": false
+        },
+        {
+          "key": "miko",
+          "name": "巫女装",
+          "nameEn": "Miko outfit",
+          "isNone": false
+        },
+        {
+          "key": "nun",
+          "name": "修女服",
+          "nameEn": "Nun habit",
+          "isNone": false
+        },
+        {
+          "key": "cheongsam",
+          "name": "旗袍",
+          "nameEn": "Cheongsam",
+          "isNone": false
+        },
+        {
+          "key": "kimono",
+          "name": "和服",
+          "nameEn": "Kimono",
+          "isNone": false
+        },
+        {
+          "key": "yukata",
+          "name": "浴衣",
+          "nameEn": "Yukata",
+          "isNone": false
+        },
+        {
+          "key": "dress",
+          "name": "连衣裙/洋装",
+          "nameEn": "Dress",
+          "isNone": false
+        },
+        {
+          "key": "wedding_dress",
+          "name": "婚纱",
+          "nameEn": "Wedding dress",
+          "isNone": false
+        },
+        {
+          "key": "lolita",
+          "name": "洛丽塔洋装",
+          "nameEn": "Lolita dress",
+          "isNone": false
+        },
+        {
+          "key": "gothic_lolita",
+          "name": "哥特萝莉",
+          "nameEn": "Gothic lolita",
+          "isNone": false
+        },
+        {
+          "key": "one_piece_swimsuit",
+          "name": "连体泳衣",
+          "nameEn": "One-piece swimsuit",
+          "isNone": false
+        },
+        {
+          "key": "bikini",
+          "name": "比基尼",
+          "nameEn": "Bikini",
+          "isNone": false
+        },
+        {
+          "key": "leotard",
+          "name": "紧身连体衣",
+          "nameEn": "Leotard",
+          "isNone": false
+        },
+        {
+          "key": "bunny_girl",
+          "name": "兔女郎",
+          "nameEn": "Bunny girl",
+          "isNone": false
+        },
+        {
+          "key": "lingerie",
+          "name": "内衣/情趣内衣",
+          "nameEn": "Lingerie",
+          "isNone": false
+        },
+        {
+          "key": "sleepwear",
+          "name": "睡衣",
+          "nameEn": "Sleepwear",
+          "isNone": false
+        },
+        {
+          "key": "casual",
+          "name": "日常便服",
+          "nameEn": "Casual wear",
+          "isNone": false
+        },
+        {
+          "key": "suit",
+          "name": "正装/西装",
+          "nameEn": "Suit",
+          "isNone": false
+        },
+        {
+          "key": "sportswear",
+          "name": "运动服",
+          "nameEn": "Sportswear",
+          "isNone": false
+        },
+        {
+          "key": "armor",
+          "name": "盔甲",
+          "nameEn": "Armor",
+          "isNone": false
+        },
+        {
+          "key": "fantasy_costume",
+          "name": "奇幻服装",
+          "nameEn": "Fantasy costume",
+          "isNone": false
+        },
+        {
+          "key": "magical_girl",
+          "name": "魔法少女装",
+          "nameEn": "Magical girl outfit",
+          "isNone": false
+        },
+        {
+          "key": "military_uniform",
+          "name": "军装",
+          "nameEn": "Military uniform",
+          "isNone": false
+        },
+        {
+          "key": "none",
+          "name": "无",
+          "nameEn": "None",
+          "isNone": true
+        }
+      ]
+    },
+    {
+      "key": "accessories",
+      "name": "配饰",
+      "nameEn": "Accessories",
+      "multiSelect": true,
+      "description": "多选：只选人物身上可见的头部/颈部/手部配饰；服装归 outfit，袜子/丝袜/吊袜带/鞋履/裸足归 foot_decor，武器、伞和普通道具归 props。glasses=眼镜；sunglasses=太阳镜；mask=口罩/遮住口鼻的面罩；eyepatch=单眼眼罩；blindfold=遮眼布；hat=帽子；hair_ornament=发饰/发带；ribbon=蝴蝶结/丝带；crown=王冠/头冠（含 tiara）；veil=面纱；choker=颈链/颈圈；necklace=项链；earrings=耳饰；gloves=手套；bag=包/书包；headphones=耳机；scarf=围巾。可同时选多项，例如 glasses + ribbon + gloves；没有相关配饰时只选 none。",
+      "values": [
+        {
+          "key": "glasses",
+          "name": "眼镜",
+          "nameEn": "Glasses",
+          "isNone": false
+        },
+        {
+          "key": "sunglasses",
+          "name": "太阳镜",
+          "nameEn": "Sunglasses",
+          "isNone": false
+        },
+        {
+          "key": "mask",
+          "name": "口罩/面罩",
+          "nameEn": "Mask",
+          "isNone": false
+        },
+        {
+          "key": "eyepatch",
+          "name": "眼罩",
+          "nameEn": "Eyepatch",
+          "isNone": false
+        },
+        {
+          "key": "blindfold",
+          "name": "遮眼布",
+          "nameEn": "Blindfold",
+          "isNone": false
+        },
+        {
+          "key": "hat",
+          "name": "帽子",
+          "nameEn": "Hat",
+          "isNone": false
+        },
+        {
+          "key": "hair_ornament",
+          "name": "发饰/发带",
+          "nameEn": "Hair ornament",
+          "isNone": false
+        },
+        {
+          "key": "ribbon",
+          "name": "蝴蝶结/丝带",
+          "nameEn": "Ribbon",
+          "isNone": false
+        },
+        {
+          "key": "crown",
+          "name": "王冠/头冠",
+          "nameEn": "Crown",
+          "isNone": false
+        },
+        {
+          "key": "veil",
+          "name": "面纱",
+          "nameEn": "Veil",
+          "isNone": false
+        },
+        {
+          "key": "choker",
+          "name": "颈链/颈圈",
+          "nameEn": "Choker",
+          "isNone": false
+        },
+        {
+          "key": "necklace",
+          "name": "项链",
+          "nameEn": "Necklace",
+          "isNone": false
+        },
+        {
+          "key": "earrings",
+          "name": "耳饰",
+          "nameEn": "Earrings",
+          "isNone": false
+        },
+        {
+          "key": "gloves",
+          "name": "手套",
+          "nameEn": "Gloves",
+          "isNone": false
+        },
+        {
+          "key": "bag",
+          "name": "包/书包",
+          "nameEn": "Bag",
+          "isNone": false
+        },
+        {
+          "key": "headphones",
+          "name": "耳机",
+          "nameEn": "Headphones",
+          "isNone": false
+        },
+        {
+          "key": "scarf",
+          "name": "围巾",
+          "nameEn": "Scarf",
+          "isNone": false
+        },
+        {
+          "key": "none",
+          "name": "无",
+          "nameEn": "None",
+          "isNone": true
+        }
+      ]
+    },
+    {
+      "key": "character_features",
+      "name": "角色特征",
+      "nameEn": "Character features",
+      "multiSelect": true,
+      "description": "多选：只选角色的外观/种族/机械特征。animal_ears=兽耳；tail=尾巴；horns=角；halo=光环；wings=翅膀；fangs=尖牙；pointed_ears=尖耳/精灵耳；mechanical_parts=机械身体部件；nonhuman_skin=明显异色或非人皮肤。普通衣饰（帽子、头饰）不算本类型；不评表情、发色、瞳色。可同时选多个，如 animal_ears + tail + fangs；没有这些特征时只选 none。",
+      "values": [
+        {
+          "key": "animal_ears",
+          "name": "兽耳",
+          "nameEn": "Animal ears",
+          "isNone": false
+        },
+        {
+          "key": "tail",
+          "name": "尾巴",
+          "nameEn": "Tail",
+          "isNone": false
+        },
+        {
+          "key": "horns",
+          "name": "角",
+          "nameEn": "Horns",
+          "isNone": false
+        },
+        {
+          "key": "halo",
+          "name": "光环",
+          "nameEn": "Halo",
+          "isNone": false
+        },
+        {
+          "key": "wings",
+          "name": "翅膀",
+          "nameEn": "Wings",
+          "isNone": false
+        },
+        {
+          "key": "fangs",
+          "name": "尖牙",
+          "nameEn": "Fangs",
+          "isNone": false
+        },
+        {
+          "key": "pointed_ears",
+          "name": "尖耳/精灵耳",
+          "nameEn": "Pointed ears",
+          "isNone": false
+        },
+        {
+          "key": "mechanical_parts",
+          "name": "机械部件",
+          "nameEn": "Mechanical parts",
+          "isNone": false
+        },
+        {
+          "key": "nonhuman_skin",
+          "name": "异色/非人皮肤",
+          "nameEn": "Nonhuman skin",
+          "isNone": false
+        },
+        {
+          "key": "none",
+          "name": "无",
+          "nameEn": "None",
+          "isNone": true
+        }
+      ]
+    },
+    {
+      "key": "pose_action",
+      "name": "姿势与动作",
+      "nameEn": "Pose & action",
+      "multiSelect": true,
+      "description": "多选：选画面中明显可见的姿势、动作、眼神方向和手势，可以同时选多个。standing=站姿；sitting=坐姿；lying=躺姿；leaning=倚靠；squatting=蹲姿；kneeling=跪姿；walking=行走；running=奔跑；jumping=跳跃；back_view=主要展示背面/背影；looking_back=回头/回眸；looking_at_viewer=角色明显看向观众/镜头；arm_up=抬手或举臂；peace_sign=比耶/V手势；waving=挥手；hand_on_hip=叉腰；arms_crossed=抱臂；reaching_out=向画面外/观众伸手；hugging=拥抱他人或玩偶；holding_object=拿着可见物件；eating_drinking=正在吃喝；fighting=战斗动作；dancing=跳舞。例如“坐+看镜头+比耶”可同时选三项；看不清或没有明显姿势动作时只选 none。",
+      "values": [
+        {
+          "key": "standing",
+          "name": "站姿",
+          "nameEn": "Standing",
+          "isNone": false
+        },
+        {
+          "key": "sitting",
+          "name": "坐姿",
+          "nameEn": "Sitting",
+          "isNone": false
+        },
+        {
+          "key": "lying",
+          "name": "躺姿",
+          "nameEn": "Lying",
+          "isNone": false
+        },
+        {
+          "key": "leaning",
+          "name": "倚靠",
+          "nameEn": "Leaning",
+          "isNone": false
+        },
+        {
+          "key": "squatting",
+          "name": "蹲姿",
+          "nameEn": "Squatting",
+          "isNone": false
+        },
+        {
+          "key": "kneeling",
+          "name": "跪姿",
+          "nameEn": "Kneeling",
+          "isNone": false
+        },
+        {
+          "key": "walking",
+          "name": "行走",
+          "nameEn": "Walking",
+          "isNone": false
+        },
+        {
+          "key": "running",
+          "name": "奔跑",
+          "nameEn": "Running",
+          "isNone": false
+        },
+        {
+          "key": "jumping",
+          "name": "跳跃",
+          "nameEn": "Jumping",
+          "isNone": false
+        },
+        {
+          "key": "back_view",
+          "name": "背影",
+          "nameEn": "Back view",
+          "isNone": false
+        },
+        {
+          "key": "looking_back",
+          "name": "回眸",
+          "nameEn": "Looking back",
+          "isNone": false
+        },
+        {
+          "key": "looking_at_viewer",
+          "name": "看向镜头",
+          "nameEn": "Looking at viewer",
+          "isNone": false
+        },
+        {
+          "key": "arm_up",
+          "name": "抬手/举臂",
+          "nameEn": "Arm up",
+          "isNone": false
+        },
+        {
+          "key": "peace_sign",
+          "name": "比耶",
+          "nameEn": "Peace sign",
+          "isNone": false
+        },
+        {
+          "key": "waving",
+          "name": "挥手",
+          "nameEn": "Waving",
+          "isNone": false
+        },
+        {
+          "key": "hand_on_hip",
+          "name": "叉腰",
+          "nameEn": "Hand on hip",
+          "isNone": false
+        },
+        {
+          "key": "arms_crossed",
+          "name": "抱臂",
+          "nameEn": "Arms crossed",
+          "isNone": false
+        },
+        {
+          "key": "reaching_out",
+          "name": "伸手",
+          "nameEn": "Reaching out",
+          "isNone": false
+        },
+        {
+          "key": "hugging",
+          "name": "拥抱",
+          "nameEn": "Hugging",
+          "isNone": false
+        },
+        {
+          "key": "holding_object",
+          "name": "拿着物品",
+          "nameEn": "Holding object",
+          "isNone": false
+        },
+        {
+          "key": "eating_drinking",
+          "name": "吃喝",
+          "nameEn": "Eating/drinking",
+          "isNone": false
+        },
+        {
+          "key": "fighting",
+          "name": "战斗",
+          "nameEn": "Fighting",
+          "isNone": false
+        },
+        {
+          "key": "dancing",
+          "name": "跳舞",
+          "nameEn": "Dancing",
+          "isNone": false
+        },
+        {
+          "key": "none",
+          "name": "无",
+          "nameEn": "None",
+          "isNone": true
+        }
+      ]
+    },
+    {
+      "key": "props",
+      "name": "道具",
+      "nameEn": "Props",
+      "multiSelect": true,
+      "description": "多选：只选画面中明显出现的道具/物件。sword=刀/剑/匕首等刀剑；gun=枪械；other_weapon=其他武器（弓、法杖、长枪等）；umbrella=伞；flower=花；book=书；phone=手机；food_drink=食物或饮料；plush_toy=毛绒玩偶；instrument=乐器；vehicle=车辆/交通工具；lantern=灯笼；candle=蜡烛；skull=骷髅。建筑、天空等场景元素不算道具；配饰和服装归对应类型。可同时选多项；没有明显道具时只选 none。",
+      "values": [
+        {
+          "key": "sword",
+          "name": "刀剑",
+          "nameEn": "Sword",
+          "isNone": false
+        },
+        {
+          "key": "gun",
+          "name": "枪械",
+          "nameEn": "Gun",
+          "isNone": false
+        },
+        {
+          "key": "other_weapon",
+          "name": "其他武器",
+          "nameEn": "Other weapon",
+          "isNone": false
+        },
+        {
+          "key": "umbrella",
+          "name": "伞",
+          "nameEn": "Umbrella",
+          "isNone": false
+        },
+        {
+          "key": "flower",
+          "name": "花",
+          "nameEn": "Flower",
+          "isNone": false
+        },
+        {
+          "key": "book",
+          "name": "书",
+          "nameEn": "Book",
+          "isNone": false
+        },
+        {
+          "key": "phone",
+          "name": "手机",
+          "nameEn": "Phone",
+          "isNone": false
+        },
+        {
+          "key": "food_drink",
+          "name": "食物/饮料",
+          "nameEn": "Food/drink",
+          "isNone": false
+        },
+        {
+          "key": "plush_toy",
+          "name": "毛绒玩偶",
+          "nameEn": "Plush toy",
+          "isNone": false
+        },
+        {
+          "key": "instrument",
+          "name": "乐器",
+          "nameEn": "Musical instrument",
+          "isNone": false
+        },
+        {
+          "key": "vehicle",
+          "name": "车辆/交通工具",
+          "nameEn": "Vehicle",
+          "isNone": false
+        },
+        {
+          "key": "lantern",
+          "name": "灯笼",
+          "nameEn": "Lantern",
+          "isNone": false
+        },
+        {
+          "key": "candle",
+          "name": "蜡烛",
+          "nameEn": "Candle",
+          "isNone": false
+        },
+        {
+          "key": "skull",
+          "name": "骷髅",
+          "nameEn": "Skull",
+          "isNone": false
+        },
+        {
+          "key": "none",
+          "name": "无",
+          "nameEn": "None",
+          "isNone": true
+        }
+      ]
+    },
+    {
+      "key": "scene",
+      "name": "场景元素",
+      "nameEn": "Scene elements",
+      "multiSelect": true,
+      "description": "多选：按画面中可见的环境和元素选所有明显项。outdoors=户外；indoors=室内（通常只选更符合的一个）；sky=天空；clouds=云；night=夜晚；sunset=日落/黄昏；rain=雨；snow=雪；nature=自然；forest=森林；water=水面/海；beach=沙滩；sakura=樱花；city=城市/街景；classroom=教室；bedroom=卧室；onsen=温泉/浴场；stage=舞台；ruins=废墟；space=星空/宇宙；abstract_background=抽象/纯色背景。可同时选多个（例如 outdoors + sunset + sky + city）。没有可辨环境时，纯色/抽象背景选 abstract_background，其余看不出选 none。",
+      "values": [
+        {
+          "key": "outdoors",
+          "name": "户外",
+          "nameEn": "Outdoors",
+          "isNone": false
+        },
+        {
+          "key": "indoors",
+          "name": "室内",
+          "nameEn": "Indoors",
+          "isNone": false
+        },
+        {
+          "key": "sky",
+          "name": "天空",
+          "nameEn": "Sky",
+          "isNone": false
+        },
+        {
+          "key": "clouds",
+          "name": "云",
+          "nameEn": "Clouds",
+          "isNone": false
+        },
+        {
+          "key": "night",
+          "name": "夜晚",
+          "nameEn": "Night",
+          "isNone": false
+        },
+        {
+          "key": "sunset",
+          "name": "日落/黄昏",
+          "nameEn": "Sunset",
+          "isNone": false
+        },
+        {
+          "key": "rain",
+          "name": "雨",
+          "nameEn": "Rain",
+          "isNone": false
+        },
+        {
+          "key": "snow",
+          "name": "雪",
+          "nameEn": "Snow",
+          "isNone": false
+        },
+        {
+          "key": "nature",
+          "name": "自然",
+          "nameEn": "Nature",
+          "isNone": false
+        },
+        {
+          "key": "forest",
+          "name": "森林",
+          "nameEn": "Forest",
+          "isNone": false
+        },
+        {
+          "key": "water",
+          "name": "水面/海",
+          "nameEn": "Water",
+          "isNone": false
+        },
+        {
+          "key": "beach",
+          "name": "沙滩",
+          "nameEn": "Beach",
+          "isNone": false
+        },
+        {
+          "key": "sakura",
+          "name": "樱花",
+          "nameEn": "Sakura",
+          "isNone": false
+        },
+        {
+          "key": "city",
+          "name": "城市/街景",
+          "nameEn": "City",
+          "isNone": false
+        },
+        {
+          "key": "classroom",
+          "name": "教室",
+          "nameEn": "Classroom",
+          "isNone": false
+        },
+        {
+          "key": "bedroom",
+          "name": "卧室",
+          "nameEn": "Bedroom",
+          "isNone": false
+        },
+        {
+          "key": "onsen",
+          "name": "温泉/浴场",
+          "nameEn": "Onsen",
+          "isNone": false
+        },
+        {
+          "key": "stage",
+          "name": "舞台",
+          "nameEn": "Stage",
+          "isNone": false
+        },
+        {
+          "key": "ruins",
+          "name": "废墟",
+          "nameEn": "Ruins",
+          "isNone": false
+        },
+        {
+          "key": "space",
+          "name": "星空/宇宙",
+          "nameEn": "Space",
+          "isNone": false
+        },
+        {
+          "key": "abstract_background",
+          "name": "抽象/纯色背景",
+          "nameEn": "Abstract background",
+          "isNone": false
+        },
+        {
+          "key": "none",
+          "name": "无",
+          "nameEn": "None",
+          "isNone": true
+        }
+      ]
+    },
+    {
+      "key": "theme",
+      "name": "主题与世界观",
+      "nameEn": "Theme & setting",
+      "multiSelect": true,
+      "description": "多选：只选画面明显表达的主题/世界观，不要仅凭单件衣服猜测故事。modern=现代；school=校园；fantasy=奇幻；sci_fi=科幻；cyberpunk=赛博朋克；medieval=中世纪；japanese=和风；chinese=中国风；western=西式；idol=偶像/演出；festival=祭典/节日；christmas=圣诞；halloween=万圣节；battlefield=战场/战斗氛围；horror=恐怖；daily_life=日常；historical=历史。可同时选多项（例如 fantasy + japanese）；看不清或没有明显主题只选 none。",
+      "values": [
+        {
+          "key": "modern",
+          "name": "现代",
+          "nameEn": "Modern",
+          "isNone": false
+        },
+        {
+          "key": "school",
+          "name": "校园",
+          "nameEn": "School",
+          "isNone": false
+        },
+        {
+          "key": "fantasy",
+          "name": "奇幻",
+          "nameEn": "Fantasy",
+          "isNone": false
+        },
+        {
+          "key": "sci_fi",
+          "name": "科幻",
+          "nameEn": "Sci-fi",
+          "isNone": false
+        },
+        {
+          "key": "cyberpunk",
+          "name": "赛博朋克",
+          "nameEn": "Cyberpunk",
+          "isNone": false
+        },
+        {
+          "key": "medieval",
+          "name": "中世纪",
+          "nameEn": "Medieval",
+          "isNone": false
+        },
+        {
+          "key": "japanese",
+          "name": "和风",
+          "nameEn": "Japanese",
+          "isNone": false
+        },
+        {
+          "key": "chinese",
+          "name": "中国风",
+          "nameEn": "Chinese",
+          "isNone": false
+        },
+        {
+          "key": "western",
+          "name": "西式",
+          "nameEn": "Western",
+          "isNone": false
+        },
+        {
+          "key": "idol",
+          "name": "偶像/演出",
+          "nameEn": "Idol",
+          "isNone": false
+        },
+        {
+          "key": "festival",
+          "name": "祭典/节日",
+          "nameEn": "Festival",
+          "isNone": false
+        },
+        {
+          "key": "christmas",
+          "name": "圣诞",
+          "nameEn": "Christmas",
+          "isNone": false
+        },
+        {
+          "key": "halloween",
+          "name": "万圣节",
+          "nameEn": "Halloween",
+          "isNone": false
+        },
+        {
+          "key": "battlefield",
+          "name": "战场",
+          "nameEn": "Battlefield",
+          "isNone": false
+        },
+        {
+          "key": "horror",
+          "name": "恐怖",
+          "nameEn": "Horror",
+          "isNone": false
+        },
+        {
+          "key": "daily_life",
+          "name": "日常",
+          "nameEn": "Daily life",
+          "isNone": false
+        },
+        {
+          "key": "historical",
+          "name": "历史",
+          "nameEn": "Historical",
+          "isNone": false
+        },
+        {
+          "key": "none",
+          "name": "无",
+          "nameEn": "None",
+          "isNone": true
+        }
+      ]
+    },
+    {
+      "key": "adult_elements",
+      "name": "成人元素",
+      "nameEn": "Adult elements",
+      "multiSelect": true,
+      "description": "多选成人向元素：只在明显可见时选择；rating 仍单独评定整体内容分级，不因本类型非空而改变。cleavage=低胸/明显乳沟；panty_shot=走光/裙底视角；partial_nudity=半裸/部分裸露；nudity=全裸；wet_clothes=湿衣贴身；see_through=透色/透视；undressing=脱衣/解扣/脱到一半；open_clothes=敞开衣襟；bondage=绳索/镣铐等束缚；petplay=宠物扮演（项圈牵引等）；sex_toy=性玩具；masturbation=自慰；oral_sex=口交；paizuri=乳交；handjob=手交；footjob=足交；vaginal_sex=插入式性交；anal_sex=肛交；group_sex=多人性行为；ahegao=夸张高潮表情；orgasm=明显高潮；tentacles=触手。可同时选多项；没有成人元素或无法判断只选 none。",
+      "values": [
+        {
+          "key": "cleavage",
+          "name": "低胸/乳沟",
+          "nameEn": "Cleavage",
+          "isNone": false
+        },
+        {
+          "key": "panty_shot",
+          "name": "走光/裙底视角",
+          "nameEn": "Panty shot",
+          "isNone": false
+        },
+        {
+          "key": "partial_nudity",
+          "name": "半裸/部分裸露",
+          "nameEn": "Partial nudity",
+          "isNone": false
+        },
+        {
+          "key": "nudity",
+          "name": "全裸",
+          "nameEn": "Nudity",
+          "isNone": false
+        },
+        {
+          "key": "wet_clothes",
+          "name": "湿衣",
+          "nameEn": "Wet clothes",
+          "isNone": false
+        },
+        {
+          "key": "see_through",
+          "name": "透色/透视",
+          "nameEn": "See-through",
+          "isNone": false
+        },
+        {
+          "key": "undressing",
+          "name": "脱衣/解扣",
+          "nameEn": "Undressing",
+          "isNone": false
+        },
+        {
+          "key": "open_clothes",
+          "name": "敞开衣襟",
+          "nameEn": "Open clothes",
+          "isNone": false
+        },
+        {
+          "key": "bondage",
+          "name": "束缚/捆绑",
+          "nameEn": "Bondage",
+          "isNone": false
+        },
+        {
+          "key": "petplay",
+          "name": "宠物扮演",
+          "nameEn": "Petplay",
+          "isNone": false
+        },
+        {
+          "key": "sex_toy",
+          "name": "性玩具",
+          "nameEn": "Sex toy",
+          "isNone": false
+        },
+        {
+          "key": "masturbation",
+          "name": "自慰",
+          "nameEn": "Masturbation",
+          "isNone": false
+        },
+        {
+          "key": "oral_sex",
+          "name": "口交",
+          "nameEn": "Oral sex",
+          "isNone": false
+        },
+        {
+          "key": "paizuri",
+          "name": "乳交",
+          "nameEn": "Paizuri",
+          "isNone": false
+        },
+        {
+          "key": "handjob",
+          "name": "手交",
+          "nameEn": "Handjob",
+          "isNone": false
+        },
+        {
+          "key": "footjob",
+          "name": "足交",
+          "nameEn": "Footjob",
+          "isNone": false
+        },
+        {
+          "key": "vaginal_sex",
+          "name": "插入式性交",
+          "nameEn": "Vaginal sex",
+          "isNone": false
+        },
+        {
+          "key": "anal_sex",
+          "name": "肛交",
+          "nameEn": "Anal sex",
+          "isNone": false
+        },
+        {
+          "key": "group_sex",
+          "name": "多人性行为",
+          "nameEn": "Group sex",
+          "isNone": false
+        },
+        {
+          "key": "ahegao",
+          "name": "阿黑颜",
+          "nameEn": "Ahegao",
+          "isNone": false
+        },
+        {
+          "key": "orgasm",
+          "name": "高潮",
+          "nameEn": "Orgasm",
+          "isNone": false
+        },
+        {
+          "key": "tentacles",
+          "name": "触手",
+          "nameEn": "Tentacles",
+          "isNone": false
+        },
+        {
+          "key": "none",
+          "name": "无",
+          "nameEn": "None",
+          "isNone": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+ok - VM storage ready
+ok - default tag display language is Chinese
+ok - 1 photo added
+ok - Chinese mode starts with 内容 row
+ok - loaded type has Chinese name 内容 and English name Content
+ok - loaded value has Chinese 照片 and English Photo
+ok - built-in storage keys are ASCII English keys
+ok - new custom type/value keys use English ASCII keys
+ok - saved bilingual structured editor screenshot
+ok - bilingual structured draft passes validation
+ok - renaming Chinese/English value expires old tag
+ok - expired manual counted
+ok - bilingual custom tag library applied
+ok - Content NameEn persisted
+ok - Real Photo NameEn persisted
+ok - HD NameEn persisted
+ok - Normal NameEn persisted
+ok - Chinese UI shows expired state
+ok - Chinese mode shows Chinese value name
+ok - Chinese mode filter names are Chinese
+ok - Chinese tag panel chrome bindings
+ok - English tag display toggle active
+ok - en-US persisted to settings.json
+ok - English tag panel chrome bindings
+ok - English mode type label Content
+ok - English mode expired badge label
+ok - English mode uses English value names
+ok - English mode filter group/option labels come from English names
+ok - English All option present once per type
+ok - saved English tag display screenshot
+ok - toggling back restores Chinese labels
+ok - zh-CN persisted after toggling back
+ok - no failed run: AI 标签：等待 0 个任务 · 已应用 1 · 失败 0
+ok - 3 tag rows after real AI update
+ok - expired old manual cleared and new Content AI tag written
+ok - English close-up and custom quality rows present after AI
+tag(EN): Content = Animation (AI)
+tag(EN): Close-up = None (AI)
+tag(EN): Quality = HD (AI)
+ok - 3 persisted assignments after next update
+ok - no expired tombstones remain after next AI update
+ok - all persisted rows carry current definition hash
+ok - all persisted tag definitions carry nonempty English display names
+ok - all persisted value keys are ASCII English keys
+BILINGUAL QA PASS: English keys, Chinese+English names in structured editor, Chinese/English tag panel toggle persisted, expired manual cleared by next real DSH update and reclassified in English UI

@@ -1,0 +1,48 @@
+ok - vm1 storage ready
+ok - real MainWindow opens before AI queue operations
+ok - real StorageSettingsWindow with 标签与 AI section is visible
+ok - AutoTagOnImport defaults OFF
+ok - AI queue initial status idle
+ok - settings.json written on toggle
+ok - AutoTagOnImport=true persisted to settings.json
+ok - 3 photos added
+ok - switch ON + import new photos auto-enqueues one run with 3 images
+ok - auto-import produced one outbox job
+ok - auto job reason=auto-import
+ok - auto job includes all 3 new images
+ok - selected photo shows pending badge while queued
+ok - right panel has tag rows
+ok - manual content photo while AI pending shows 人工 · Override
+ok - a content manual Override survives auto AI result
+ok - a content remains 照片
+ok - a closeup updated by AI shows AI
+ok - a closeup is 足部
+ok - pending badge clears after result applied
+ok - b content AI source
+ok - b content AI screenshot
+ok - ToggleBatchMode enters batch mode and shows action bar
+ok - batch button text changes
+ok - BatchActions has update-ai-tags and delete-from-library
+ok - first generic batch action is update-ai-tags
+ok - SelectAllVisibleBatch selects all 3 visible filtered photos
+ok - photo VMs IsBatchSelected synced
+ok - ClearBatchSelection sets count 0
+ok - photo VM IsBatchSelected reset
+ok - click toggles two photos
+ok - batch count text
+ok - batch AI update completes and exits batch mode
+ok - batch AI update queued one new run for 2 selected images (waiting 1, applied 1)
+ok - batch update created one new outbox job
+ok - batch job reason=batch-update
+ok - batch job includes exactly selected a/b
+ok - batch job imageIds match selection
+ok - second VM still defaults OFF
+ok - vm2 3 photos loaded
+ok - switch OFF means no auto-import jobs when adding images
+ok - two photos selected for batch delete
+ok - batch delete removed 2 of 3 photos
+ok - batch delete clears selection and exits mode
+ok - remaining photo is c.png
+ok - batch delete did not remove original files
+ok - F5 after batch delete does not resurrect excluded photos
+AI QA PASS: auto-import enqueue, poll/apply with manual Override, pending badge, generic batch selection/actions, batch AI enqueue, batch delete, real MainWindow + settings window

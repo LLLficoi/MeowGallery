@@ -1,0 +1,157 @@
+<Window x:Class="PicViewer.StorageSettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="存储、启动与 AI 设置 · 喵喵图库"
+        Width="700" Height="840" ResizeMode="NoResize" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource WindowBrush}" Foreground="{StaticResource InkBrush}"
+        FontFamily="{StaticResource AppFont}" UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+            <StackPanel Margin="28,25,28,16">
+                <TextBlock Text="存储、启动与 AI" FontSize="25" FontWeight="Bold" />
+                <TextBlock Text="图库索引和缩略图可整体迁移；原图始终只读。AI 标签只写回图库索引，不改原图。"
+                           FontSize="12.5" Foreground="{StaticResource MutedBrush}" Margin="1,7,0,0" />
+
+                <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource HairlineBrush}"
+                        BorderThickness="1" CornerRadius="16" Padding="20,17" Margin="0,19,0,0">
+                    <StackPanel>
+                        <TextBlock Text="图库数据位置" FontSize="15" FontWeight="SemiBold" />
+                        <Border Background="#F3EDE4" CornerRadius="10" Padding="12,10" Margin="0,12,0,0">
+                            <StackPanel>
+                                <TextBlock Text="{Binding DataLocationDisplay}" FontFamily="Consolas" FontSize="12.5"
+                                           Foreground="{StaticResource InkBrush}" TextWrapping="Wrap" />
+                                <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+                                    <TextBlock Text="{Binding DataLocationKindDisplay}" FontSize="11.5"
+                                               Foreground="{StaticResource MutedBrush}" />
+                                    <TextBlock Text="  ·  数据区 " FontSize="11.5" Foreground="{StaticResource MutedBrush}" />
+                                    <TextBlock Text="{Binding StoreIdDisplay}" FontFamily="Consolas" FontSize="11.5"
+                                               Foreground="{StaticResource MutedBrush}" />
+                                    <TextBlock Text="  ·  " FontSize="11.5" Foreground="{StaticResource MutedBrush}" />
+                                    <TextBlock Text="{Binding StoreRevisionDisplay}" FontSize="11.5"
+                                               Foreground="{StaticResource MutedBrush}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <StackPanel Margin="0,10,0,0"
+                                    Visibility="{Binding CanRestorePreviousStore, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="上一位置（可用于回滚）" FontSize="11.5" Foreground="{StaticResource MutedBrush}" />
+                            <TextBlock Text="{Binding PreviousStoreDisplay}" FontFamily="Consolas" FontSize="11.5"
+                                       Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+
+                        <WrapPanel Margin="0,14,0,0">
+                            <Button Style="{StaticResource PrimaryButtonStyle}" Content="更改位置…" Click="ChangeLocation_Click"
+                                    Margin="0,0,9,8" Height="37" Padding="16,8"
+                                    AutomationProperties.Name="更改图库缓存位置" />
+                            <Button Style="{StaticResource SecondaryButtonStyle}" Content="恢复上一位置" Click="RestorePrevious_Click"
+                                    IsEnabled="{Binding CanRestorePreviousStore}" Margin="0,0,9,8" Height="37"
+                                    AutomationProperties.Name="恢复到上一图库数据位置" />
+                            <Button Style="{StaticResource SecondaryButtonStyle}" Content="打开数据目录" Click="OpenDataFolder_Click"
+                                    Margin="0,0,9,8" Height="37" AutomationProperties.Name="打开图库数据目录" />
+                            <Button Style="{StaticResource SecondaryButtonStyle}" Content="清理缩略图缓存" Click="ClearCache_Click"
+                                    Margin="0,0,0,8" Height="37" AutomationProperties.Name="清理缩略图缓存" />
+                        </WrapPanel>
+                        <TextBlock FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" LineHeight="19">
+                            更改位置会复制当前索引与缩略图到新目录并切换；默认保留旧缓存用于回滚，不会移动或改写原图。
+                            如果新位置在另一块盘（例如 D:\MeowGalleryData），正常启动时会直接读取那里的缓存。
+                        </TextBlock>
+                    </StackPanel>
+                </Border>
+
+                <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource HairlineBrush}"
+                        BorderThickness="1" CornerRadius="16" Padding="20,17" Margin="0,14,0,0">
+                    <StackPanel>
+                        <TextBlock Text="启动时的原图校对" FontSize="15" FontWeight="SemiBold" />
+                        <TextBlock Text="缓存会先直接显示；校对只检查原图有没有新增或变化，不会重新“导入”。"
+                                   FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,6,0,5" />
+
+                        <WrapPanel Margin="0,7,0,0">
+                            <RadioButton GroupName="StartupMode" Style="{StaticResource SegmentedRadioStyle}"
+                                         IsChecked="{Binding IsStartupBackgroundMode, Mode=TwoWay}"
+                                         Content="后台增量校对（推荐）" Margin="0,0,6,6"
+                                         AutomationProperties.Name="启动时后台增量校对" />
+                            <RadioButton GroupName="StartupMode" Style="{StaticResource SegmentedRadioStyle}"
+                                         IsChecked="{Binding IsStartupManualMode, Mode=TwoWay}"
+                                         Content="仅手动 F5" Margin="0,0,6,6"
+                                         AutomationProperties.Name="启动时仅显示缓存，不自动校对" />
+                            <RadioButton GroupName="StartupMode" Style="{StaticResource SegmentedRadioStyle}"
+                                         IsChecked="{Binding IsStartupAlwaysMode, Mode=TwoWay}"
+                                         Content="启动后立即校对" Margin="0,0,0,6"
+                                         AutomationProperties.Name="启动后立即校对" />
+                        </WrapPanel>
+                        <TextBlock FontSize="11.5" Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap" LineHeight="19" Margin="2,6,0,0">
+                            后台增量：先显示缓存，首屏完成约 1 秒后校对；未变化文件不读取元数据、不重解码缩略图。
+                            仅手动适合来源在移动硬盘/网络盘或不常变化的图库；按 F5 或刷新随时校对。
+                        </TextBlock>
+                    </StackPanel>
+                </Border>
+
+                <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource HairlineBrush}"
+                        BorderThickness="1" CornerRadius="16" Padding="20,17" Margin="0,14,0,0">
+                    <StackPanel>
+                        <TextBlock Text="标签与 AI" FontSize="15" FontWeight="SemiBold" />
+                        <CheckBox IsChecked="{Binding AutoTagOnImport, Mode=TwoWay}"
+                                  Content="导入新图片时自动由 AI 判断标签（默认关）"
+                                  FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"
+                                  Margin="0,12,0,0"
+                                  AutomationProperties.Name="导入新图片时自动由 AI 判断标签" />
+                        <TextBlock FontSize="11.5" Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap"
+                                   LineHeight="19" Margin="0,7,0,0">
+                            开启后只对首次进入图库的新图片生成 AI 任务；已有图片不会自动重跑，可用右侧“批量选择”或单张右键“更新 AI 标签”。
+                            人工 · Override 的类型永远不被覆盖；关闭开关会取消尚未处理的自动导入任务。
+                        </TextBlock>
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <Button Style="{StaticResource SecondaryButtonStyle}" Content="编辑标签库…"
+                                    Click="EditTagLibrary_Click" Height="32" Padding="12,5" FontSize="11.5"
+                                    AutomationProperties.Name="编辑自定义标签库" />
+                            <TextBlock Text="{Binding CurrentTagLibraryVersion, StringFormat=当前标签库：{0}}"
+                                       FontSize="11.5" Foreground="{StaticResource MutedBrush}"
+                                       VerticalAlignment="Center" Margin="10,0,0,0" />
+                        </StackPanel>
+                        <Border Background="#F3EDE4" CornerRadius="10" Padding="12,10" Margin="0,10,0,0">
+                            <StackPanel>
+                                <TextBlock Text="{Binding DshCliStatusText}" FontSize="12.5" FontWeight="SemiBold"
+                                           Foreground="{StaticResource InkBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding AiQueueStatusText}" FontSize="12.5" FontWeight="SemiBold"
+                                           Foreground="{StaticResource InkBrush}" Margin="0,4,0,0" />
+                                <TextBlock FontSize="11.5" Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap"
+                                           LineHeight="18" Margin="0,5,0,0">
+                                    内置 DSH CLI 处理器会自动用本机 DSH 和当前登录模型读取任务、查看图片并生成标签；结果校验后写回 SQLite，失败归档到 failed。可在 settings.json 中调整模型/路径。
+                                </TextBlock>
+                                <TextBlock Text="{Binding AiBridgeDirectoryDisplay}" FontFamily="Consolas" FontSize="11"
+                                           Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Border>
+
+                <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="13" Padding="16,11" Margin="0,14,0,0">
+                    <StackPanel>
+                        <TextBlock Text="{Binding IndexSummary}" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{StaticResource AccentInkBrush}" />
+                        <TextBlock Text="{Binding CacheSummary}" FontSize="11.5" Foreground="{StaticResource AccentInkBrush}"
+                                   TextWrapping="Wrap" Margin="0,3,0,0" />
+                        <TextBlock Text="数据区包含索引和缩略图（即图片元数据与预览）；请不要放到公开共享目录。" FontSize="11"
+                                   Foreground="{StaticResource AccentInkBrush}" TextWrapping="Wrap" Margin="0,5,0,0" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Border Grid.Row="1" BorderBrush="{StaticResource HairlineBrush}" BorderThickness="0,1,0,0"
+                Background="{StaticResource PanelBrush}" Padding="28,12">
+            <Button Style="{StaticResource PrimaryButtonStyle}" Content="完成" Width="92" Height="38"
+                    HorizontalAlignment="Right" Click="Close_Click" IsDefault="True"
+                    AutomationProperties.Name="关闭存储与启动设置" />
+        </Border>
+    </Grid>
+</Window>

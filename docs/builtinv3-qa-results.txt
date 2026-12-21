@@ -1,0 +1,72 @@
+ok - real snapshot keeps 585 images after v2->v3
+ok - pristine builtin-v2 auto-upgraded to builtin-v3
+ok - v2->v3 auto-upgrade bumps revision 24 to 25
+ok - v3 has 11 types (3 singles + 8 multis)
+ok - original 3 built-ins stay single-select
+ok - all 8 P0+P1 types exist and are multi-select
+ok - old 14 expired tombstones preserved
+ok - old 14 assignments still expired after v3 upgrade
+ok - outfit has 28 positive + none
+ok - accessories has 23 positive + none
+ok - character_features has 9 positive + none
+ok - pose_action has 23 positive + none
+ok - props has 14 positive + none
+ok - scene has 21 positive + none
+ok - theme has 17 positive + none
+ok - adult_elements has 22 positive + none
+ok - fresh WPF storage ready
+ok - fresh WPF starts builtin-v3
+ok - fresh WPF built-in library has 11 types
+ok - fresh built-in selection modes correct
+ok - 2 demo photos added
+ok - right panel shows 11 built-in tag rows
+ok - right panel shows 8 multi Selector rows + 3 single rows
+ok - sidebar shows 11 filter groups, 8 multi
+ok - built-in outfit row uses multi Checkbox mode
+ok - built-in outfit unlabeled defaults to none
+ok - built-in outfit manual multi-select has 2 values
+ok - built-in outfit row is manual Override
+ok - SQLite stores 2 manual outfit rows for a
+ok - built-in outfit toggles off one value, leaves the other
+ok - built-in outfit toggles the value back on
+ok - filter outfit=sailor_uniform -> only a
+ok - outfit filter sailor OR maid -> still only a (no false positive)
+ok - remove sailor leaves maid filter -> still a
+ok - clear filters restores both photos
+ok - editor lists 11 built-in types
+ok - editor loads built-in outfit MultiSelect=true
+ok - editor BuildTypes preserves builtin-v3 selection modes
+ok - b outfit starts unlabeled none
+status before enqueue: AI 标签队列：空闲 | DSH CLI：可用 · deepseek-account/deepseek-flash · 使用当前 DSH 登录
+ok - outbox job carries all 11 built-in types
+ok - outbox job multiSelect flags correct
+ok - job instructions mention multiSelect/single-multi rules
+... queue=AI 标签：等待 1 个任务 · 已应用 0 · 失败 0 | dsh=DSH CLI：可用 · deepseek-account/deepseek-flash · 使用当前 DSH 登录
+ok - no failed run: AI 标签：等待 0 个任务 · 已应用 1 · 失败 0
+ok - after real DSH, right panel still has 11 built-in rows
+--- real DSH builtin-v3 rows for b.jpg ---
+  内容: 插画 | AI
+  人物特写: 无 | AI
+  内容分级: 全年龄 | AI
+  服装: 无 | AI
+  配饰: 无 | AI
+  角色特征: 无 | AI
+  姿势与动作: 无 | AI
+  道具: 车辆/交通工具 | AI
+  场景元素: 户外 / 天空 / 日落/黄昏 / 水面/海 / 城市/街景 | AI
+  主题与世界观: 现代 | AI
+  成人元素: 无 | AI
+ok - real DSH returned at least one built-in multi type with 2+ positive values
+ok - every built-in multi row has a selection from DSH (positive or none)
+ok - all 3 original single types got AI tags from real DSH
+ok - DSH multi rows persisted for outfit (1 rows)
+ok - DSH multi rows persisted for accessories (1 rows)
+ok - DSH multi rows persisted for character_features (1 rows)
+ok - DSH multi rows persisted for pose_action (1 rows)
+ok - DSH multi rows persisted for props (1 rows)
+ok - DSH multi rows persisted for scene (5 rows)
+ok - DSH multi rows persisted for theme (1 rows)
+ok - DSH multi rows persisted for adult_elements (1 rows)
+ok - manual outfit on a preserved after DSH run on b
+screenshot saved: <repo>\docs\screenshots\12-builtin-v3-tags.png (1540x960)
+BUILTIN V3 QA PASS: real builtin-v2 snapshot auto-upgraded to builtin-v3 (11 types, 3 singles + 8 multis, rev25, old 585/14 preserved); fresh WPF built-in multi toggle/filter/editor and real DSH builtin-v3 AI tagging work

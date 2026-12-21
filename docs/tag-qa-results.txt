@@ -1,0 +1,28 @@
+ok - VM storage ready
+ok - 3 photos loaded
+ok - right panel has two tag type rows for selected photo
+ok - unassigned content shows 未标注
+ok - unassigned content displays the type's 无 value
+ok - default content effective value is 无
+ok - unassigned closeup displays 无
+ok - sidebar has two tag filter type groups
+ok - tag filters default to 全部
+ok - manual selection sets IsManual for content
+ok - manual tag shows 人工 · Override in right detail model
+ok - right detail selection reflects 照片
+ok - second photo manual screenshot shows override
+ok - filter 内容=照片 returns 1 photo
+ok - filter returns the tagged a.jpg
+ok - filter 内容=全部 restores 3 photos
+ok - filter 人物特写=无 matches unassigned photos via default 无
+ok - setting b's closeup=足部 removes it from 特写=无 filter
+ok - b.jpg no longer matches 特写=无
+ok - filter 人物特写=足部 returns only b.jpg
+ok - 足部 filter selects b.jpg
+ok - right detail shows b closeup as manual
+ok - combined filters 内容=照片 AND 特写=足部 return none
+ok - clearing tag filters restores all 3 photos
+ok - HasActiveTagFilters false after clear
+ok - filter groups reset to 全部
+ok - real MainWindow with tag UI is visible and loads 3 photos
+TAG QA PASS: right-panel tag rows/default 无/manual Override labels, tag filters + combined filter, clearing, real MainWindow
