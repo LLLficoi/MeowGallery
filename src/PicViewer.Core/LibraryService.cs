@@ -50,6 +50,7 @@ public sealed class LibraryService : IDisposable
     private HashSet<RecordKey> _excludedKeys = new(new RecordKeyComparer());
     private TagLibrary _tagLibrary = TagLibrary.Empty;
     private List<ImageTagAssignment> _tagAssignments = new();
+    private List<ImageOpenTagAssignment> _openTagAssignments = new();
     private long _lastProgressTimestamp;
     private int _disposed;
     private bool _initialized;
@@ -73,6 +74,7 @@ public sealed class LibraryService : IDisposable
     public bool RecoveredFromBackup { get; private set; }
     public TagLibrary TagLibrary => _tagLibrary;
     public IReadOnlyList<ImageTagAssignment> TagAssignments => _tagAssignments;
+    public IReadOnlyList<ImageOpenTagAssignment> OpenTagAssignments => _openTagAssignments;
     internal SqliteCatalogStore Store => _store;
 
     public event Action<ScanProgress>? ProgressChanged;
@@ -132,12 +134,14 @@ public sealed class LibraryService : IDisposable
                 new RecordKeyComparer());
             _tagLibrary = await Task.Run(_store.LoadTagLibrary, cancellationToken).ConfigureAwait(false);
             _tagAssignments = (await Task.Run(_store.LoadTagAssignments, cancellationToken).ConfigureAwait(false)).ToList();
+            _openTagAssignments = (await Task.Run(_store.LoadOpenTagAssignments, cancellationToken).ConfigureAwait(false)).ToList();
             if (BuiltInTagLibrary.IsPristineLegacyV1(_tagLibrary) ||
                 BuiltInTagLibrary.IsPristineLegacyV2(_tagLibrary) ||
-                BuiltInTagLibrary.IsPristineLegacyV3(_tagLibrary))
+                BuiltInTagLibrary.IsPristineLegacyV3(_tagLibrary) ||
+                BuiltInTagLibrary.IsPristineLegacyV4(_tagLibrary))
             {
-                // A pristine shipped built-in library upgrades automatically to builtin-v4
-                // (multi-select closeups, dedicated foot_decor, v3 multi types). Customized
+                // A pristine shipped built-in library upgrades automatically to builtin-v5
+                // (adds open-ended research types on top of v4). Customized
                 // libraries are left untouched; old labels expire/clear under the normal rules.
                 await ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLibrary(), BuiltInTagLibrary.Version, cancellationToken)
                     .ConfigureAwait(false);
@@ -559,6 +563,157 @@ public sealed class LibraryService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Replace all open-ended values of one (image,type) with a manual selection. An empty set
+    /// stores the manual none sentinel, which also freezes the type against future AI updates.
+    /// </summary>
+    public async Task<IReadOnlyList<ImageOpenTagAssignment>> SetImageOpenTagsAsync(
+        Guid imageId,
+        int typeId,
+        IReadOnlyCollection<string> values,
+        CancellationToken cancellationToken = default)
+    {
+        await _scanGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await ReplaceOpenTypeSelectionCoreAsync(imageId, typeId, values, "manual", cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _scanGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// UI chip click for an open type: toggles the value inside the current active set and makes
+    /// the complete resulting set manual. Removing the last positive value falls back to none.
+    /// </summary>
+    public async Task<IReadOnlyList<ImageOpenTagAssignment>> ToggleImageOpenTagAsync(
+        Guid imageId,
+        int typeId,
+        string value,
+        CancellationToken cancellationToken = default)
+    {
+        await _scanGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!_recordsById.ContainsKey(imageId))
+            {
+                throw new InvalidOperationException("图片已不在图库中，无法保存标签。");
+            }
+
+            var type = _tagLibrary.FindType(typeId)
+                       ?? throw new ArgumentException("未知的标签类型。", nameof(typeId));
+            if (!type.IsOpen)
+            {
+                throw new InvalidOperationException("该标签类型不是开放式类型。");
+            }
+
+            if (!OpenTagRules.TryNormalizeValue(value, out var normalized, out var error))
+            {
+                throw new ArgumentException(error, nameof(value));
+            }
+
+            if (OpenTagRules.IsNoneKey(type, normalized))
+            {
+                throw new ArgumentException("该值是无属性保留 key，不能作为正向开放标签。", nameof(value));
+            }
+
+            if (!type.MultiSelect)
+            {
+                return await ReplaceOpenTypeSelectionCoreAsync(imageId, typeId, new[] { normalized }, "manual", cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            var active = _openTagAssignments
+                .Where(a => a.ImageId == imageId && a.TypeId == typeId && !a.IsNone &&
+                            !TagLibraryRules.IsOpenAssignmentExpired(_tagLibrary, a))
+                .Select(a => a.Value)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var existingIndex = active.FindIndex(v => string.Equals(v, normalized, StringComparison.OrdinalIgnoreCase));
+            if (existingIndex >= 0)
+            {
+                active.RemoveAt(existingIndex);
+            }
+            else
+            {
+                active.Add(normalized);
+            }
+
+            return await ReplaceOpenTypeSelectionCoreAsync(imageId, typeId, active, "manual", cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _scanGate.Release();
+        }
+    }
+
+    private async Task<IReadOnlyList<ImageOpenTagAssignment>> ReplaceOpenTypeSelectionCoreAsync(
+        Guid imageId,
+        int typeId,
+        IReadOnlyCollection<string> values,
+        string assignedBy,
+        CancellationToken cancellationToken)
+    {
+        if (!_recordsById.ContainsKey(imageId))
+        {
+            throw new InvalidOperationException("图片已不在图库中，无法保存标签。");
+        }
+
+        var type = _tagLibrary.FindType(typeId)
+                   ?? throw new ArgumentException("未知的标签类型。", nameof(typeId));
+        if (!type.IsOpen)
+        {
+            throw new InvalidOperationException("该标签类型不是开放式类型。");
+        }
+
+        var normalizedValues = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in values)
+        {
+            if (!OpenTagRules.TryNormalizeValue(raw, out var value, out var error))
+            {
+                throw new ArgumentException(error, nameof(values));
+            }
+
+            if (OpenTagRules.IsNoneKey(type, value))
+            {
+                throw new ArgumentException("该值是无属性保留 key，不能作为正向开放标签。", nameof(values));
+            }
+
+            if (seen.Add(value))
+            {
+                normalizedValues.Add(value);
+            }
+        }
+
+        if (!type.MultiSelect && normalizedValues.Count > 1)
+        {
+            throw new InvalidOperationException("单选开放标签类型只能选择一个值。");
+        }
+
+        if (normalizedValues.Count > OpenTagRules.MaxValuesPerTypePerImage)
+        {
+            throw new ArgumentException($"开放标签每图每类型最多 {OpenTagRules.MaxValuesPerTypePerImage} 个值。", nameof(values));
+        }
+
+        var now = DateTimeOffset.UtcNow.UtcTicks;
+        var hash = OpenTagRules.ComputeOpenTypeHash(type);
+        var rows = normalizedValues.Count == 0
+            ? new List<ImageOpenTagAssignment>
+            {
+                new(imageId, typeId, string.Empty, true, assignedBy, now, null, hash)
+            }
+            : normalizedValues.Select(value =>
+                new ImageOpenTagAssignment(imageId, typeId, value, false, assignedBy, now, null, hash)).ToList();
+        await Task.Run(() => _store.SaveOpenTagAssignments(rows, now), cancellationToken).ConfigureAwait(false);
+        ReplaceMemoryOpenAssignments(rows);
+        return rows;
+    }
+
     private async Task<IReadOnlyList<ImageTagAssignment>> ReplaceTypeSelectionCoreAsync(
         Guid imageId,
         int typeId,
@@ -620,7 +775,7 @@ public sealed class LibraryService : IDisposable
                 throw new InvalidOperationException("标签库配置无效：" + string.Join(" ", validation));
             }
 
-            var summary = TagLibraryRules.PreviewChange(_tagLibrary, draft.Types, _tagAssignments);
+            var summary = TagLibraryRules.PreviewChange(_tagLibrary, draft.Types, _tagAssignments, _openTagAssignments);
             if (TagLibraryRules.DefinitionsEqual(_tagLibrary, draft.Types))
             {
                 return new TagLibraryUpdateResult(false, _tagLibrary, summary);
@@ -634,6 +789,7 @@ public sealed class LibraryService : IDisposable
                 .ConfigureAwait(false);
             _tagLibrary = applied;
             _tagAssignments = _store.LoadTagAssignments().ToList();
+            _openTagAssignments = _store.LoadOpenTagAssignments().ToList();
             return new TagLibraryUpdateResult(true, applied, summary);
         }
         finally
@@ -657,14 +813,23 @@ public sealed class LibraryService : IDisposable
             RemoveExpiredAssignmentsForImages(
                 suggestions.Select(s => s.ImageId).Distinct().ToList(),
                 DateTimeOffset.UtcNow.UtcTicks, cancellationToken);
-            var (applied, skippedManual, unknown, now) = ResolveAiAssignments(suggestions, cancellationToken);
-            if (applied.Count > 0)
+            var (applied, appliedOpen, skippedManual, unknown, now) = ResolveAiAssignments(suggestions, cancellationToken);
+            if (applied.Count > 0 || appliedOpen.Count > 0)
             {
-                await Task.Run(() => _store.SaveTagAssignments(applied, now), cancellationToken).ConfigureAwait(false);
-                ReplaceMemoryAssignments(applied);
+                if (applied.Count > 0)
+                {
+                    await Task.Run(() => _store.SaveTagAssignments(applied, now), cancellationToken).ConfigureAwait(false);
+                    ReplaceMemoryAssignments(applied);
+                }
+
+                if (appliedOpen.Count > 0)
+                {
+                    await Task.Run(() => _store.SaveOpenTagAssignments(appliedOpen, now), cancellationToken).ConfigureAwait(false);
+                    ReplaceMemoryOpenAssignments(appliedOpen);
+                }
             }
 
-            return new TagApplyResult(applied.Count, skippedManual, unknown, Array.Empty<string>());
+            return new TagApplyResult(applied.Count + appliedOpen.Count, skippedManual, unknown, Array.Empty<string>());
         }
         finally
         {
@@ -687,15 +852,20 @@ public sealed class LibraryService : IDisposable
             RemoveExpiredAssignmentsForImages(
                 _store.LoadAiTagRunImageIds(runId),
                 DateTimeOffset.UtcNow.UtcTicks, cancellationToken);
-            var (applied, skippedManual, unknown, now) = ResolveAiAssignments(suggestions, cancellationToken);
+            var (applied, appliedOpen, skippedManual, unknown, now) = ResolveAiAssignments(suggestions, cancellationToken);
             await Task.Run(() => _store.ApplyAiTagRunResult(
-                runId, applied, skippedManual, unknown, now), cancellationToken).ConfigureAwait(false);
+                runId, applied, skippedManual, unknown, now, appliedOpen), cancellationToken).ConfigureAwait(false);
             if (applied.Count > 0)
             {
                 ReplaceMemoryAssignments(applied);
             }
 
-            return new TagApplyResult(applied.Count, skippedManual, unknown, Array.Empty<string>());
+            if (appliedOpen.Count > 0)
+            {
+                ReplaceMemoryOpenAssignments(appliedOpen);
+            }
+
+            return new TagApplyResult(applied.Count + appliedOpen.Count, skippedManual, unknown, Array.Empty<string>());
         }
         finally
         {
@@ -703,7 +873,7 @@ public sealed class LibraryService : IDisposable
         }
     }
 
-    private (List<ImageTagAssignment> Applied, int SkippedManual, int Unknown, long NowTicks) ResolveAiAssignments(
+    private (List<ImageTagAssignment> Applied, List<ImageOpenTagAssignment> AppliedOpen, int SkippedManual, int Unknown, long NowTicks) ResolveAiAssignments(
         IReadOnlyList<TagSuggestion> suggestions,
         CancellationToken cancellationToken)
     {
@@ -712,7 +882,11 @@ public sealed class LibraryService : IDisposable
         var manualKeys = new HashSet<(Guid ImageId, int TypeId)>(
             _tagAssignments.Where(a => a.IsManual && !TagLibraryRules.IsAssignmentExpired(_tagLibrary, a))
                 .Select(a => (a.ImageId, a.TypeId)));
+        manualKeys.UnionWith(_openTagAssignments
+            .Where(a => a.IsManual && !TagLibraryRules.IsOpenAssignmentExpired(_tagLibrary, a))
+            .Select(a => (a.ImageId, a.TypeId)));
         var parsedByImageType = new Dictionary<(Guid ImageId, int TypeId), List<(TagTypeDefinition Type, TagValueDefinition Value, double? Confidence)>>();
+        var parsedOpenByImageType = new Dictionary<(Guid ImageId, int TypeId), List<(TagTypeDefinition Type, string Value, bool IsNone, double? Confidence)>>();
         var skippedManual = 0;
         var unknown = 0;
         var now = DateTimeOffset.UtcNow.UtcTicks;
@@ -727,8 +901,7 @@ public sealed class LibraryService : IDisposable
             }
 
             var type = _tagLibrary.FindType(suggestion.TypeKey);
-            var value = type?.FindValue(suggestion.ValueKey);
-            if (type is null || value is null)
+            if (type is null)
             {
                 unknown++;
                 continue;
@@ -744,6 +917,49 @@ public sealed class LibraryService : IDisposable
             var confidence = suggestion.Confidence is { } c && double.IsFinite(c)
                 ? Math.Clamp(c, 0d, 1d)
                 : (double?)null;
+
+            if (type.IsOpen)
+            {
+                string openValue;
+                var isNone = OpenTagRules.IsNoneKey(type, suggestion.ValueKey);
+                if (isNone)
+                {
+                    openValue = type.NoneValue.Key;
+                }
+                else if (OpenTagRules.TryNormalizeValue(suggestion.ValueKey, out var normalized, out _))
+                {
+                    if (string.Equals(type.Key, "source_url", StringComparison.OrdinalIgnoreCase) &&
+                        !OpenTagRules.IsHttpUrl(normalized))
+                    {
+                        unknown++;
+                        continue;
+                    }
+
+                    openValue = normalized;
+                }
+                else
+                {
+                    unknown++;
+                    continue;
+                }
+
+                if (!parsedOpenByImageType.TryGetValue(key, out var openList))
+                {
+                    openList = new List<(TagTypeDefinition, string, bool, double?)>();
+                    parsedOpenByImageType[key] = openList;
+                }
+
+                openList.Add((type, openValue, isNone, confidence));
+                continue;
+            }
+
+            var value = type.FindValue(suggestion.ValueKey);
+            if (value is null)
+            {
+                unknown++;
+                continue;
+            }
+
             if (!parsedByImageType.TryGetValue(key, out var list))
             {
                 list = new List<(TagTypeDefinition, TagValueDefinition, double?)>();
@@ -785,7 +1001,44 @@ public sealed class LibraryService : IDisposable
             }
         }
 
-        return (applied, skippedManual, unknown, now);
+        var appliedOpen = new List<ImageOpenTagAssignment>();
+        foreach (var (key, list) in parsedOpenByImageType)
+        {
+            var type = list[0].Type;
+            var hash = OpenTagRules.ComputeOpenTypeHash(type);
+            if (!type.MultiSelect)
+            {
+                var last = list[^1];
+                appliedOpen.Add(new ImageOpenTagAssignment(key.ImageId, type.TypeId, last.IsNone ? string.Empty : last.Value,
+                    last.IsNone, "ai", now, last.Confidence, hash));
+                continue;
+            }
+
+            var byValue = new Dictionary<string, (TagTypeDefinition Type, string Value, bool IsNone, double? Confidence)>(
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var item in list)
+            {
+                byValue[item.IsNone ? "\0none" : item.Value] = item;
+            }
+
+            var none = byValue.Values.FirstOrDefault(v => v.IsNone);
+            if (none.Value is not null)
+            {
+                appliedOpen.Add(new ImageOpenTagAssignment(key.ImageId, type.TypeId, string.Empty, true, "ai", now,
+                    none.Confidence, hash));
+                continue;
+            }
+
+            foreach (var item in byValue.Values
+                         .OrderBy(v => v.Value, StringComparer.OrdinalIgnoreCase)
+                         .Take(OpenTagRules.MaxValuesPerTypePerImage))
+            {
+                appliedOpen.Add(new ImageOpenTagAssignment(key.ImageId, type.TypeId, item.Value, false, "ai", now,
+                    item.Confidence, hash));
+            }
+        }
+
+        return (applied, appliedOpen, skippedManual, unknown, now);
     }
 
     private void RemoveExpiredAssignmentsForImages(
@@ -793,7 +1046,7 @@ public sealed class LibraryService : IDisposable
         long nowUtcTicks,
         CancellationToken cancellationToken)
     {
-        if (imageIds.Count == 0 || _tagAssignments.Count == 0)
+        if (imageIds.Count == 0)
         {
             return;
         }
@@ -802,17 +1055,29 @@ public sealed class LibraryService : IDisposable
         var expired = _tagAssignments
             .Where(a => targets.Contains(a.ImageId) && TagLibraryRules.IsAssignmentExpired(_tagLibrary, a))
             .ToList();
-        if (expired.Count == 0)
+        if (expired.Count > 0)
         {
-            return;
+            cancellationToken.ThrowIfCancellationRequested();
+            _store.DeleteTagAssignments(expired, nowUtcTicks);
+            var expiredKeys = expired.Select(a => (a.ImageId, a.TypeId, a.ValueId)).ToHashSet();
+            _tagAssignments = _tagAssignments
+                .Where(a => !expiredKeys.Contains((a.ImageId, a.TypeId, a.ValueId)))
+                .ToList();
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        _store.DeleteTagAssignments(expired, nowUtcTicks);
-        var expiredKeys = expired.Select(a => (a.ImageId, a.TypeId, a.ValueId)).ToHashSet();
-        _tagAssignments = _tagAssignments
-            .Where(a => !expiredKeys.Contains((a.ImageId, a.TypeId, a.ValueId)))
+        var expiredOpen = _openTagAssignments
+            .Where(a => targets.Contains(a.ImageId) && TagLibraryRules.IsOpenAssignmentExpired(_tagLibrary, a))
             .ToList();
+        if (expiredOpen.Count > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _store.DeleteOpenTagAssignments(expiredOpen, nowUtcTicks);
+            // Value strings can differ only by case; compare image/type/value case-insensitively.
+            _openTagAssignments = _openTagAssignments
+                .Where(a => !expiredOpen.Any(e => e.ImageId == a.ImageId && e.TypeId == a.TypeId &&
+                                                  string.Equals(e.Value, a.Value, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+        }
     }
 
     private void ReplaceMemoryAssignments(IEnumerable<ImageTagAssignment> updates)
@@ -820,6 +1085,16 @@ public sealed class LibraryService : IDisposable
         var list = updates.ToList();
         var affected = list.Select(a => (a.ImageId, a.TypeId)).ToHashSet();
         _tagAssignments = _tagAssignments
+            .Where(a => !affected.Contains((a.ImageId, a.TypeId)))
+            .Concat(list)
+            .ToList();
+    }
+
+    private void ReplaceMemoryOpenAssignments(IEnumerable<ImageOpenTagAssignment> updates)
+    {
+        var list = updates.ToList();
+        var affected = list.Select(a => (a.ImageId, a.TypeId)).ToHashSet();
+        _openTagAssignments = _openTagAssignments
             .Where(a => !affected.Contains((a.ImageId, a.TypeId)))
             .Concat(list)
             .ToList();

@@ -2,12 +2,12 @@
 
 ## Purpose
 
-定义随应用发布的内置标签库版本、词表与自动升级规则。当前版本为 `builtin-v4`。
+定义随应用发布的内置标签库版本、词表与自动升级规则。当前版本为 `builtin-v5`。
 
 ## Requirements
 
-### Requirement: Current built-in-v4 inventory
-The built-in default library MUST be version `builtin-v4`. It MUST contain exactly 12 types and 202 values (25 values in two single-select types + 187 values in ten multi-select types, including one `none` per type):
+### Requirement: Current built-in-v5 inventory
+The built-in default library MUST be version `builtin-v5`. It MUST contain exactly 17 types and 207 values: 12 closed types with 202 values and five open multi-select types, each containing only its `none` sentinel.
 
 | key | 中文 / English | mode | positive + none |
 |---|---|---|---:|
@@ -23,12 +23,22 @@ The built-in default library MUST be version `builtin-v4`. It MUST contain exact
 | `scene` | 场景元素 / Scene elements | multi | 21 + 1 |
 | `theme` | 主题与世界观 / Theme & setting | multi | 17 + 1 |
 | `adult_elements` | 成人元素 / Adult elements | multi | 22 + 1 |
+| `ip` | 作品 IP / IP & franchise | open multi | none only |
+| `character` | 角色 / Characters | open multi | none only |
+| `coser` | Coser / Cosplayer | open multi | none only |
+| `source_platform` | 来源平台 / Source platform | open multi | none only |
+| `source_url` | 原帖链接 / Original link | open multi | none only |
 
-#### Scenario: Fresh library uses builtin-v4
+#### Scenario: Fresh library uses builtin-v5
 - **WHEN** a user creates a new library
-- **THEN** its tag library version is `builtin-v4`
-- **AND** it has the 12 types and 202 values above, each type with exactly one `none`
-- **AND** content/rating are single-select while the other ten types are multi-select
+- **THEN** its tag library version is `builtin-v5`
+- **AND** it has 12 closed types (202 values) and five open types with only their none value
+- **AND** all five open types are multi-select
+- **AND** total type count is 17 and total value count is 207
+
+#### Scenario: Open types have no fixed vocabulary
+- **WHEN** the old built-in closed vocabularies are inspected
+- **THEN** no IP/character/coser/source values are pre-seeded outside the single none sentinel of each open type
 
 ### Requirement: Content and rating values
 The single-select `content` type MUST keep: `photo`, `illustration`, `anime_frame`, `game_cg`, `comic`, `sketch`, `render_3d`, `ui_screenshot`, `meme`, `text` plus `none=无法判断`. The single-select `rating` type MUST be 全年龄 `general` / 色图 `suggestive` / 黄图 `explicit` plus `none=无法判断`; its description MUST judge visible adult level without inferring character age and MUST NOT treat a cute/young-looking art style by itself as suggestive/explicit.
@@ -64,24 +74,27 @@ The single-select `content` type MUST keep: `photo`, `illustration`, `anime_fram
 - **WHEN** an older library contains an accessories assignment to `thighhighs`
 - **THEN** that value is removed from accessories by the v4 upgrade and its old assignment is cascade-cleared
 
-### Requirement: Pristine automatic upgrades
-When a library's version and complete type/value definitions exactly match a shipped pristine version (`builtin-v1`, `builtin-v2` or `builtin-v3`), initialization MUST automatically apply `builtin-v4` with its version and seed. Any custom/edited library MUST NOT be auto-overwritten. Types whose definitions did not change MUST keep their definition hashes and active labels; changed/removed definitions follow tag expiry/cascade rules.
+### Requirement: builtin-v5 open research guidance
+The built-in open descriptions MUST instruct the model: identify IP names from reliable visible evidence and, when known, emit the official name and common abbreviation as separate values (e.g. `Neon Genesis Evangelion`, `EVA`); identify characters, and for cosplay emit the cosplayed character while optionally identifying the coser as a separate `coser` value; prefer `微博`, `X`, `Pixiv` for `source_platform`; write only direct original-post URLs for `source_url`; search the web when necessary and return none rather than guess or fabricate. `source_url` validation MUST require an absolute http/https URL.
 
-#### Scenario: Upgrade a pristine builtin-v3 library
-- **WHEN** the app opens a library with `builtin-v3` exactly matching the shipped v3 seed
-- **THEN** it becomes `builtin-v4`
-- **AND** original content/rating/outfit/etc unaffected assignments remain valid
-- **AND** old closeup/accessories rows become expired where definitions changed
-- **AND** new foot_decor exists with no old assignments
+#### Scenario: Unknown IP
+- **WHEN** an image contains no recognizable IP evidence
+- **THEN** the model returns only the `ip` none value instead of guessing
+
+#### Scenario: Alias example
+- **WHEN** the model reliably identifies Neon Genesis Evangelion and knows its common abbreviation
+- **THEN** `ip` may carry `Neon Genesis Evangelion` and `EVA` as two values for the same image
+
+### Requirement: Pristine automatic upgrades
+When a library's version and complete definitions exactly match a shipped pristine version (`builtin-v1`, `builtin-v2`, `builtin-v3` or `builtin-v4`), initialization MUST automatically apply `builtin-v5`. Any custom/edited library MUST NOT be auto-overwritten. Types whose definitions did not change MUST keep their definition hashes and active labels; changed/removed definitions follow tag expiry/cascade rules.
+`tag-library/builtin-v5.json` MUST be a definition-only export of the current seed (`isOpen` included for open types), without images/assignments/runs. `tag-library/builtin-v4.json` may remain as a historical snapshot.
+
+#### Scenario: Upgrade a pristine builtin-v4 library
+- **WHEN** the app opens a library with `builtin-v4` exactly matching the shipped v4 seed
+- **THEN** it becomes `builtin-v5`
+- **AND** all 12 old types, 202 values and their active closed assignments remain valid without re-AI
+- **AND** the five new open types exist with none only and no old open assignments
 
 #### Scenario: Customized library is left alone
-- **WHEN** a library has version `builtin-v2` or `builtin-v3` but any definition was edited
+- **WHEN** a library has a legacy version but any definition was edited
 - **THEN** initialization does not apply the built-in seed automatically
-
-### Requirement: Export snapshot consistency
-`tag-library/builtin-v4.json` MUST be a definition-only export of the built-in-v4 seed in tag-library JSON format (`version`, `types` with `multiSelect`/`description`/`nameEn`, `values` with `isNone`/`nameEn`). It MUST NOT contain images, assignments, paths or AI runs and MUST be importable by the tag-library editor.
-
-#### Scenario: Re-import snapshot
-- **WHEN** the user imports `tag-library/builtin-v4.json` in the tag-library editor
-- **THEN** the parse succeeds with version `builtin-v4`, 12 types and 202 values
-- **AND** all single/multi flags and bilingual names match the seed

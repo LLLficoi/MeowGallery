@@ -55,7 +55,9 @@ internal static class Program
             ("标签系统：类型化标签库/无属性、人工Override/AI回写、持久化与JSON接口", TestTagSystem),
             ("AI 队列/文件桥：新图片增量、桥接任务/结果、Override、取代/取消/失败与批量删除", TestAiQueueAndBatch),
             ("自定义标签库：配置校验/JSON 往返、按键保留分配、移除级联/版本、描述进 AI 任务", TestCustomTagLibrary),
-            ("多标签：多选类型/Schema v9 多行分配/人工切换/AI 多值回写/按值过期/过滤与任务校验", TestMultiSelectTags)
+            ("多标签：多选类型/Schema v9 多行分配/人工切换/AI 多值回写/按值过期/过滤与任务校验", TestMultiSelectTags),
+            ("开放标签：builtin-v5/自由文本/none/Override/AI 校验/队列事务/过期与 JSON", TestOpenEndedTags),
+            ("开放标签迁移：schema9→10 与 pristine builtin-v4→v5 保留封闭标签", TestOpenTagMigrationAndV4Upgrade)
         };
 
         Console.WriteLine("MeowGallery.Core tests");
@@ -221,7 +223,7 @@ internal static class Program
         // Typed tag library seeded, tag assignment write (manual source), and FTS5 availability.
         using (var conn = SqliteConnection.Open(store.DatabasePath))
         {
-            Equal(12L, conn.ExecuteScalarInt64("SELECT COUNT(*) FROM tag_types"), "新库种子化 12 个标签类型（2 单选 + 10 多选）");
+            Equal(17L, conn.ExecuteScalarInt64("SELECT COUNT(*) FROM tag_types"), "新库种子化 17 个标签类型（2 单选 + 10 封闭多选 + 5 开放多选）");
             Equal(0L, conn.ExecuteScalarInt64("SELECT COUNT(*) FROM tag_types t WHERE (SELECT COUNT(*) FROM tag_values v WHERE v.type_id = t.type_id AND v.is_none = 1) != 1"), "每个类型恰有一个无属性");
         }
 
@@ -287,12 +289,12 @@ internal static class Program
         Equal(0, upgradeReopened.LoadExclusions().Count, "v1 schema 升级后排除表为空");
         var upgradedV1Tags = upgradeReopened.LoadTagLibrary();
         Equal(BuiltInTagLibrary.Version, upgradedV1Tags.Version, "v1 schema 升级后标签库种子已写入");
-        Equal(12, upgradedV1Tags.Types.Count, "v1 schema 升级后默认标签库有 12 类（builtin-v4）");
+        Equal(17, upgradedV1Tags.Types.Count, "v1 schema 升级后默认标签库有 12 类（builtin-v4）");
         Assert(upgradedV1Tags.Types.All(t => t.Values.Count(v => v.IsNone) == 1), "每个默认标签类型恰有一个“无”");
         foreach (var versionCheck in Directory.GetFiles(upgradeRoot, "library.sqlite"))
         {
             using var checkConnection = SqliteConnection.Open(versionCheck, readOnly: true);
-            Equal(9L, checkConnection.ExecuteScalarInt64("PRAGMA user_version"), "升级后 user_version=9");
+            Equal(10L, checkConnection.ExecuteScalarInt64("PRAGMA user_version"), "升级后 user_version=10");
         }
 
         // Schema v2 (single-file sources, no exclusions/tags) also upgrades to schema 4 without losing kind.
@@ -323,10 +325,10 @@ internal static class Program
         Equal(LibrarySourceKind.File, upgradedV2.Sources.Single().Kind, "v2 schema 升级保留单文件来源类型");
         Equal(v2Image.ImageId, upgradedV2.Images.Single().ImageId, "v2 schema 升级保留单文件图片记录");
         Equal(0, v2Reopened.LoadExclusions().Count, "v2 schema 升级后排除表为空");
-        Equal(12, v2Reopened.LoadTagLibrary().Types.Count, "v2 schema 升级后默认标签库种子已写入");
+        Equal(17, v2Reopened.LoadTagLibrary().Types.Count, "v2 schema 升级后默认标签库种子已写入");
         using (var v2Check = SqliteConnection.Open(v2Store.DatabasePath, readOnly: true))
         {
-            Equal(9L, v2Check.ExecuteScalarInt64("PRAGMA user_version"), "v2 schema 升级后 user_version=9");
+            Equal(10L, v2Check.ExecuteScalarInt64("PRAGMA user_version"), "v2 schema 升级后 user_version=10");
         }
 
         // Schema v3 (single-file + exclusions, old placeholder tag tables) upgrades to typed tag library v4.
@@ -363,11 +365,11 @@ internal static class Program
         Equal(1, upgradedV3.Sources.Count, "v3 schema 升级保留来源");
         Equal(v3Image.ImageId, upgradedV3.Images.Single().ImageId, "v3 schema 升级保留图片");
         var upgradedV3Tags = v3Reopened.LoadTagLibrary();
-        Equal(12, upgradedV3Tags.Types.Count, "v3 schema 升级创建并种子化类型化标签库");
+        Equal(17, upgradedV3Tags.Types.Count, "v3 schema 升级创建并种子化类型化标签库");
         Equal(0, v3Reopened.LoadTagAssignments().Count, "升级后的初始标签分配为空");
         using (var v3Check = SqliteConnection.Open(v3Store.DatabasePath, readOnly: true))
         {
-            Equal(9L, v3Check.ExecuteScalarInt64("PRAGMA user_version"), "v3 schema 升级后 user_version=9");
+            Equal(10L, v3Check.ExecuteScalarInt64("PRAGMA user_version"), "v3 schema 升级后 user_version=10");
             Equal(0L, v3Check.ExecuteScalarInt64("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tags'"), "旧占位 tags 表已移除");
         }
 
@@ -405,7 +407,7 @@ internal static class Program
         Equal(0, v4Reopened.LoadAiTagRuns().Count, "v4 schema 升级初始化空 AI 队列台账");
         using (var v4Check = SqliteConnection.Open(v4Store.DatabasePath, readOnly: true))
         {
-            Equal(9L, v4Check.ExecuteScalarInt64("PRAGMA user_version"), "v4 schema 升级后 user_version=9");
+            Equal(10L, v4Check.ExecuteScalarInt64("PRAGMA user_version"), "v4 schema 升级后 user_version=10");
             Equal(1L, v4Check.ExecuteScalarInt64("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='ai_tag_runs'"), "v5 AI 任务台账表已创建");
         }
 
@@ -447,7 +449,7 @@ internal static class Program
             "v5 schema 升级为人物特写补充 AI 描述");
         using (var v5Check = SqliteConnection.Open(v5Store.DatabasePath, readOnly: true))
         {
-            Equal(9L, v5Check.ExecuteScalarInt64("PRAGMA user_version"), "v5 schema 升级后 user_version=9");
+            Equal(10L, v5Check.ExecuteScalarInt64("PRAGMA user_version"), "v5 schema 升级后 user_version=10");
             Equal(1L, v5Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='description'"), "v6 tag_types.description 列已创建");
         }
 
@@ -489,7 +491,7 @@ internal static class Program
             "v6 升级后回填的标签不过期");
         using (var v6Check = SqliteConnection.Open(v6Store.DatabasePath, readOnly: true))
         {
-            Equal(9L, v6Check.ExecuteScalarInt64("PRAGMA user_version"), "v6 schema 升级后 user_version=9");
+            Equal(10L, v6Check.ExecuteScalarInt64("PRAGMA user_version"), "v6 schema 升级后 user_version=10");
             Equal(1L, v6Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('image_tag_assignments') WHERE name='definition_hash'"), "v7 image_tag_assignments.definition_hash 列已创建");
         }
 
@@ -555,7 +557,7 @@ internal static class Program
         Assert(!TagLibraryRules.IsAssignmentExpired(v7Library, v7Assignments[0]), "v7 升级后的旧人工标签不被误判过期");
         using (var v7Check = SqliteConnection.Open(v7Store.DatabasePath, readOnly: true))
         {
-            Equal(9L, v7Check.ExecuteScalarInt64("PRAGMA user_version"), "v7 schema 升级后 user_version=9");
+            Equal(10L, v7Check.ExecuteScalarInt64("PRAGMA user_version"), "v7 schema 升级后 user_version=10");
             Equal(1L, v7Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='name_en'"), "v8 tag_types.name_en 列已创建");
             Equal(1L, v7Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_values') WHERE name='name_en'"), "v8 tag_values.name_en 列已创建");
             Equal(1L, v7Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='multi_select'"), "v9 tag_types.multi_select 列已创建");
@@ -1371,7 +1373,7 @@ internal static class Program
         // 1) Built-in typed tag library: every type has exactly one none value.
         var tagLib = library.TagLibrary;
         Equal(BuiltInTagLibrary.Version, tagLib.Version, "标签库版本为内置配置版本");
-        Equal(12, tagLib.Types.Count, "默认标签库有 2 个单选 + 10 个多选共 12 个类型");
+        Equal(17, tagLib.Types.Count, "默认标签库有 2 个单选 + 10 个多选共 12 个类型");
         var contentType = tagLib.FindType("content") ?? throw new TestFailureException("缺少 content 类型");
         var closeupType = tagLib.FindType("closeup") ?? throw new TestFailureException("缺少 closeup 类型");
         var ratingType = tagLib.FindType("rating") ?? throw new TestFailureException("缺少 rating 类型");
@@ -1527,7 +1529,7 @@ internal static class Program
         var reopened = new LibraryService(new AppPaths(Path.Combine(temp.Path, "data")), new WindowsPropertyMetadataReader());
         await reopened.InitializeAsync();
         Equal(tagLib.Version, reopened.TagLibrary.Version, "重开后标签库版本保持");
-        Equal(12, reopened.TagLibrary.Types.Count, "重开后标签类型保持 12 个");
+        Equal(17, reopened.TagLibrary.Types.Count, "重开后标签类型保持 12 个");
         Equal(library.TagAssignments.Count, reopened.TagAssignments.Count, "重开后标签分配数量保持");
         Assert(reopened.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == closeupType.TypeId).IsManual,
             "重开后 a 特写仍为人工 Override");
@@ -1559,7 +1561,7 @@ internal static class Program
         var job = TaggingJobCodec.CreateJob(jsonLibrary, new DateTimeOffset(2026, 12, 18, 19, 0, 0, TimeSpan.FromHours(8)));
         Equal("MeowGallery.TagJob", job.Kind, "导出任务 kind");
         Equal(BuiltInTagLibrary.Version, job.LibraryVersion, "导出任务携带标签库版本");
-        Equal(12, job.Types.Count, "导出任务携带全部 12 个标签类型");
+        Equal(17, job.Types.Count, "导出任务携带全部 12 个标签类型");
         Equal(3, job.Images.Count, "导出任务携带所有图片");
         Assert(job.Types.All(t => t.Values.Count(v => v.IsNone) == 1), "导出每个类型都含无属性");
         var exportedA = job.Images.Single(i => i.ImageId == jsonA.ImageId.ToString("N"));
@@ -1663,7 +1665,7 @@ internal static class Program
         var upgradedLibrary = new LibraryService(legacyUpgradePaths, new WindowsPropertyMetadataReader());
         await upgradedLibrary.InitializeAsync();
         Equal(BuiltInTagLibrary.Version, upgradedLibrary.TagLibrary.Version, "重新初始化自动把完备的 builtin-v1 升级为 builtin-v4");
-        Equal(12, upgradedLibrary.TagLibrary.Types.Count, "v1 升级后的内置库有 12 个类型");
+        Equal(17, upgradedLibrary.TagLibrary.Types.Count, "v1 升级后的内置库有 12 个类型");
         var upgradedContent = upgradedLibrary.TagLibrary.FindType("content")!;
         var upgradedCloseup = upgradedLibrary.TagLibrary.FindType("closeup")!;
         var upgradedRating = upgradedLibrary.TagLibrary.FindType("rating")!;
@@ -1713,7 +1715,7 @@ internal static class Program
         var v3Library = new LibraryService(v2UpgradePaths, new WindowsPropertyMetadataReader());
         await v3Library.InitializeAsync();
         Equal(BuiltInTagLibrary.Version, v3Library.TagLibrary.Version, "重新初始化自动把完备的 builtin-v2 升级为 builtin-v4");
-        Equal(12, v3Library.TagLibrary.Types.Count, "v2→v4 后共 12 个类型");
+        Equal(17, v3Library.TagLibrary.Types.Count, "v2→v4 后共 12 个类型");
         var v3Content = v3Library.TagLibrary.FindType("content")!;
         var v3Rating = v3Library.TagLibrary.FindType("rating")!;
         var v3Closeup = v3Library.TagLibrary.FindType("closeup")!;
@@ -1761,7 +1763,7 @@ internal static class Program
         var v4Library = new LibraryService(v3UpgradePaths, new WindowsPropertyMetadataReader());
         await v4Library.InitializeAsync();
         Equal(BuiltInTagLibrary.Version, v4Library.TagLibrary.Version, "重新初始化自动把完备的 builtin-v3 升级为 builtin-v4");
-        Equal(12, v4Library.TagLibrary.Types.Count, "v3→v4 后共 12 个类型");
+        Equal(17, v4Library.TagLibrary.Types.Count, "v3→v4 后共 12 个类型");
         var v4Content = v4Library.TagLibrary.FindType("content")!;
         var v4Closeup = v4Library.TagLibrary.FindType("closeup")!;
         var v4Accessories = v4Library.TagLibrary.FindType("accessories")!;
@@ -1877,7 +1879,7 @@ internal static class Program
         Equal(2, job.Images.Count, "任务文件只包含入队图片");
         Assert(job.Images.All(i => i.ImageId == a.ImageId.ToString("N") || i.ImageId == c.ImageId.ToString("N")),
             "任务文件不包含被全部人工覆盖的 b");
-        Equal(12, job.Types.Count, "任务文件携带完整的内置 12 个标签类型");
+        Equal(17, job.Types.Count, "任务文件携带完整的内置 12 个标签类型");
         Assert(File.Exists(queue.GetOutboxPath(enqueue.Run.RunId)), "outbox job 文件存在于 StoreRoot/ai-bridge/outbox");
 
         TaggingResultDocument MakeResult(Guid runId, Guid imageId, string type, string value, double confidence)
@@ -2092,7 +2094,7 @@ internal static class Program
         var serialized = TagLibraryCodec.Serialize(library.TagLibrary);
         Assert(TagLibraryCodec.TryDeserialize(serialized, out var decoded, out var decodeErrors),
             "自定义标签库 JSON 可反序列化：" + string.Join(";", decodeErrors));
-        Equal(12, decoded!.Types.Count, "标签库 JSON 往返保留内置 12 个类型");
+        Equal(17, decoded!.Types.Count, "标签库 JSON 往返保留内置 12 个类型");
         Equal("内容", decoded.Types[0].Name, "标签库 JSON 往返保留类型名称");
         Equal("Content", decoded.Types[0].NameEn, "标签库 JSON 往返保留类型英文显示名");
         Equal("Photo", decoded.Types[0].FindValue("photo")!.NameEn, "标签库 JSON 往返保留值英文显示名");
@@ -2274,7 +2276,7 @@ internal static class Program
         var restored = await library.ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLibrary(), BuiltInTagLibrary.Version);
         Assert(restored.Changed, "恢复内置默认标签库 Changed");
         Equal(BuiltInTagLibrary.Version, restored.Library.Version, "恢复内置默认版本为当前 builtin 版本");
-        Equal(12, restored.Library.Types.Count, "恢复内置 12 个类型（content/rating 单选 + 10 多选）");
+        Equal(17, restored.Library.Types.Count, "恢复内置 12 个类型（content/rating 单选 + 10 多选）");
         Equal("内容", restored.Library.FindType("content")!.Name, "恢复内置类型名称");
         Assert(restored.Library.FindType("content")!.Description.Contains("实拍照片", StringComparison.Ordinal),
             "恢复内置默认描述");
@@ -2321,6 +2323,303 @@ internal static class Program
         Assert(library.TagAssignments.Single(t => t.ImageId == a.ImageId && t.TypeId == restoredContent.TypeId)
                    .IsManual, "更新 closeup 不会影响仍有效的 content 人工 Override");
         library.Shutdown();
+    }
+
+    // -----------------------------------------------------------------
+    // 5b. Open-ended research tags (builtin-v5)
+    // -----------------------------------------------------------------
+    private static async Task TestOpenEndedTags()
+    {
+        using var temp = new TempDirectory("open-tags");
+        var fixtures = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        var pathA = Path.Combine(gallery, "a.jpg");
+        var pathB = Path.Combine(gallery, "b.jpg");
+        File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), pathA);
+        File.Copy(Path.Combine(fixtures, "orientation6.jpg"), pathB);
+        var dataPaths = new AppPaths(Path.Combine(temp.Path, "data"));
+        var library = new LibraryService(dataPaths, new WindowsPropertyMetadataReader());
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        Equal(BuiltInTagLibrary.Version, library.TagLibrary.Version, "默认标签库版本为 builtin-v5");
+        Equal(17, library.TagLibrary.Types.Count, "builtin-v5 共 17 个类型");
+        Equal(207, library.TagLibrary.Types.Sum(t => t.Values.Count), "builtin-v5 共 207 个值（202 封闭 + 5 开放 none）");
+        Equal(5, library.TagLibrary.Types.Count(t => t.IsOpen), "builtin-v5 共 5 个开放类型");
+        Equal(12, library.TagLibrary.Types.Count(t => !t.IsOpen), "builtin-v5 共 12 个封闭类型");
+        foreach (var key in new[] { "ip", "character", "coser", "source_platform", "source_url" })
+        {
+            var openType = library.TagLibrary.FindType(key) ?? throw new TestFailureException("缺少开放类型 " + key);
+            Assert(openType.IsOpen && openType.MultiSelect, $"{key} 是开放式多选类型");
+            Equal(1, openType.Values.Count, $"{key} 只有 none sentinel");
+            Assert(openType.Values[0].IsNone, $"{key} 唯一值是 none");
+        }
+
+        Assert(OpenTagRules.TryNormalizeValue("  Neon   Genesis   Evangelion  ", out var normalizedSpaces, out _),
+            "普通空白可规范化");
+        Equal("Neon Genesis Evangelion", normalizedSpaces, "开放文本 trim 并折叠空白");
+        Assert(!OpenTagRules.TryNormalizeValue("a\nb", out _, out _), "控制字符被拒绝");
+        Assert(!OpenTagRules.TryNormalizeValue(new string('x', OpenTagRules.MaxValueLength + 1), out _, out _), "超长文本被拒绝");
+        Assert(OpenTagRules.IsHttpUrl("https://www.pixiv.net/artworks/123456") && !OpenTagRules.IsHttpUrl("pixiv.net/artworks/1") &&
+               !OpenTagRules.IsHttpUrl("ftp://example.com/a") && !OpenTagRules.IsHttpUrl("https://example.com/a b"),
+            "http/https URL 规则拒绝无协议、非 http 与空白");
+
+        // Validation and JSON round-trip: open types get IsOpen, keep one none, and reject fixed positives.
+        var badOpenTypes = library.TagLibrary.Types.Select(t => t.Key == "ip"
+            ? t with
+            {
+                Values = t.Values.Concat(new[]
+                {
+                    new TagValueDefinition(999999, t.TypeId, "fixed_ip", "固定 IP", false, 1)
+                }).ToArray()
+            }
+            : t).ToList();
+        var badOpenErrors = TagLibraryRules.Validate(badOpenTypes);
+        Assert(badOpenErrors.Any(e => e.Contains("开放式类型", StringComparison.Ordinal)), "开放类型不允许预定义正向值");
+        var serialized = TagLibraryCodec.Serialize(library.TagLibrary);
+        Assert(serialized.Contains("\"isOpen\": true", StringComparison.Ordinal), "标签库 JSON 导出包含 isOpen");
+        var decodedErrors = new List<string>();
+        Assert(TagLibraryCodec.TryDeserialize(serialized, out var decodedLib, out decodedErrors), "builtin-v5 JSON 可解析：" + string.Join(" ", decodedErrors));
+        Equal(17, decodedLib!.Types.Count, "JSON 往返保留 17 个类型");
+        Assert(decodedLib.FindType("ip")!.IsOpen && decodedLib.FindType("ip")!.Values.Single().IsNone, "JSON 往返保留开放类型与唯一 none");
+
+        var a = library.Images.Single(i => i.FilePath == Path.GetFullPath(pathA));
+        var b = library.Images.Single(i => i.FilePath == Path.GetFullPath(pathB));
+        var ip = library.TagLibrary.FindType("ip")!;
+        var character = library.TagLibrary.FindType("character")!;
+        var coser = library.TagLibrary.FindType("coser")!;
+        var platform = library.TagLibrary.FindType("source_platform")!;
+        var sourceUrl = library.TagLibrary.FindType("source_url")!;
+
+        List<ImageOpenTagAssignment> Active(Guid imageId, int typeId) => library.OpenTagAssignments
+            .Where(x => x.ImageId == imageId && x.TypeId == typeId && !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, x))
+            .ToList();
+
+        var manualIp = await library.SetImageOpenTagsAsync(a.ImageId, ip.TypeId,
+            new[] { "  Neon Genesis Evangelion ", "EVA", "eva" });
+        Equal(2, manualIp.Count, "人工开放值规范化并去重");
+        Assert(manualIp.All(x => x.IsManual && !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, x)),
+            "开放类型人工添加全部为有效 Override");
+        var toggledIp = await library.ToggleImageOpenTagAsync(a.ImageId, ip.TypeId, "eva");
+        Equal(1, toggledIp.Count, "点击已选开放值只移除该项");
+        Equal("Neon Genesis Evangelion", toggledIp.Single().Value, "剩余另一开放值保留");
+        var noneIp = await library.SetImageOpenTagsAsync(a.ImageId, ip.TypeId, Array.Empty<string>());
+        Equal(1, noneIp.Count, "无正选时保存 none sentinel");
+        Assert(noneIp.Single().IsNone && noneIp.Single().Value.Length == 0, "none 行 value 为空且 is_none=true");
+        var retoggledIp = await library.ToggleImageOpenTagAsync(a.ImageId, ip.TypeId, "EVA");
+        Assert(retoggledIp.Single().Value == "EVA" && retoggledIp.Single().IsManual, "从 none 点击正选移除 none 并成为人工 EVA");
+        await library.SetImageOpenTagsAsync(a.ImageId, character.TypeId, Array.Empty<string>());
+        Assert(Active(a.ImageId, character.TypeId).Single().IsNone && Active(a.ImageId, character.TypeId).Single().IsManual,
+            "character 人工 none 作为该类型 Override");
+
+        var aiApplied = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(a.ImageId, "ip", "EVA", 0.99),
+            new TagSuggestion(a.ImageId, "character", "绫波丽 / Rei Ayanami", 0.9),
+            new TagSuggestion(a.ImageId, "coser", "微博@测试coser", 0.7),
+            new TagSuggestion(a.ImageId, "source_platform", "微博", 0.8),
+            new TagSuggestion(a.ImageId, "source_platform", "X", 0.8),
+            new TagSuggestion(a.ImageId, "source_url", "https://m.weibo.cn/detail/1234567890", 0.8),
+            new TagSuggestion(b.ImageId, "source_url", "not-a-url", 0.8),
+            new TagSuggestion(b.ImageId, "ip", "EVA", 0.8)
+        });
+        Equal(5, aiApplied.AppliedCount, "AI 开放结果写入其余 5 条正选/链接");
+        Equal(2, aiApplied.SkippedManualCount, "AI 跳过手动 ip 和 character none");
+        Equal(1, aiApplied.UnknownCount, "非法 source_url 计入 unknown 且不落库");
+        Assert(Active(a.ImageId, character.TypeId).Single().IsManual && Active(a.ImageId, character.TypeId).Single().IsNone,
+            "AI 不得覆盖 manual none");
+        Equal(2, Active(a.ImageId, platform.TypeId).Count, "多条来源平台并存");
+        Equal(1, Active(a.ImageId, sourceUrl.TypeId).Count, "原帖链接写入 AI 开放行");
+        Equal("EVA", Active(a.ImageId, ip.TypeId).Single().Value, "AI 不覆盖人工 ip EVA");
+        Assert(Active(b.ImageId, ip.TypeId).Single().IsAi && Active(b.ImageId, ip.TypeId).Single().Value == "EVA",
+            "b 的开放 IP AI 行写入");
+        Equal(0, Active(b.ImageId, sourceUrl.TypeId).Count, "b 的非法 URL 未写入");
+
+        var manualPlatform = await library.ToggleImageOpenTagAsync(a.ImageId, platform.TypeId, "微博");
+        Assert(manualPlatform.Count == 1 && manualPlatform[0].IsManual && manualPlatform[0].Value == "X",
+            "从 AI 两个平台点击取消微博后整体转人工 X");
+        var blockedPlatform = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(a.ImageId, "source_platform", "Pixiv", 0.95)
+        });
+        Equal(0, blockedPlatform.AppliedCount, "人工开放平台冻结整类不被 AI 替换");
+        Equal(1, blockedPlatform.SkippedManualCount, "人工开放平台计入 skippedManual");
+
+        // Changing the open type definition expires old open rows only; next AI update clears and replaces them.
+        var changedCoser = coser with { Description = coser.Description + " [更严格的来源核对]" };
+        var changedTypes = library.TagLibrary.Types.Select(t => t.Key == "coser" ? changedCoser : t).ToList();
+        var expiryPreview = TagLibraryRules.PreviewChange(library.TagLibrary, changedTypes,
+            library.TagAssignments, library.OpenTagAssignments);
+        Equal(1, expiryPreview.ExpiredOpenAssignments, "修改开放类型说明预计过期 1 条开放分配");
+        var appliedExpiry = await library.ApplyTagLibraryAsync(new TagLibrary("custom-open-expiry", changedTypes), "custom-open-expiry");
+        Assert(appliedExpiry.Changed, "修改开放类型说明生成新版本");
+        Equal(1, appliedExpiry.Change.ExpiredOpenAssignments, "Apply 返回过期开放分配计数");
+        var expiredCoser = library.OpenTagAssignments.Single(x => x.ImageId == a.ImageId && x.TypeId == coser.TypeId);
+        Assert(TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, expiredCoser), "旧 coser 开放值已过期");
+        Assert(!TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary,
+            library.OpenTagAssignments.Single(x => x.ImageId == a.ImageId && x.TypeId == sourceUrl.TypeId)),
+            "修改 coser 不影响其他开放类型");
+        var replacedCoser = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(a.ImageId, "coser", "X@newcoser", 0.92)
+        });
+        Equal(1, replacedCoser.AppliedCount, "过期开放行在下一次 AI 更新中清除并重写");
+        Equal("X@newcoser", Active(a.ImageId, coser.TypeId).Single().Value, "coser 新值生效");
+        Assert(library.OpenTagAssignments.All(x => x.ImageId != a.ImageId || x.TypeId != coser.TypeId ||
+                                                    !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, x)),
+            "更新的图片不再残留过期 coser 行");
+        Assert(Active(a.ImageId, ip.TypeId).Single().IsManual && Active(a.ImageId, ip.TypeId).Single().Value == "EVA",
+            "清理过期仅影响 coser，人工 ip 保留");
+
+        // Job carries open metadata, manual/AI open existingTags and the result validator enforces open rules.
+        var job = TaggingJobCodec.CreateJob(library, new DateTimeOffset(2026, 12, 21, 23, 0, 0, TimeSpan.FromHours(8)));
+        var jobIp = job.Types.Single(t => t.Key == "ip");
+        Assert(jobIp.OpenEnded && jobIp.Values.Count == 1 && jobIp.Values.Single().IsNone, "job.types[].openEnded 与唯一 none");
+        var jobA = job.Images.Single(i => i.ImageId == a.ImageId.ToString("N"));
+        Assert(jobA.ExistingTags.Any(t => t.Type == "ip" && t.Value == "EVA" && t.Source == "manual"),
+            "existingTags 包含开放 manual 值文本");
+        Assert(jobA.ExistingTags.Any(t => t.Type == "coser" && t.Value == "X@newcoser" && t.Source == "ai"),
+            "existingTags 包含开放 AI 值文本");
+        Assert(jobA.ExistingTags.Any(t => t.Type == "character" && t.Value == "none" && t.Source == "manual"),
+            "existingTags 用 none key 表示开放 manual none");
+
+        var validResult = new TaggingResultDocument
+        {
+            SchemaVersion = 1, RunId = job.RunId, LibraryVersion = library.TagLibrary.Version,
+            Items = new List<TaggingResultItem>
+            {
+                new()
+                {
+                    ImageId = a.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry>
+                    {
+                        new() { Type = "ip", Value = "EVA", Confidence = 0.9 },
+                        new() { Type = "ip", Value = "Neon Genesis Evangelion", Confidence = 0.95 },
+                        new() { Type = "character", Value = "绫波丽 / Rei Ayanami", Confidence = 0.92 },
+                        new() { Type = "coser", Value = "X@newcoser", Confidence = 0.8 },
+                        new() { Type = "source_platform", Value = "Pixiv", Confidence = 0.86 },
+                        new() { Type = "source_url", Value = "https://www.pixiv.net/artworks/123456", Confidence = 0.91 }
+                    }
+                }
+            }
+        };
+        var validErrors = new List<string>();
+        var validSuggestions = TaggingJobCodec.ToSuggestions(validResult, library.TagLibrary, validErrors);
+        Assert(validErrors.Count == 0 && validSuggestions.Count == 6, "开放自由文本/URL/none 混合结果校验通过：" + string.Join(" ", validErrors));
+
+        var invalidResults = new List<(TaggingResultDocument Doc, string Label)>
+        {
+            (new TaggingResultDocument { SchemaVersion = 1, Items = new() { new() { ImageId = a.ImageId.ToString("N"), Tags = new() { new() { Type = "source_url", Value = "www.pixiv.net/artworks/1" } } } } }, "非法 URL"),
+            (new TaggingResultDocument { SchemaVersion = 1, Items = new() { new() { ImageId = a.ImageId.ToString("N"), Tags = new() { new() { Type = "ip", Value = "EVA" }, new() { Type = "ip", Value = " eva " } } } } }, "大小写重复开放值"),
+            (new TaggingResultDocument { SchemaVersion = 1, Items = new() { new() { ImageId = a.ImageId.ToString("N"), Tags = new() { new() { Type = "coser", Value = "none" }, new() { Type = "coser", Value = "somebody" } } } } }, "none+正选混用"),
+            (new TaggingResultDocument { SchemaVersion = 1, Items = new() { new() { ImageId = a.ImageId.ToString("N"), Tags = Enumerable.Range(0, 17).Select(i => new TaggingResultEntry { Type = "ip", Value = "作品" + i }).ToList() } } }, "开放值超过 16 个")
+        };
+        foreach (var (doc, label) in invalidResults)
+        {
+            var errors = new List<string>();
+            Equal(0, TaggingJobCodec.ToSuggestions(doc, library.TagLibrary, errors).Count, label + " 整份拒绝");
+            Assert(errors.Count > 0, label + " 给出错误");
+        }
+
+        // Queue path: ApplyAiTagRunResult writes open assignments atomically and replaces AI open sets.
+        var queue = new AiTagQueueService(dataPaths, library);
+        await queue.InitializeAsync();
+        var enqueue = await queue.EnqueueAsync(new[] { b.ImageId }, AiTagRunReasons.SingleUpdate);
+        Assert(enqueue.Run is not null, "b 可入队 AI 开放更新");
+        var queuedRun = enqueue.Run!;
+        var queuedResult = new TaggingResultDocument
+        {
+            SchemaVersion = 1, RunId = queuedRun.RunId.ToString("N"), LibraryVersion = library.TagLibrary.Version,
+            Items = new List<TaggingResultItem>
+            {
+                new()
+                {
+                    ImageId = b.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry>
+                    {
+                        new() { Type = "ip", Value = "Neon Genesis Evangelion", Confidence = 0.91 },
+                        new() { Type = "source_platform", Value = "Pixiv", Confidence = 0.83 },
+                        new() { Type = "source_url", Value = "https://www.pixiv.net/artworks/987654321", Confidence = 0.87 }
+                    }
+                }
+            }
+        };
+        await File.WriteAllTextAsync(queue.GetInboxPath(queuedRun.RunId), JsonSerializer.Serialize(queuedResult, TaggingJobCodec.JsonOptions));
+        var poll = await queue.PollAndApplyAsync();
+        Equal(1, poll.AppliedThisPoll, "开放标签队列结果成功应用一个 run");
+        Equal(0, poll.FailedThisPoll, "开放标签队列结果不失败");
+        var bIp = Active(b.ImageId, ip.TypeId).Single();
+        Equal("Neon Genesis Evangelion", bIp.Value, "队列替换 b 的旧 AI ip 集合");
+        Assert(bIp.IsAi && !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, bIp), "队列开放 ip 为有效 AI");
+        Equal("https://www.pixiv.net/artworks/987654321", Active(b.ImageId, sourceUrl.TypeId).Single().Value, "队列原子写入开放原帖链接");
+        library.Shutdown();
+    }
+
+    private static async Task TestOpenTagMigrationAndV4Upgrade()
+    {
+        using var temp = new TempDirectory("open-migration");
+        var fixtures = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        var pathA = Path.Combine(gallery, "a.jpg");
+        File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), pathA);
+        var dataPaths = new AppPaths(Path.Combine(temp.Path, "data"));
+        var library = new LibraryService(dataPaths, new WindowsPropertyMetadataReader());
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        var a = library.Images.Single();
+        var content = library.TagLibrary.FindType("content")!;
+        var outfit = library.TagLibrary.FindType("outfit")!;
+        await library.SetImageTagAsync(a.ImageId, content.TypeId, content.FindValue("photo")!.ValueId);
+        await library.SetImageTypeTagsAsync(a.ImageId, outfit.TypeId, new[]
+        {
+            outfit.FindValue("sailor_uniform")!.ValueId, outfit.FindValue("maid")!.ValueId
+        });
+        var v4Result = await library.ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLegacyV4Library(), BuiltInTagLibrary.LegacyV4Version);
+        Assert(v4Result.Changed, "降为 pristine builtin-v4");
+        Equal("builtin-v4", library.TagLibrary.Version, "测试准备：builtin-v4");
+        Equal(12, library.TagLibrary.Types.Count, "builtin-v4 有 12 类型");
+        Equal(3, library.TagAssignments.Count(x => x.ImageId == a.ImageId && !TagLibraryRules.IsAssignmentExpired(library.TagLibrary, x)),
+            "降为 v4 后 3 条封闭手动分配仍有效");
+        Equal(0, library.OpenTagAssignments.Count, "v4 无开放分配");
+        Assert(BuiltInTagLibrary.IsPristineLegacyV4(library.TagLibrary) &&
+               !BuiltInTagLibrary.IsPristineLegacyV4(BuiltInTagLibrary.CreateLibrary()), "pristine v4 识别准确");
+        library.Shutdown();
+
+        // Simulate a real v9 database: no is_open column/table, v4 definitions and 3 active closed rows.
+        using (var downgrade = SqliteConnection.Open(dataPaths.StoreRoot + "\\library.sqlite"))
+        {
+            downgrade.BeginImmediate();
+            downgrade.Execute("DROP TABLE image_open_tags;");
+            downgrade.ExecuteNonQuery("ALTER TABLE tag_types DROP COLUMN is_open");
+            downgrade.ExecuteNonQuery("UPDATE meta SET value = '9' WHERE key = 'schema_version'");
+            downgrade.Execute("PRAGMA user_version = 9");
+            downgrade.Commit();
+        }
+
+        var upgraded = new LibraryService(dataPaths, new WindowsPropertyMetadataReader());
+        await upgraded.InitializeAsync();
+        Equal(BuiltInTagLibrary.Version, upgraded.TagLibrary.Version, "v4→v5 自动升级后版本为 builtin-v5");
+        Equal(17, upgraded.TagLibrary.Types.Count, "v4→v5 后 17 个类型");
+        Equal(207, upgraded.TagLibrary.Types.Sum(t => t.Values.Count), "v4→v5 后 207 个值");
+        Equal(5, upgraded.TagLibrary.Types.Count(t => t.IsOpen), "v4→v5 新增 5 个开放类型");
+        Assert(new[] { "ip", "character", "coser", "source_platform", "source_url" }.All(k => upgraded.TagLibrary.FindType(k) is { IsOpen: true }),
+            "v4→v5 新增全部开放类型");
+        var preserved = upgraded.TagAssignments.Where(x => x.ImageId == a.ImageId && !TagLibraryRules.IsAssignmentExpired(upgraded.TagLibrary, x)).ToList();
+        Equal(3, preserved.Count, "schema9→10 + v4→v5 保留 3 条封闭有效分配");
+        Assert(preserved.All(x => x.IsManual), "封闭手动 Override 在升级后仍为 manual");
+        Assert(upgraded.TagAssignments.All(x => !TagLibraryRules.IsAssignmentExpired(upgraded.TagLibrary, x)), "v4 封闭定义哈希全部保持有效");
+        Equal(0, upgraded.OpenTagAssignments.Count, "升级不伪造开放标签");
+        upgraded.Shutdown();
+
+        using var check = SqliteConnection.Open(Path.Combine(dataPaths.StoreRoot, "library.sqlite"), readOnly: true);
+        Equal(10L, check.ExecuteScalarInt64("PRAGMA user_version"), "迁移后 schema user_version=10");
+        Equal(1L, check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='is_open'"), "tag_types.is_open 已创建");
+        Equal(1L, check.ExecuteScalarInt64("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='image_open_tags'"), "image_open_tags 表已创建");
+        using var integrity = check.Prepare("PRAGMA integrity_check");
+        Assert(integrity.Step(), "迁移后 integrity_check 返回一行");
+        Equal("ok", integrity.GetString(0), "迁移后 integrity_check=ok");
+        Equal(0L, check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_foreign_key_check"), "迁移后 foreign_key_check 为空");
     }
 
     // -----------------------------------------------------------------

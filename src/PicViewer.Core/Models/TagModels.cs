@@ -20,7 +20,8 @@ public sealed record TagTypeDefinition(
     IReadOnlyList<TagValueDefinition> Values,
     string Description = "",
     string NameEn = "",
-    bool MultiSelect = false)
+    bool MultiSelect = false,
+    bool IsOpen = false)
 {
     public string NameEnOrKey => string.IsNullOrWhiteSpace(NameEn) ? Key : NameEn;
 
@@ -79,12 +80,13 @@ public sealed record TagApplyResult(
 
 public static class BuiltInTagLibrary
 {
-    public const string Version = "builtin-v4";
+    public const string Version = "builtin-v5";
+    public const string LegacyV4Version = "builtin-v4";
     public const string LegacyV3Version = "builtin-v3";
     public const string LegacyV2Version = "builtin-v2";
     public const string LegacyV1Version = "builtin-v1";
 
-    public sealed record SeedType(string Key, string Name, SeedValue[] Values, string Description = "", string NameEn = "", bool MultiSelect = false);
+    public sealed record SeedType(string Key, string Name, SeedValue[] Values, string Description = "", string NameEn = "", bool MultiSelect = false, bool IsOpen = false);
     public sealed record SeedValue(string Key, string Name, bool IsNone = false, string NameEn = "");
 
     /// <summary>
@@ -334,7 +336,7 @@ public static class BuiltInTagLibrary
     /// builtin-v4: closeup becomes multi-select, a dedicated foot_decor type is added, and the
     /// foot/hosiery/shoe values move out of accessories into foot_decor.
     /// </summary>
-    public static IReadOnlyList<SeedType> Definitions { get; } = new[]
+    public static IReadOnlyList<SeedType> LegacyV4Definitions { get; } = new[]
     {
         LegacyV2Definitions[0],
         LegacyV2Definitions[1] with
@@ -379,6 +381,47 @@ public static class BuiltInTagLibrary
     };
 
     /// <summary>
+    /// builtin-v5: open-ended, model-generated values for identities and provenance. Each open
+    /// type keeps only the none sentinel in tag_values; positives live in image_open_tags.
+    /// </summary>
+    public static IReadOnlyList<SeedType> OpenDefinitions { get; } = new[]
+    {
+        new SeedType("ip", "作品 IP", new[]
+        {
+            new SeedValue("none", "无", IsNone: true, NameEn: "None")
+        },
+        "开放式多选：根据人物、画风、服装、道具、标志等可靠线索识别所属 IP/作品；必要时使用联网搜索核对。每个值写一个名称。知道官方名称时写官方名称，知道常用民间简称/缩写时再单独写一条（例如 Neon Genesis Evangelion 与 EVA）。多个作品/联动分别输出；不能确定、只是风格相似或没有明显 IP 线索时只输出 none。不要把角色名误当 IP，不要猜测。",
+        "IP & franchise", true, true),
+        new SeedType("character", "角色", new[]
+        {
+            new SeedValue("none", "无", IsNone: true, NameEn: "None")
+        },
+        "开放式多选：根据图中人物的发型、服装、标志性道具等可见特征识别角色；必要时联网搜索核对。每个值写一个角色，优先常用中文名并附原文/英文名，例如 绫波丽 / Rei Ayanami。多个角色分别输出；cosplay 仍要识别所扮演的原作角色。无法可靠确认时只输出 none；不要把普通人物或原创角色硬归为知名作品。",
+        "Characters", true, true),
+        new SeedType("coser", "Coser", new[]
+        {
+            new SeedValue("none", "无", IsNone: true, NameEn: "None")
+        },
+        "开放式多选：仅当图中是真人 cosplay 且有公开水印、账号、服饰对照或可靠来源能确认 Coser 本人身份时，写其公开名字或平台账号（如 微博@xxx、X@xxx）。不要填写摄影师、画师或无法确认的普通人物；角色身份必须填在 character，不要与 coser 混淆。无法可靠确认时只输出 none；多个 coser 分别输出。",
+        "Cosplayer", true, true),
+        new SeedType("source_platform", "来源平台", new[]
+        {
+            new SeedValue("none", "无", IsNone: true, NameEn: "None")
+        },
+        "开放式多选：根据原帖链接、可见水印或可靠检索结果标注图片来源平台；优先使用 微博、X、Pixiv 这三个名称，其他平台写简短通用名。可以多平台；不要仅凭画风猜平台。无法确认时只输出 none。",
+        "Source platform", true, true),
+        new SeedType("source_url", "原帖链接", new[]
+        {
+            new SeedValue("none", "无", IsNone: true, NameEn: "None")
+        },
+        "开放式多选：填写能直接定位到该图片原帖的完整 URL（必须是 http:// 或 https://），优先作者本人发布的原帖；不要填个人主页、搜索页、图片 CDN 或转载聚合页。必要时联网搜索交叉验证，多个可验证原帖可各写一条，每个值只写一个 URL；无法验证时只输出 none，严禁编造链接。",
+        "Original post link", true, true)
+    };
+
+    public static IReadOnlyList<SeedType> Definitions { get; } =
+        LegacyV4Definitions.Concat(OpenDefinitions).ToArray();
+
+    /// <summary>
     /// Shipped builtin-v1 definitions, retained only to recognize a pristine old built-in library
     /// that can be upgraded automatically to builtin-v2. User-customized libraries are not touched.
     /// </summary>
@@ -403,6 +446,8 @@ public static class BuiltInTagLibrary
 
     public static TagLibrary CreateLibrary() => CreateLibrary(Definitions, Version);
 
+    public static TagLibrary CreateLegacyV4Library() => CreateLibrary(LegacyV4Definitions, LegacyV4Version);
+
     public static TagLibrary CreateLegacyV3Library() => CreateLibrary(LegacyV3Definitions, LegacyV3Version);
 
     public static TagLibrary CreateLegacyV2Library() => CreateLibrary(LegacyV2Definitions, LegacyV2Version);
@@ -421,6 +466,10 @@ public static class BuiltInTagLibrary
         => string.Equals(library.Version, LegacyV1Version, StringComparison.OrdinalIgnoreCase) &&
            TagLibraryRules.DefinitionsEqual(library, CreateLegacyV1Library().Types);
 
+    public static bool IsPristineLegacyV4(TagLibrary library)
+        => string.Equals(library.Version, LegacyV4Version, StringComparison.OrdinalIgnoreCase) &&
+           TagLibraryRules.DefinitionsEqual(library, CreateLegacyV4Library().Types);
+
     private static TagLibrary CreateLibrary(IReadOnlyList<SeedType> definitions, string version)
     {
         var valueId = 1;
@@ -430,7 +479,7 @@ public static class BuiltInTagLibrary
             var seed = definitions[typeIndex];
             var values = seed.Values.Select((value, valueIndex) =>
                 new TagValueDefinition(valueId++, typeIndex + 1, value.Key, value.Name, value.IsNone, valueIndex, value.NameEn)).ToList();
-            types.Add(new TagTypeDefinition(typeIndex + 1, seed.Key, seed.Name, typeIndex, values, seed.Description, seed.NameEn, seed.MultiSelect));
+            types.Add(new TagTypeDefinition(typeIndex + 1, seed.Key, seed.Name, typeIndex, values, seed.Description, seed.NameEn, seed.MultiSelect, seed.IsOpen));
         }
 
         return new TagLibrary(version, types);

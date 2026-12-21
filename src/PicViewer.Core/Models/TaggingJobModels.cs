@@ -14,7 +14,7 @@ public sealed class TaggingJobDocument
     public DateTimeOffset GeneratedAt { get; set; }
     public string LibraryVersion { get; set; } = string.Empty;
     public string Instructions { get; set; } =
-        "按 types[].multiSelect 判断单选/多选：false 时每个非人工类型恰好返回一个 value；true 时可同时返回多个不同 value（同一 type 可有多条结果），没有适用值时才只返回 isNone=true 的 value，不能与正选混用。existingTags 中 source=manual 的标签是人工 Override：该图该类型整个跳过，AI 结果会被忽略，请勿尝试改写。";
+        "封闭类型遵循 types[].values 与 multiSelect：单选恰好一个 value key；多选返回所有适用 value key，没有适用值时才只返回 isNone=true 的 value，不能与正选混用。openEnded=true 的开放类型 value 为自由文本（none 时用该类型的 none key），必要时可只读联网核实；不确定返回 none，不编造。existingTags 中 source=manual 的标签是人工 Override：该图该类型整个跳过，AI 结果会被忽略。";
     public List<TaggingJobType> Types { get; set; } = new();
     public List<TaggingJobImage> Images { get; set; } = new();
 }
@@ -26,6 +26,7 @@ public sealed class TaggingJobType
     public string NameEn { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public bool MultiSelect { get; set; }
+    public bool OpenEnded { get; set; }
     public List<TaggingJobValue> Values { get; set; } = new();
 }
 
@@ -103,6 +104,9 @@ public static class TaggingJobCodec
         var assignmentsByImage = library.TagAssignments
             .GroupBy(a => a.ImageId)
             .ToDictionary(g => g.Key, g => g.ToList());
+        var openAssignmentsByImage = library.OpenTagAssignments
+            .GroupBy(a => a.ImageId)
+            .ToDictionary(g => g.Key, g => g.ToList());
         var images = new List<TaggingJobImage>(library.Images.Count);
         var wanted = imageIds is null ? null : imageIds.ToHashSet();
         foreach (var image in library.Images
@@ -130,6 +134,36 @@ public static class TaggingJobCodec
                 }
             }
 
+            if (openAssignmentsByImage.TryGetValue(image.ImageId, out var openAssignments))
+            {
+                foreach (var assignment in openAssignments
+                             .Where(a => !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, a)))
+                {
+                    if (!typeKeys.TryGetValue(assignment.TypeId, out var typeKey))
+                    {
+                        continue;
+                    }
+
+                    var type = library.TagLibrary.FindType(assignment.TypeId);
+                    if (type is null || !type.IsOpen)
+                    {
+                        continue;
+                    }
+
+                    existing.Add(new TaggingJobExistingTag
+                    {
+                        Type = typeKey,
+                        Value = assignment.IsNone ? type.NoneValue.Key : assignment.Value,
+                        Source = assignment.IsManual ? "manual" : "ai",
+                        Confidence = assignment.Confidence
+                    });
+                }
+
+                existing = existing
+                    .OrderBy(e => types.FindIndex(t => string.Equals(t.Key, e.Type, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+            }
+
             images.Add(new TaggingJobImage
             {
                 ImageId = image.ImageId.ToString("N"),
@@ -155,6 +189,7 @@ public static class TaggingJobCodec
                 NameEn = t.NameEn ?? string.Empty,
                 Description = t.Description ?? string.Empty,
                 MultiSelect = t.MultiSelect,
+                OpenEnded = t.IsOpen,
                 Values = t.Values.OrderBy(v => v.DisplayOrder).Select(v => new TaggingJobValue
                 {
                     Key = v.Key,
@@ -207,20 +242,65 @@ public static class TaggingJobCodec
                     continue;
                 }
 
-                var value = type.FindValue(entry.Value ?? string.Empty);
-                if (value is null)
+                TagSuggestion suggestion;
+                if (type.IsOpen)
                 {
-                    errors.Add($"未知标签值：{entry.Type}/{entry.Value}（图片 {item.ImageId}）");
-                    continue;
+                    var raw = (entry.Value ?? string.Empty).Trim();
+                    if (raw.Length == 0)
+                    {
+                        errors.Add($"开放式标签值不能为空：{entry.Type}（图片 {item.ImageId}）");
+                        continue;
+                    }
+
+                    string valueKey;
+                    if (OpenTagRules.IsNoneKey(type, raw))
+                    {
+                        valueKey = type.NoneValue.Key;
+                    }
+                    else if (!OpenTagRules.TryNormalizeValue(raw, out var normalized, out var error))
+                    {
+                        errors.Add($"开放式标签值无效：{entry.Type}/{raw}（图片 {item.ImageId}）：{error}");
+                        continue;
+                    }
+                    else if (string.Equals(type.Key, "source_url", StringComparison.OrdinalIgnoreCase) &&
+                             !OpenTagRules.IsHttpUrl(normalized))
+                    {
+                        errors.Add($"原帖链接必须是有效的 http/https URL：{raw}（图片 {item.ImageId}）");
+                        continue;
+                    }
+                    else
+                    {
+                        valueKey = normalized;
+                    }
+
+                    var seenKey = type.Key + "/" +
+                                  (string.Equals(valueKey, type.NoneValue.Key, StringComparison.OrdinalIgnoreCase) ? "\0none" : valueKey);
+                    if (!itemSeen.Add(seenKey))
+                    {
+                        errors.Add($"重复标签：{entry.Type}/{raw}（图片 {item.ImageId}）");
+                        continue;
+                    }
+
+                    suggestion = new TagSuggestion(imageId, type.Key, valueKey, entry.Confidence);
+                }
+                else
+                {
+                    var value = type.FindValue(entry.Value ?? string.Empty);
+                    if (value is null)
+                    {
+                        errors.Add($"未知标签值：{entry.Type}/{entry.Value}（图片 {item.ImageId}）");
+                        continue;
+                    }
+
+                    if (!itemSeen.Add(type.Key + "/" + value.Key))
+                    {
+                        errors.Add($"重复标签：{entry.Type}/{entry.Value}（图片 {item.ImageId}）");
+                        continue;
+                    }
+
+                    suggestion = new TagSuggestion(imageId, type.Key, value.Key, entry.Confidence);
                 }
 
-                if (!itemSeen.Add(type.Key + "/" + value.Key))
-                {
-                    errors.Add($"重复标签：{entry.Type}/{entry.Value}（图片 {item.ImageId}）");
-                    continue;
-                }
-
-                var suggestion = new TagSuggestion(imageId, type.Key, value.Key, entry.Confidence);
                 suggestions.Add(suggestion);
                 if (!byType.TryGetValue(type.Key, out var group))
                 {
@@ -240,9 +320,14 @@ public static class TaggingJobCodec
                 }
 
                 if (type.MultiSelect && group.Count > 1 &&
-                    group.Any(s => type.FindValue(s.ValueKey)?.IsNone == true))
+                    group.Any(s => IsNoneSuggestion(type, s)))
                 {
                     errors.Add($"多选类型不能同时返回无属性与其他值：{typeKey}（图片 {item.ImageId}）");
+                }
+
+                if (type.IsOpen && group.Count > OpenTagRules.MaxValuesPerTypePerImage)
+                {
+                    errors.Add($"开放式标签值过多：{typeKey}（图片 {item.ImageId}）最多 {OpenTagRules.MaxValuesPerTypePerImage} 个");
                 }
             }
         }
@@ -254,4 +339,9 @@ public static class TaggingJobCodec
 
         return suggestions;
     }
+
+    private static bool IsNoneSuggestion(TagTypeDefinition type, TagSuggestion suggestion)
+        => type.IsOpen
+            ? string.Equals(suggestion.ValueKey, type.NoneValue.Key, StringComparison.OrdinalIgnoreCase)
+            : type.FindValue(suggestion.ValueKey)?.IsNone == true;
 }

@@ -13,13 +13,19 @@ public sealed record TagLibraryChangeSummary(
     int RemovedAssignments,
     int RemovedManualAssignments,
     int ExpiredAssignments = 0,
-    int ExpiredManualAssignments = 0)
+    int ExpiredManualAssignments = 0,
+    int RemovedOpenAssignments = 0,
+    int RemovedManualOpenAssignments = 0,
+    int ExpiredOpenAssignments = 0,
+    int ExpiredManualOpenAssignments = 0)
 {
     public bool HasChanges => AddedTypes + RemovedTypes + AddedValues + RemovedValues > 0;
 
     public bool HasDestructiveChanges => RemovedTypes > 0 || RemovedValues > 0 || RemovedAssignments > 0 ||
                                          RemovedManualAssignments > 0 || ExpiredAssignments > 0 ||
-                                         ExpiredManualAssignments > 0;
+                                         ExpiredManualAssignments > 0 || RemovedOpenAssignments > 0 ||
+                                         RemovedManualOpenAssignments > 0 || ExpiredOpenAssignments > 0 ||
+                                         ExpiredManualOpenAssignments > 0;
 }
 
 public sealed record TagLibraryUpdateResult(bool Changed, TagLibrary Library, TagLibraryChangeSummary Change);
@@ -36,6 +42,7 @@ public sealed class TagLibraryConfigType
     public string Name { get; set; } = string.Empty;
     public string NameEn { get; set; } = string.Empty;
     public bool MultiSelect { get; set; }
+    public bool IsOpen { get; set; }
     public string Description { get; set; } = string.Empty;
     public List<TagLibraryConfigValue> Values { get; set; } = new();
 }
@@ -106,7 +113,14 @@ public static partial class TagLibraryRules
                 errors.Add($"{typeLabel} 的英文显示名称不能超过 80 个字符（可留空，界面切换英文时回退显示英文 key）。");
             }
 
-            if (type.Values.Count < 2)
+            if (type.IsOpen)
+            {
+                if (type.Values.Count != 1 || type.Values.Any(v => !v.IsNone))
+                {
+                    errors.Add($"{typeLabel} 是开放式类型，必须且只能保留一个“无”（isNone=true）值，不能预定义固定值。");
+                }
+            }
+            else if (type.Values.Count < 2)
             {
                 errors.Add($"{typeLabel} 至少需要 2 个值（包含一个“无”属性）。");
             }
@@ -187,6 +201,7 @@ public static partial class TagLibraryRules
                 !string.Equals(oldType.Name, newType.Name, StringComparison.Ordinal) ||
                 !string.Equals(oldType.NameEn ?? string.Empty, newType.NameEn ?? string.Empty, StringComparison.Ordinal) ||
                 oldType.MultiSelect != newType.MultiSelect ||
+                oldType.IsOpen != newType.IsOpen ||
                 !string.Equals(oldType.Description ?? string.Empty, newType.Description ?? string.Empty, StringComparison.Ordinal) ||
                 oldType.Values.Count != newType.Values.Count)
             {
@@ -235,6 +250,14 @@ public static partial class TagLibraryRules
             // changes the fingerprint and expires existing assignments for this type.
             canonical += "\nselection=multi";
         }
+
+        if (type.IsOpen)
+        {
+            // Open types have no fixed positive values; the type-level definition itself is the
+            // content identity. Toggling closed -> open expires old closed assignments.
+            canonical += "\nopen=1";
+        }
+
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }
 
@@ -254,10 +277,24 @@ public static partial class TagLibraryRules
                    StringComparison.OrdinalIgnoreCase);
     }
 
+    public static bool IsOpenAssignmentExpired(TagLibrary library, ImageOpenTagAssignment assignment)
+    {
+        if (string.IsNullOrEmpty(assignment.DefinitionHash))
+        {
+            return false;
+        }
+
+        var type = library.FindType(assignment.TypeId);
+        return type is null || !type.IsOpen ||
+               !string.Equals(assignment.DefinitionHash, OpenTagRules.ComputeOpenTypeHash(type),
+                   StringComparison.OrdinalIgnoreCase);
+    }
+
     public static TagLibraryChangeSummary PreviewChange(
         TagLibrary current,
         IReadOnlyList<TagTypeDefinition> proposed,
-        IReadOnlyList<ImageTagAssignment> currentAssignments)
+        IReadOnlyList<ImageTagAssignment> currentAssignments,
+        IReadOnlyList<ImageOpenTagAssignment>? currentOpenAssignments = null)
     {
         var oldTypes = current.Types.ToDictionary(t => t.Key, StringComparer.OrdinalIgnoreCase);
         var newTypes = proposed.ToDictionary(t => t.Key, StringComparer.OrdinalIgnoreCase);
@@ -313,9 +350,45 @@ public static partial class TagLibraryRules
             }
         }
 
+        var removedOpen = 0;
+        var removedManualOpen = 0;
+        var expiredOpen = 0;
+        var expiredManualOpen = 0;
+        foreach (var assignment in currentOpenAssignments ?? Array.Empty<ImageOpenTagAssignment>())
+        {
+            var oldType = current.Types.FirstOrDefault(t => t.TypeId == assignment.TypeId);
+            if (oldType is null || !oldType.IsOpen)
+            {
+                continue;
+            }
+
+            if (!newTypes.TryGetValue(oldType.Key, out var newType) || !newType.IsOpen)
+            {
+                removedOpen++;
+                if (assignment.IsManual)
+                {
+                    removedManualOpen++;
+                }
+
+                continue;
+            }
+
+            var oldHash = string.IsNullOrEmpty(assignment.DefinitionHash)
+                ? OpenTagRules.ComputeOpenTypeHash(oldType)
+                : assignment.DefinitionHash;
+            if (!string.Equals(oldHash, OpenTagRules.ComputeOpenTypeHash(newType), StringComparison.OrdinalIgnoreCase))
+            {
+                expiredOpen++;
+                if (assignment.IsManual)
+                {
+                    expiredManualOpen++;
+                }
+            }
+        }
+
         return new TagLibraryChangeSummary(
             addedTypes, removedTypes, addedValues, removedValues, removedAssignments, removedManual,
-            expiredAssignments, expiredManual);
+            expiredAssignments, expiredManual, removedOpen, removedManualOpen, expiredOpen, expiredManualOpen);
     }
 }
 
@@ -332,6 +405,7 @@ public static class TagLibraryCodec
                 Name = type.Name,
                 NameEn = type.NameEn ?? string.Empty,
                 MultiSelect = type.MultiSelect,
+                IsOpen = type.IsOpen,
                 Description = type.Description ?? string.Empty,
                 Values = type.Values.OrderBy(v => v.DisplayOrder).ThenBy(v => v.ValueId).Select(value => new TagLibraryConfigValue
                 {
@@ -387,7 +461,8 @@ public static class TagLibraryCodec
             }
 
             types.Add(new TagTypeDefinition(i + 1, (type.Key ?? string.Empty).Trim(), (type.Name ?? string.Empty).Trim(),
-                i, values, (type.Description ?? string.Empty).Trim(), (type.NameEn ?? string.Empty).Trim(), type.MultiSelect));
+                i, values, (type.Description ?? string.Empty).Trim(), (type.NameEn ?? string.Empty).Trim(),
+                type.MultiSelect, type.IsOpen));
         }
 
         var validation = TagLibraryRules.Validate(types);

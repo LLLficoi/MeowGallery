@@ -111,7 +111,7 @@ public sealed class TagLibraryEditorViewModel : INotifyPropertyChanged
 
             result.Add(new TagTypeDefinition(typeId++, (type.Key ?? string.Empty).Trim(),
                 (type.Name ?? string.Empty).Trim(), typeIndex, values, (type.Description ?? string.Empty).Trim(),
-                (type.NameEn ?? string.Empty).Trim(), type.MultiSelect));
+                (type.NameEn ?? string.Empty).Trim(), type.MultiSelect, type.IsOpen));
         }
 
         return result.ToArray();
@@ -147,6 +147,7 @@ public sealed class TagTypeEditorViewModel : INotifyPropertyChanged
     private string _nameEn = string.Empty;
     private string _description = string.Empty;
     private bool _multiSelect;
+    private bool _isOpen;
 
     public TagTypeEditorViewModel()
     {
@@ -161,6 +162,7 @@ public sealed class TagTypeEditorViewModel : INotifyPropertyChanged
         _nameEn = definition.NameEn ?? string.Empty;
         _description = definition.Description ?? string.Empty;
         _multiSelect = definition.MultiSelect;
+        _isOpen = definition.IsOpen;
         foreach (var value in definition.Values.OrderBy(v => v.DisplayOrder).ThenBy(v => v.ValueId))
         {
             Values.Add(CreateValue(value.Key, value.Name, value.IsNone, value.NameEn));
@@ -185,6 +187,27 @@ public sealed class TagTypeEditorViewModel : INotifyPropertyChanged
         }
     }
     public string SelectionModeLabel => MultiSelect ? "多选" : "单选";
+    public bool IsOpen
+    {
+        get => _isOpen;
+        set
+        {
+            if (_isOpen == value) return;
+            _isOpen = value;
+            if (_isOpen)
+            {
+                // Open types have no fixed positive vocabulary; the none sentinel remains.
+                foreach (var positive in Values.Where(v => !v.IsNone).ToList())
+                {
+                    Values.Remove(positive);
+                }
+                NotifyValueCounts();
+            }
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ValueModeLabel));
+        }
+    }
+    public string ValueModeLabel => IsOpen ? "开放式" : "固定词表";
     public int ValueCount => Values.Count;
     public int NoneIndex => Values.ToList().FindIndex(v => v.IsNone);
     public string EnglishLabel => string.IsNullOrWhiteSpace(NameEn) ? Key : NameEn;

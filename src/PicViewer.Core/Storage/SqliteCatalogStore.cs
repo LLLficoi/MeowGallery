@@ -23,7 +23,7 @@ public sealed record ImageExclusion(Guid SourceId, string RelativePath, long Exc
 /// </summary>
 public sealed class SqliteCatalogStore
 {
-    public const int SchemaVersion = 9;
+    public const int SchemaVersion = 10;
     public const string AppVersion = "1.1.0";
 
     public string StoreRoot { get; }
@@ -117,6 +117,7 @@ public sealed class SqliteCatalogStore
             name TEXT NOT NULL,
             name_en TEXT NOT NULL DEFAULT '',
             multi_select INTEGER NOT NULL DEFAULT 0,
+            is_open INTEGER NOT NULL DEFAULT 0,
             description TEXT NOT NULL DEFAULT '',
             display_order INTEGER NOT NULL DEFAULT 0
         );
@@ -147,6 +148,21 @@ public sealed class SqliteCatalogStore
         );
         CREATE INDEX IF NOT EXISTS idx_image_tag_assignments_value
             ON image_tag_assignments(type_id, value_id);
+        CREATE TABLE IF NOT EXISTS image_open_tags (
+            image_id TEXT NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            type_id INTEGER NOT NULL REFERENCES tag_types(type_id) ON DELETE CASCADE,
+            value TEXT NOT NULL COLLATE NOCASE,
+            is_none INTEGER NOT NULL DEFAULT 0 CHECK(is_none IN (0, 1)),
+            assigned_by TEXT NOT NULL CHECK(assigned_by IN ('ai', 'manual')),
+            assigned_utc_ticks INTEGER NOT NULL,
+            confidence REAL,
+            definition_hash TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(image_id, type_id, value)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_image_open_tags_one_none
+            ON image_open_tags(image_id, type_id) WHERE is_none = 1;
+        CREATE INDEX IF NOT EXISTS idx_image_open_tags_type_value
+            ON image_open_tags(type_id, value);
         """;
 
     private const string AiQueueSchemaSql = """
@@ -575,9 +591,9 @@ public sealed class SqliteCatalogStore
         try
         {
             using var connection = OpenConfiguredConnection(create: false);
-            var typeRows = new List<(int TypeId, string Key, string Name, string NameEn, string Description, int DisplayOrder, bool MultiSelect)>();
+            var typeRows = new List<(int TypeId, string Key, string Name, string NameEn, string Description, int DisplayOrder, bool MultiSelect, bool IsOpen)>();
             using (var command = connection.Prepare(
-                       "SELECT type_id, key, name, name_en, description, display_order, multi_select FROM tag_types ORDER BY display_order, type_id"))
+                       "SELECT type_id, key, name, name_en, description, display_order, multi_select, is_open FROM tag_types ORDER BY display_order, type_id"))
             {
                 while (command.Step())
                 {
@@ -588,7 +604,8 @@ public sealed class SqliteCatalogStore
                         command.GetString(3) ?? string.Empty,
                         command.GetString(4) ?? string.Empty,
                         checked((int)command.GetInt64(5)),
-                        command.GetInt64(6) != 0));
+                        command.GetInt64(6) != 0,
+                        command.GetInt64(7) != 0));
                 }
             }
 
@@ -618,7 +635,7 @@ public sealed class SqliteCatalogStore
                     throw new InvalidDataException($"标签类型“{row.Name}”必须且只能有一个“无”属性。");
                 }
 
-                return new TagTypeDefinition(row.TypeId, row.Key, row.Name, row.DisplayOrder, values, row.Description, row.NameEn, row.MultiSelect);
+                return new TagTypeDefinition(row.TypeId, row.Key, row.Name, row.DisplayOrder, values, row.Description, row.NameEn, row.MultiSelect, row.IsOpen);
             }).ToList();
             var version = StoreDescriptorStore.ReadMeta(connection, "tag_library_version");
             if (string.IsNullOrWhiteSpace(version))
@@ -674,6 +691,47 @@ public sealed class SqliteCatalogStore
         }
     }
 
+    public IReadOnlyList<ImageOpenTagAssignment> LoadOpenTagAssignments()
+    {
+        var list = new List<ImageOpenTagAssignment>();
+        try
+        {
+            using var connection = OpenConfiguredConnection(create: false);
+            using var command = connection.Prepare(
+                "SELECT image_id, type_id, value, is_none, assigned_by, assigned_utc_ticks, confidence, definition_hash FROM image_open_tags");
+            while (command.Step())
+            {
+                if (!Guid.TryParse(command.GetString(0), out var imageId))
+                {
+                    throw new InvalidDataException("开放标签记录缺少有效 ImageId。");
+                }
+
+                var source = command.GetString(4);
+                if (!string.Equals(source, "ai", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(source, "manual", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException("开放标签记录的来源标记无效。");
+                }
+
+                list.Add(new ImageOpenTagAssignment(
+                    imageId,
+                    checked((int)command.GetInt64(1)),
+                    command.GetString(2) ?? string.Empty,
+                    command.GetInt64(3) != 0,
+                    source!.ToLowerInvariant(),
+                    command.GetInt64(5),
+                    command.GetNullableDouble(6),
+                    command.GetString(7) ?? string.Empty));
+            }
+
+            return list;
+        }
+        catch (SqliteException ex)
+        {
+            throw new StoreCorruptedException(StoreRoot, $"读取图片开放标签失败：{ex.Message}", ex);
+        }
+    }
+
     /// <summary>
     /// Upsert one or more tag assignments in one transaction. Callers have already applied
     /// the manual-override rule. Tag changes are user data: bump revision and rotate the
@@ -725,6 +783,7 @@ public sealed class SqliteCatalogStore
 
                     var keepValueIds = new HashSet<int>();
                     var keepTypeIds = new HashSet<int>();
+                    var openTypeIds = new HashSet<int>();
                     for (var typeOrder = 0; typeOrder < draft.Types.Count; typeOrder++)
                     {
                         var type = draft.Types[typeOrder];
@@ -735,23 +794,29 @@ public sealed class SqliteCatalogStore
                         {
                             typeId = oldType.Id;
                             using var update = connection.Prepare(
-                                "UPDATE tag_types SET key = ?, name = ?, name_en = ?, description = ?, display_order = ?, multi_select = ? WHERE type_id = ?");
+                                "UPDATE tag_types SET key = ?, name = ?, name_en = ?, description = ?, display_order = ?, multi_select = ?, is_open = ? WHERE type_id = ?");
                             update.BindAll(type.Key, type.Name, type.NameEn ?? string.Empty,
-                                type.Description ?? string.Empty, typeOrder, type.MultiSelect ? 1 : 0, typeId);
+                                type.Description ?? string.Empty, typeOrder, type.MultiSelect ? 1 : 0,
+                                type.IsOpen ? 1 : 0, typeId);
                             update.Step();
                         }
                         else
                         {
                             using var insert = connection.Prepare(
-                                "INSERT INTO tag_types(key, name, name_en, description, display_order, multi_select) VALUES (?, ?, ?, ?, ?, ?)");
+                                "INSERT INTO tag_types(key, name, name_en, description, display_order, multi_select, is_open) VALUES (?, ?, ?, ?, ?, ?, ?)");
                             insert.BindAll(type.Key, type.Name, type.NameEn ?? string.Empty,
-                                type.Description ?? string.Empty, typeOrder, type.MultiSelect ? 1 : 0);
+                                type.Description ?? string.Empty, typeOrder, type.MultiSelect ? 1 : 0,
+                                type.IsOpen ? 1 : 0);
                             insert.Step();
                             typeId = checked((int)connection.ExecuteScalarInt64(
                                 "SELECT type_id FROM tag_types WHERE key = ?", type.Key));
                         }
 
                         keepTypeIds.Add(typeId);
+                        if (type.IsOpen)
+                        {
+                            openTypeIds.Add(typeId);
+                        }
                         var noneValueId = 0;
                         for (var valueOrder = 0; valueOrder < type.Values.Count; valueOrder++)
                         {
@@ -814,6 +879,15 @@ public sealed class SqliteCatalogStore
                     foreach (var typeId in oldTypes.Select(t => t.Id).Where(id => !keepTypeIds.Contains(id)).ToList())
                     {
                         using var delete = connection.Prepare("DELETE FROM tag_types WHERE type_id = ?");
+                        delete.Bind(1, typeId);
+                        delete.Step();
+                    }
+
+                    // Open assignments are only valid for open types. Removing a type cascades its
+                    // open rows; changing a type from open to closed removes them explicitly.
+                    foreach (var typeId in oldTypes.Select(t => t.Id).Where(id => !openTypeIds.Contains(id)).ToList())
+                    {
+                        using var delete = connection.Prepare("DELETE FROM image_open_tags WHERE type_id = ?");
                         delete.Bind(1, typeId);
                         delete.Step();
                     }
@@ -977,6 +1051,143 @@ public sealed class SqliteCatalogStore
         catch (SqliteException ex)
         {
             throw new StoreCorruptedException(StoreRoot, $"写入图片标签失败：{ex.Message}", ex);
+        }
+    }
+
+    /// <summary>
+    /// Delete expired open assignments for the target images. Rows are matched by the full key
+    /// so a newer value for the same image/type cannot be removed accidentally.
+    /// </summary>
+    public StoreWriteResult DeleteOpenTagAssignments(IReadOnlyList<ImageOpenTagAssignment> assignments, long nowUtcTicks)
+    {
+        if (assignments.Count == 0)
+        {
+            return new StoreWriteResult(Revision, SavedAtUtcTicks, ContentChanged: false);
+        }
+
+        if (Revision > 0)
+        {
+            BackupCurrentTo(PreviousDatabasePath);
+        }
+
+        try
+        {
+            using var connection = OpenConfiguredConnection(create: false);
+            connection.BeginImmediate();
+            try
+            {
+                var deleted = 0;
+                using (var command = connection.Prepare(
+                           "DELETE FROM image_open_tags WHERE image_id = ? AND type_id = ? AND value = ? AND is_none = ?"))
+                {
+                    foreach (var assignment in assignments)
+                    {
+                        command.BindAll(assignment.ImageId.ToString("N"), assignment.TypeId, assignment.Value,
+                            assignment.IsNone ? 1 : 0);
+                        command.Step();
+                        deleted += checked((int)connection.ExecuteScalarInt64("SELECT changes()"));
+                        command.Reset();
+                    }
+                }
+
+                if (deleted == 0)
+                {
+                    connection.Rollback();
+                    return new StoreWriteResult(Revision, SavedAtUtcTicks, ContentChanged: false);
+                }
+
+                var newRevision = Revision + 1;
+                SetMeta(connection, "revision", newRevision.ToString(CultureInfo.InvariantCulture));
+                SetMeta(connection, "saved_at_utc_ticks", nowUtcTicks.ToString(CultureInfo.InvariantCulture));
+                connection.Commit();
+                Revision = newRevision;
+                SavedAtUtcTicks = nowUtcTicks;
+                return new StoreWriteResult(newRevision, nowUtcTicks, ContentChanged: true);
+            }
+            catch
+            {
+                connection.Rollback();
+                throw;
+            }
+        }
+        catch (SqliteException ex)
+        {
+            throw new StoreCorruptedException(StoreRoot, $"清除过期开放标签失败：{ex.Message}", ex);
+        }
+    }
+
+    /// <summary>
+    /// Atomically replace all open-tag rows of each (image,type) with the supplied complete set.
+    /// The caller has already resolved manual overrides and normalized values.
+    /// </summary>
+    public StoreWriteResult SaveOpenTagAssignments(IReadOnlyList<ImageOpenTagAssignment> assignments, long nowUtcTicks)
+    {
+        if (assignments.Count == 0)
+        {
+            return new StoreWriteResult(Revision, SavedAtUtcTicks, ContentChanged: false);
+        }
+
+        if (Revision > 0)
+        {
+            BackupCurrentTo(PreviousDatabasePath);
+        }
+
+        var newRevision = Revision + 1;
+        try
+        {
+            using var connection = OpenConfiguredConnection(create: false);
+            connection.BeginImmediate();
+            try
+            {
+                using (var delete = connection.Prepare(
+                           "DELETE FROM image_open_tags WHERE image_id = ? AND type_id = ?"))
+                {
+                    foreach (var group in assignments.GroupBy(a => (a.ImageId, a.TypeId)))
+                    {
+                        delete.BindAll(group.Key.ImageId.ToString("N"), group.Key.TypeId);
+                        delete.Step();
+                        delete.Reset();
+                    }
+                }
+
+                using (var command = connection.Prepare("""
+                    INSERT OR REPLACE INTO image_open_tags
+                        (image_id, type_id, value, is_none, assigned_by, assigned_utc_ticks, confidence, definition_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """))
+                {
+                    foreach (var assignment in assignments)
+                    {
+                        command.Bind(1, assignment.ImageId.ToString("N"));
+                        command.Bind(2, assignment.TypeId);
+                        command.Bind(3, assignment.IsNone ? string.Empty : assignment.Value);
+                        command.Bind(4, assignment.IsNone ? 1 : 0);
+                        command.Bind(5, assignment.IsManual ? "manual" : "ai");
+                        command.Bind(6, assignment.AssignedUtcTicks);
+                        command.Bind(7, assignment.Confidence);
+                        command.Bind(8, assignment.DefinitionHash ?? string.Empty);
+                        command.Step();
+                        command.Reset();
+                    }
+                }
+
+                SetMeta(connection, "saved_at_utc_ticks", nowUtcTicks.ToString(CultureInfo.InvariantCulture));
+                SetMeta(connection, "revision", newRevision.ToString(CultureInfo.InvariantCulture));
+                connection.Commit();
+            }
+            catch
+            {
+                connection.Rollback();
+                throw;
+            }
+
+            Revision = newRevision;
+            SavedAtUtcTicks = nowUtcTicks;
+            return new StoreWriteResult(newRevision, nowUtcTicks, ContentChanged: true);
+        }
+        catch (SqliteException ex)
+        {
+            throw new StoreCorruptedException(StoreRoot, $"写入图片开放标签失败：{ex.Message}", ex);
         }
     }
 
@@ -1147,25 +1358,29 @@ public sealed class SqliteCatalogStore
         IReadOnlyList<ImageTagAssignment> assignments,
         int skippedManualCount,
         int unknownCount,
-        long nowUtcTicks)
+        long nowUtcTicks,
+        IReadOnlyList<ImageOpenTagAssignment>? openAssignments = null)
     {
-        if (assignments.Count > 0 && Revision > 0)
+        openAssignments ??= Array.Empty<ImageOpenTagAssignment>();
+        var appliedTotal = assignments.Count + openAssignments.Count;
+        if (appliedTotal > 0 && Revision > 0)
         {
             BackupCurrentTo(PreviousDatabasePath);
         }
 
-        var newRevision = assignments.Count > 0 ? Revision + 1 : Revision;
+        var newRevision = appliedTotal > 0 ? Revision + 1 : Revision;
         try
         {
             using var connection = OpenConfiguredConnection(create: false);
             connection.BeginImmediate();
             try
             {
-                if (assignments.Count > 0)
+                if (appliedTotal > 0)
                 {
-                    using (var deleteOldAi = connection.Prepare(
-                               "DELETE FROM image_tag_assignments WHERE image_id = ? AND type_id = ? AND assigned_by = 'ai'"))
+                    if (assignments.Count > 0)
                     {
+                        using var deleteOldAi = connection.Prepare(
+                            "DELETE FROM image_tag_assignments WHERE image_id = ? AND type_id = ? AND assigned_by = 'ai'");
                         foreach (var group in assignments.GroupBy(a => (a.ImageId, a.TypeId)))
                         {
                             deleteOldAi.BindAll(group.Key.ImageId.ToString("N"), group.Key.TypeId);
@@ -1174,19 +1389,53 @@ public sealed class SqliteCatalogStore
                         }
                     }
 
-                    using var command = connection.Prepare("""
-                        INSERT OR REPLACE INTO image_tag_assignments
-                            (image_id, type_id, value_id, assigned_by, assigned_utc_ticks, confidence, definition_hash)
-                        VALUES (?, ?, ?, 'ai', ?, ?, ?)
-                        """);
-                    foreach (var assignment in assignments)
+                    if (assignments.Count > 0)
                     {
-                        command.BindAll(
-                            assignment.ImageId.ToString("N"), assignment.TypeId, assignment.ValueId,
-                            assignment.AssignedUtcTicks, assignment.Confidence,
-                            assignment.DefinitionHash ?? string.Empty);
-                        command.Step();
-                        command.Reset();
+                        using var command = connection.Prepare("""
+                            INSERT OR REPLACE INTO image_tag_assignments
+                                (image_id, type_id, value_id, assigned_by, assigned_utc_ticks, confidence, definition_hash)
+                            VALUES (?, ?, ?, 'ai', ?, ?, ?)
+                            """);
+                        foreach (var assignment in assignments)
+                        {
+                            command.BindAll(
+                                assignment.ImageId.ToString("N"), assignment.TypeId, assignment.ValueId,
+                                assignment.AssignedUtcTicks, assignment.Confidence,
+                                assignment.DefinitionHash ?? string.Empty);
+                            command.Step();
+                            command.Reset();
+                        }
+                    }
+
+                    if (openAssignments.Count > 0)
+                    {
+                        using (var deleteOldAi = connection.Prepare(
+                                   "DELETE FROM image_open_tags WHERE image_id = ? AND type_id = ? AND assigned_by = 'ai'"))
+                        {
+                            foreach (var group in openAssignments.GroupBy(a => (a.ImageId, a.TypeId)))
+                            {
+                                deleteOldAi.BindAll(group.Key.ImageId.ToString("N"), group.Key.TypeId);
+                                deleteOldAi.Step();
+                                deleteOldAi.Reset();
+                            }
+                        }
+
+                        using var openCommand = connection.Prepare("""
+                            INSERT OR REPLACE INTO image_open_tags
+                                (image_id, type_id, value, is_none, assigned_by, assigned_utc_ticks, confidence, definition_hash)
+                            VALUES (?, ?, ?, ?, 'ai', ?, ?, ?)
+                            """);
+                        foreach (var assignment in openAssignments)
+                        {
+                            openCommand.BindAll(
+                                assignment.ImageId.ToString("N"), assignment.TypeId,
+                                assignment.IsNone ? string.Empty : assignment.Value,
+                                assignment.IsNone ? 1 : 0,
+                                assignment.AssignedUtcTicks, assignment.Confidence,
+                                assignment.DefinitionHash ?? string.Empty);
+                            openCommand.Step();
+                            openCommand.Reset();
+                        }
                     }
 
                     SetMeta(connection, "revision", newRevision.ToString(CultureInfo.InvariantCulture));
@@ -1200,7 +1449,7 @@ public sealed class SqliteCatalogStore
                     WHERE run_id = ? AND status = 'queued'
                     """))
                 {
-                    runCommand.BindAll(nowUtcTicks, assignments.Count, skippedManualCount, unknownCount,
+                    runCommand.BindAll(nowUtcTicks, appliedTotal, skippedManualCount, unknownCount,
                         runId.ToString("N"));
                     runCommand.Step();
                     if (connection.ExecuteScalarInt64("SELECT changes()") != 1)
@@ -1452,8 +1701,35 @@ public sealed class SqliteCatalogStore
                         ALTER TABLE image_tag_assignments_v9 RENAME TO image_tag_assignments;
                         CREATE INDEX IF NOT EXISTS idx_image_tag_assignments_value
                             ON image_tag_assignments(type_id, value_id);
-                        """);
+                    """);
                 }
+            }
+
+            if (userVersion < 10)
+            {
+                if (connection.ExecuteScalarInt64(
+                        "SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name = 'is_open'") == 0)
+                {
+                    connection.ExecuteNonQuery("ALTER TABLE tag_types ADD COLUMN is_open INTEGER NOT NULL DEFAULT 0");
+                }
+
+                connection.Execute("""
+                    CREATE TABLE IF NOT EXISTS image_open_tags (
+                        image_id TEXT NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+                        type_id INTEGER NOT NULL REFERENCES tag_types(type_id) ON DELETE CASCADE,
+                        value TEXT NOT NULL COLLATE NOCASE,
+                        is_none INTEGER NOT NULL DEFAULT 0 CHECK(is_none IN (0, 1)),
+                        assigned_by TEXT NOT NULL CHECK(assigned_by IN ('ai', 'manual')),
+                        assigned_utc_ticks INTEGER NOT NULL,
+                        confidence REAL,
+                        definition_hash TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY(image_id, type_id, value)
+                    );
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_image_open_tags_one_none
+                        ON image_open_tags(image_id, type_id) WHERE is_none = 1;
+                    CREATE INDEX IF NOT EXISTS idx_image_open_tags_type_value
+                        ON image_open_tags(type_id, value);
+                    """);
             }
 
             connection.ExecuteNonQuery("UPDATE meta SET value = ? WHERE key = 'schema_version'",
@@ -1479,9 +1755,10 @@ public sealed class SqliteCatalogStore
         {
             var type = BuiltInTagLibrary.Definitions[typeOrder];
             using (var typeCommand = connection.Prepare(
-                       "INSERT INTO tag_types(key, name, name_en, description, display_order, multi_select) VALUES (?, ?, ?, ?, ?, ?)"))
+                       "INSERT INTO tag_types(key, name, name_en, description, display_order, multi_select, is_open) VALUES (?, ?, ?, ?, ?, ?, ?)"))
             {
-                typeCommand.BindAll(type.Key, type.Name, type.NameEn, type.Description, typeOrder, type.MultiSelect ? 1 : 0);
+                typeCommand.BindAll(type.Key, type.Name, type.NameEn, type.Description, typeOrder,
+                    type.MultiSelect ? 1 : 0, type.IsOpen ? 1 : 0);
                 typeCommand.Step();
             }
 

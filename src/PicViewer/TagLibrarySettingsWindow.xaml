@@ -122,6 +122,10 @@
                         </StackPanel>
                     </Grid>
                     <StackPanel Grid.Row="2" Margin="0,10,0,0">
+                        <CheckBox IsChecked="{Binding IsOpen, Mode=TwoWay}" Margin="0,0,0,9"
+                                  FontSize="11.5" Foreground="{StaticResource InkBrush}"
+                                  Content="开放式类型（值由 AI 根据图片研究生成或人工输入，只保留一个“无” sentinel；没有固定正向值）"
+                                  AutomationProperties.Name="标签类型是否为开放式" />
                         <CheckBox IsChecked="{Binding MultiSelect, Mode=TwoWay}" Margin="0,0,0,9"
                                   FontSize="11.5" Foreground="{StaticResource InkBrush}"
                                   Content="允许多选（同一图片/类型可同时选中多个值；“无”与其他值互斥；开启后旧标签会过期等待重新识别）"

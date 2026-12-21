@@ -273,3 +273,13 @@ dataLocation = <解压>/MeowGallery/Data
 - 未在真实 iPhone/Android 数万张混合 HEIC/DNG/高像素图库上做全量性能或兼容性矩阵；HEIC/AVIF/部分 WebP 解码依赖已安装的 Windows WIC 扩展。
 - 大图预览仅适应窗口，不含缩放/平移；非标准/私有 EXIF MakerNote 仅原样保留，不在界面解析；Windows Property System 缺少的字段显示“未记录”。
 - 键盘快捷键处理代码本轮未逐键做桌面自动化（原有 v1 验收基础仍在，核心排序/选择/灯箱路径由同一 UI 承载）；新存储窗口的按钮通过真实渲染验证，但未用 UIA 点击它完成迁移（迁移流程改由 AppViewModel QA 实际执行验证）。
+
+## 阶段 20：开放式研究标签验收（2026-12-21）
+
+- **规范驱动**：`openspec/changes/add-open-research-tags/` 先写 proposal/design/tasks 与 tag-system/builtin-taxonomy/ai-tagging/storage-recovery delta；完成后归档到 `openspec/changes/archive/2026-12-21-add-open-research-tags/`，并把行为合并到 `openspec/specs/`。迭代名称移入 `docs/development.md`，README 不再有迭代列表，也无截图。
+- **实现**：schema v10（`tag_types.is_open`、`image_open_tags`），内置 `builtin-v5`（17 类型/207 值，含 ip/character/coser/source_platform/source_url 五个开放多选类型）；自由文本 1–1000 字符、控制字符拒绝、每图每类型最多 16 值、source_url 仅绝对 http(s) URL；手工添加/切换/none、AI/人工徽标、Override 冻结、按类型级定义哈希过期、动态筛选、可点击链接和编辑器 IsOpen。
+- **自动化**：`docs/test-results.txt` 为 15 组 Release 核心测试（15 passed, 0 failed）原始输出；新增 `TestOpenEndedTags` 与 `TestOpenTagMigrationAndV4Upgrade` 覆盖上述语义，并验证 schema9→10 + v4→v5 的迁移保留封闭标签、无开放假数据。
+- **真实副本迁移**：用隔离的真实库副本（原 rev196，585 图，9480 分配，schema9/builtin-v4）执行新 CLI `--export-tag-job`：得到 schema10/builtin-v5/rev197，17 类型 207 值，9480 条封闭分配保持有效、0 条开放假数据、integrity ok；详见 [open-tags-qa-results.txt](open-tags-qa-results.txt)。
+- **真实 DSH 研究**：增强 prompt 后，DSH 会话工具序列为 `read_image` + 3 次 `web_search`，并将 coser 正值等开放标签成功应用到隔离副本；证据不足的 source_url/source_platform/ip/character 按规范保持 none，没有编造链接。DSH 请求工具列表包含只读 `web_search`、`web_fetch`。
+- **WPF**：真实 `MeowGallery.exe --data-dir <隔离副本> --capture-ui` 退出码 0，截图显示开放类型 chips、AI/人工徽标、行内添加文本框和侧栏动态开放值筛选；截图仅本地 QA，不入库。
+- **范围**：本轮只迁移了实际 `dist/MeowGallery/Data` 到 schema10/builtin-v5，尚未对实际 585 张图批量启动开放研究；真实 DSH 试验均在隔离副本上。后续批量运行需考虑联网检索耗时与准确率波动。

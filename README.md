@@ -10,8 +10,9 @@
 - **索引与存储**：SQLite WAL 索引、缩略图磁盘缓存与内存 LRU、修订备份与损坏恢复、可迁移数据区。
 - **原图只读**：不改写原图或 EXIF；从图库移除只删索引和缓存引用，不删除原文件。
 - **标签**：类型化标签库，支持单选 / 多选、中英双语显示名、内置 / 自定义、JSON 导入导出、人工 Override、筛选与过期机制。
-- **内置标签库**：`builtin-v4`，12 个类型、202 个值；可导入的完整定义见 [tag-library/builtin-v4.json](tag-library/builtin-v4.json)。
-- **AI 标签**：本机 DSH CLI 看图打标并回写；支持单张、批量与导入时自动；人工 Override 不被覆盖。
+- **开放式标签**：`ip` 作品 IP（官方名与常见简称）、`character` 角色、`coser` Coser、`source_platform` 来源平台、`source_url` 原帖链接；值由 AI 根据图片研究生成，可人工添加、筛选，链接可点击。
+- **内置标签库**：`builtin-v5`，17 个类型、207 个值；完整定义见 [tag-library/builtin-v5.json](tag-library/builtin-v5.json)。
+- **AI 标签**：本机 DSH CLI 看图打标并回写；必要时只读联网核对开放标签；支持单张、批量与导入时自动；人工 Override 不被覆盖。
 - **运行环境**：Windows 10/11 x64、.NET 10 WPF；支持 JPG/PNG/BMP/GIF/TIFF/WEBP/HEIC/AVIF/JXR（实际解码取决于系统 WIC 编解码器）。
 
 ## 技术栈
@@ -25,7 +26,7 @@ src/PicViewer/         WPF 客户端与界面
 src/PicViewer.Core/    索引、元数据、标签、AI 队列与存储
 tests/                 核心自动化测试与测试夹具
 docs/                  设计、迭代与验收记录
-tag-library/           builtin-v4 标签库 JSON 快照
+tag-library/           builtin-v5 标签库 JSON 快照
 samples/demo-gallery/  合成演示图库（非用户图片）
 scripts/               构建发布、演示图库生成脚本
 ```

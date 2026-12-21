@@ -205,15 +205,19 @@ public partial class TagLibrarySettingsWindow : Window
         if (preview.HasDestructiveChanges)
         {
             var warning = new StringBuilder();
-            if (preview.RemovedTypes > 0 || preview.RemovedValues > 0 || preview.RemovedAssignments > 0)
+            var removedAssignments = preview.RemovedAssignments + preview.RemovedOpenAssignments;
+            var removedManual = preview.RemovedManualAssignments + preview.RemovedManualOpenAssignments;
+            var expiredAssignments = preview.ExpiredAssignments + preview.ExpiredOpenAssignments;
+            var expiredManual = preview.ExpiredManualAssignments + preview.ExpiredManualOpenAssignments;
+            if (preview.RemovedTypes > 0 || preview.RemovedValues > 0 || removedAssignments > 0)
             {
                 warning.AppendLine($"保存后将从标签库移除 {preview.RemovedTypes} 个类型、{preview.RemovedValues} 个值。");
-                warning.AppendLine($"对应的 {preview.RemovedAssignments} 条标签分配会立即清除，其中 {preview.RemovedManualAssignments} 条是人工 Override。");
+                warning.AppendLine($"对应的 {removedAssignments} 条标签分配会立即清除，其中 {removedManual} 条是人工 Override。");
             }
 
-            if (preview.ExpiredAssignments > 0)
+            if (expiredAssignments > 0)
             {
-                warning.AppendLine($"另有 {preview.ExpiredAssignments} 条旧标签因类型名称/说明、值名称或“无”标记修改而过期（其中人工 Override {preview.ExpiredManualAssignments} 条）。");
+                warning.AppendLine($"另有 {expiredAssignments} 条旧标签因类型名称/说明、值名称、“无”标记或开放类型标志修改而过期（其中人工 Override {expiredManual} 条）。");
                 warning.AppendLine("过期标签暂不显示为有效标签；对应图片下次更新 AI 标签时，会清除这些旧标签并重新判断。");
             }
 

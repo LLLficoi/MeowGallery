@@ -806,7 +806,7 @@
                                             </ItemsControl.ItemsPanel>
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate>
-                                                    <Grid Margin="0,0,5,5">
+                                                    <StackPanel Margin="0,0,5,5">
                                                         <RadioButton Style="{StaticResource SegmentedRadioStyle}"
                                                                      GroupName="{Binding GroupName}"
                                                                      Content="{Binding Name}"
@@ -823,10 +823,26 @@
                                                                   Click="PhotoTagValue_Click"
                                                                   ToolTip="多选：点击切换选中；人工选择后本类型整体为 Override；无与其他值互斥"
                                                                   AutomationProperties.Name="{Binding Name}" />
-                                                    </Grid>
+                                                        <Button Content="打开链接 ↗" Style="{StaticResource LinkButtonStyle}"
+                                                                Click="OpenTagLink_Click" Margin="2,3,0,0" FontSize="10.5"
+                                                                Visibility="{Binding IsLink, Converter={StaticResource BoolToVisibility}}"
+                                                                ToolTip="{Binding FreeText}"
+                                                                AutomationProperties.Name="打开开放标签原帖链接" />
+                                                    </StackPanel>
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>
+                                        <StackPanel Orientation="Horizontal" Margin="0,5,0,0"
+                                                    Visibility="{Binding IsOpen, Converter={StaticResource BoolToVisibility}}">
+                                            <TextBox Text="{Binding NewOpenValue, UpdateSourceTrigger=PropertyChanged}"
+                                                     Width="185" FontSize="11.5" Padding="7,4"
+                                                     ToolTip="输入开放标签文本（如 IP、角色、平台或原帖链接），点击添加会成为人工 Override"
+                                                     AutomationProperties.Name="添加开放标签值" />
+                                            <Button Content="添加" Style="{StaticResource SubtleButtonStyle}"
+                                                    Click="OpenTagAdd_Click" Margin="5,0,0,0" Height="28" Padding="9,0"
+                                                    FontSize="11"
+                                                    AutomationProperties.Name="确认添加开放标签值" />
+                                        </StackPanel>
                                     </StackPanel>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>

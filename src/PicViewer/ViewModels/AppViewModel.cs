@@ -33,7 +33,9 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly Dictionary<string, PhotoItemViewModel> _vmsByPath = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, HashSet<int>> _tagFilters = new();
+    private readonly Dictionary<int, HashSet<string>> _openTagFilters = new();
     private Dictionary<Guid, Dictionary<int, List<ImageTagAssignment>>> _tagAssignmentsByImage = new();
+    private Dictionary<Guid, Dictionary<int, List<ImageOpenTagAssignment>>> _openTagAssignmentsByImage = new();
     private AiTagQueueService? _aiQueue;
     private IAiTaggingWorker? _aiWorker;
     private CancellationTokenSource? _aiPollCts;
@@ -113,7 +115,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     public ObservableCollection<SourceFilterViewModel> Sources { get; } = new();
     public ObservableCollection<TagFilterTypeViewModel> TagFilters { get; } = new();
     public ObservableCollection<TagTypeViewModel> SelectedPhotoTags { get; } = new();
-    public bool HasActiveTagFilters => _tagFilters.Count > 0;
+    public bool HasActiveTagFilters => _tagFilters.Count > 0 || _openTagFilters.Count > 0;
 
     public IReadOnlyList<BatchActionViewModel> BatchActions { get; } = new[]
     {
@@ -951,12 +953,32 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         }
 
         _tagAssignmentsByImage = byImage;
+
+        var openByImage = new Dictionary<Guid, Dictionary<int, List<ImageOpenTagAssignment>>>();
+        foreach (var assignment in _library.OpenTagAssignments)
+        {
+            if (!openByImage.TryGetValue(assignment.ImageId, out var byType))
+            {
+                byType = new Dictionary<int, List<ImageOpenTagAssignment>>();
+                openByImage[assignment.ImageId] = byType;
+            }
+
+            if (!byType.TryGetValue(assignment.TypeId, out var list))
+            {
+                list = new List<ImageOpenTagAssignment>();
+                byType[assignment.TypeId] = list;
+            }
+
+            list.Add(assignment);
+        }
+
+        _openTagAssignmentsByImage = openByImage;
     }
 
     private void RebuildTagFilters()
     {
         var valid = new HashSet<(int TypeId, int ValueId)>();
-        foreach (var type in _library.TagLibrary.Types)
+        foreach (var type in _library.TagLibrary.Types.Where(t => !t.IsOpen))
         {
             foreach (var value in type.Values)
             {
@@ -974,13 +996,86 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             }
         }
 
+        var openTypes = _library.TagLibrary.Types.Where(t => t.IsOpen).ToDictionary(t => t.TypeId);
+        var validOpenValues = openTypes.Keys.ToDictionary(typeId => typeId,
+            _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase) { OpenTagRules.NoneFilterKey });
+        foreach (var assignment in _library.OpenTagAssignments)
+        {
+            if (assignment.IsNone || !openTypes.ContainsKey(assignment.TypeId) ||
+                TagLibraryRules.IsOpenAssignmentExpired(_library.TagLibrary, assignment))
+            {
+                continue;
+            }
+
+            validOpenValues[assignment.TypeId].Add(assignment.Value);
+        }
+
+        foreach (var typeId in _openTagFilters.Keys.ToList())
+        {
+            if (!validOpenValues.TryGetValue(typeId, out var validSet))
+            {
+                _openTagFilters.Remove(typeId);
+                continue;
+            }
+
+            var set = _openTagFilters[typeId];
+            set.RemoveWhere(value => !validSet.Contains(value));
+            if (set.Count == 0)
+            {
+                _openTagFilters.Remove(typeId);
+            }
+        }
+
         TagFilters.Clear();
         foreach (var type in _library.TagLibrary.Types.OrderBy(t => t.DisplayOrder).ThenBy(t => t.TypeId))
         {
+            var typeName = TypeDisplayName(type);
+            if (type.IsOpen)
+            {
+                var selected = _openTagFilters.TryGetValue(type.TypeId, out var selectedOpen)
+                    ? selectedOpen
+                    : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var openOptions = new List<TagFilterOptionViewModel>
+                {
+                    new()
+                    {
+                        TypeId = type.TypeId, Name = _isEnglishTagDisplay ? "All" : "全部",
+                        GroupName = $"TagFilter_{type.TypeId}",
+                        AccessibleName = _isEnglishTagDisplay ? $"{typeName} filter: All" : $"{typeName}筛选：全部",
+                        IsSelected = selected.Count == 0, IsMultiSelect = type.MultiSelect,
+                        IsOpenType = true, IsAll = true
+                    }
+                };
+                foreach (var value in validOpenValues[type.TypeId]
+                             .Where(v => !string.Equals(v, OpenTagRules.NoneFilterKey, StringComparison.Ordinal))
+                             .OrderBy(v => v, StringComparer.OrdinalIgnoreCase))
+                {
+                    openOptions.Add(new TagFilterOptionViewModel
+                    {
+                        TypeId = type.TypeId, Name = value,
+                        GroupName = $"TagFilter_{type.TypeId}",
+                        AccessibleName = _isEnglishTagDisplay ? $"{typeName} filter: {value}" : $"{typeName}筛选：{value}",
+                        IsSelected = selected.Contains(value), IsMultiSelect = type.MultiSelect,
+                        IsOpenType = true, FreeText = value
+                    });
+                }
+
+                var openNoneName = ValueDisplayName(type.NoneValue);
+                openOptions.Add(new TagFilterOptionViewModel
+                {
+                    TypeId = type.TypeId, ValueId = type.NoneValue.ValueId, Name = openNoneName,
+                    GroupName = $"TagFilter_{type.TypeId}",
+                    AccessibleName = _isEnglishTagDisplay ? $"{typeName} filter: {openNoneName}" : $"{typeName}筛选：{openNoneName}",
+                    IsSelected = selected.Contains(OpenTagRules.NoneFilterKey), IsMultiSelect = type.MultiSelect,
+                    IsOpenType = true, IsNone = true
+                });
+                TagFilters.Add(new TagFilterTypeViewModel(type.TypeId, typeName, openOptions, type.MultiSelect));
+                continue;
+            }
+
             var selectedValues = _tagFilters.TryGetValue(type.TypeId, out var values)
                 ? values
                 : new HashSet<int>();
-            var typeName = TypeDisplayName(type);
             var options = new List<TagFilterOptionViewModel>
             {
                 new()
@@ -989,7 +1084,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                     GroupName = $"TagFilter_{type.TypeId}",
                     AccessibleName = _isEnglishTagDisplay ? $"{typeName} filter: All" : $"{typeName}筛选：全部",
                     IsSelected = selectedValues.Count == 0,
-                    IsMultiSelect = type.MultiSelect
+                    IsMultiSelect = type.MultiSelect, IsAll = true
                 }
             };
             foreach (var value in type.Values.OrderBy(v => v.DisplayOrder))
@@ -1001,7 +1096,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                     GroupName = $"TagFilter_{type.TypeId}",
                     AccessibleName = _isEnglishTagDisplay ? $"{typeName} filter: {valueName}" : $"{typeName}筛选：{valueName}",
                     IsSelected = selectedValues.Contains(value.ValueId),
-                    IsMultiSelect = type.MultiSelect
+                    IsMultiSelect = type.MultiSelect, IsNone = value.IsNone
                 });
             }
 
@@ -1022,8 +1117,69 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         }
 
         _tagAssignmentsByImage.TryGetValue(photo.Record.ImageId, out var byType);
+        _openTagAssignmentsByImage.TryGetValue(photo.Record.ImageId, out var openByType);
         foreach (var type in _library.TagLibrary.Types.OrderBy(t => t.DisplayOrder).ThenBy(t => t.TypeId))
         {
+            if (type.IsOpen)
+            {
+                List<ImageOpenTagAssignment>? typeOpen = null;
+                openByType?.TryGetValue(type.TypeId, out typeOpen);
+                typeOpen ??= new List<ImageOpenTagAssignment>();
+                var activeOpen = typeOpen
+                    .Where(a => !TagLibraryRules.IsOpenAssignmentExpired(_library.TagLibrary, a))
+                    .ToList();
+                var isExpiredOpen = typeOpen.Any(a => TagLibraryRules.IsOpenAssignmentExpired(_library.TagLibrary, a));
+                var selectedTexts = activeOpen
+                    .Where(a => !a.IsNone)
+                    .Select(a => a.Value)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(v => v, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                var openOptions = selectedTexts.Select(value => new TagOptionViewModel
+                {
+                    TypeId = type.TypeId, ValueId = 0, Name = value, FreeText = value,
+                    IsNone = false, IsMultiSelect = type.MultiSelect, IsOpenType = true, IsSelected = true
+                }).ToList();
+                openOptions.Add(new TagOptionViewModel
+                {
+                    TypeId = type.TypeId, ValueId = type.NoneValue.ValueId,
+                    Name = ValueDisplayName(type.NoneValue), IsNone = true,
+                    IsMultiSelect = type.MultiSelect, IsOpenType = true,
+                    IsSelected = selectedTexts.Count == 0
+                });
+                var isManualOpen = activeOpen.Any(a => a.IsManual);
+                var isAiOpen = activeOpen.Any(a => a.IsAi);
+                var sourceLabelOpen = isExpiredOpen
+                    ? (_isEnglishTagDisplay ? "Expired · Pending update" : "过期 · 待更新")
+                    : activeOpen.Count == 0
+                        ? (_isEnglishTagDisplay ? "Unlabeled" : "未标注")
+                        : isManualOpen
+                            ? (_isEnglishTagDisplay ? "Manual · Override" : "人工 · Override")
+                            : "AI";
+                var sourceTooltipOpen = isExpiredOpen
+                    ? (_isEnglishTagDisplay
+                        ? "The open type definition changed, so old open tags expired. The next AI update for this photo will clear them and research again."
+                        : "开放式标签类型的名称/说明/选项模式已修改；旧开放标签已过期，下次更新这张图片的 AI 标签时会被清除并重新研究。")
+                    : isManualOpen
+                        ? (_isEnglishTagDisplay
+                            ? "Manual open tag (Override) — click a value to toggle or add one below; later AI research will not overwrite this type."
+                            : "人工开放式标签（Override）——点击值可增减，或在下方输入添加；之后 AI 不会覆盖这个类型")
+                        : isAiOpen
+                            ? (_isEnglishTagDisplay
+                                ? "AI-researched open tag (can be replaced by manual editing)."
+                                : "AI 研究生成的开放式标签（可被人工添加或点击覆盖）")
+                            : (_isEnglishTagDisplay
+                                ? "Not set; add a value below or let AI research this open type."
+                                : "尚未设置；可在下方输入添加，或在更新 AI 标签时由模型研究");
+                SelectedPhotoTags.Add(new TagTypeViewModel(
+                    type.TypeId, TypeDisplayName(type), openOptions, sourceLabelOpen,
+                    isManual: isManualOpen && !isExpiredOpen,
+                    isAi: isAiOpen && !isExpiredOpen,
+                    isExpired: isExpiredOpen, sourceToolTip: sourceTooltipOpen,
+                    isMultiSelect: type.MultiSelect, isOpen: true));
+                continue;
+            }
+
             List<ImageTagAssignment>? typeAssignments = null;
             byType?.TryGetValue(type.TypeId, out typeAssignments);
             typeAssignments ??= new List<ImageTagAssignment>();
@@ -1093,7 +1249,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
 
     private bool MatchesTagFilters(ImageRecord record)
     {
-        if (_tagFilters.Count == 0)
+        if (_tagFilters.Count == 0 && _openTagFilters.Count == 0)
         {
             return true;
         }
@@ -1120,6 +1276,35 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                     {
                         effectiveValues.Remove(type.NoneValue.ValueId);
                     }
+                }
+            }
+
+            if (!effectiveValues.Overlaps(filter.Value))
+            {
+                return false;
+            }
+        }
+
+        _openTagAssignmentsByImage.TryGetValue(record.ImageId, out var openByType);
+        foreach (var filter in _openTagFilters)
+        {
+            var type = _library.TagLibrary.FindType(filter.Key);
+            if (type is null || !type.IsOpen)
+            {
+                continue;
+            }
+
+            var effectiveValues = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { OpenTagRules.NoneFilterKey };
+            if (openByType is not null && openByType.TryGetValue(filter.Key, out var assignments))
+            {
+                var activeValues = assignments
+                    .Where(a => !a.IsNone && !TagLibraryRules.IsOpenAssignmentExpired(_library.TagLibrary, a))
+                    .Select(a => a.Value)
+                    .Where(v => !string.IsNullOrEmpty(v))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (activeValues.Count > 0)
+                {
+                    effectiveValues = activeValues;
                 }
             }
 
@@ -1208,6 +1393,53 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         ApplyTagFilterChanges();
     }
 
+    public void ToggleOpenTagFilter(int typeId, string? freeText, bool isNone, bool isAll)
+    {
+        var type = _library.TagLibrary.FindType(typeId);
+        if (type is null || !type.IsOpen)
+        {
+            return;
+        }
+
+        if (isAll)
+        {
+            _openTagFilters.Remove(typeId);
+            ApplyTagFilterChanges();
+            return;
+        }
+
+        var key = isNone ? OpenTagRules.NoneFilterKey : freeText;
+        if (string.IsNullOrEmpty(key))
+        {
+            return;
+        }
+
+        if (!type.MultiSelect)
+        {
+            _openTagFilters[typeId] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { key };
+            ApplyTagFilterChanges();
+            return;
+        }
+
+        if (!_openTagFilters.TryGetValue(typeId, out var selected))
+        {
+            selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            _openTagFilters[typeId] = selected;
+        }
+
+        if (!selected.Add(key))
+        {
+            selected.Remove(key);
+        }
+
+        if (selected.Count == 0)
+        {
+            _openTagFilters.Remove(typeId);
+        }
+
+        ApplyTagFilterChanges();
+    }
+
     private void ApplyTagFilterChanges()
     {
         ExitBatchMode();
@@ -1215,10 +1447,22 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         {
             foreach (var option in typeVm.Options)
             {
-                var selected = _tagFilters.TryGetValue(option.TypeId, out var values) ? values : null;
-                option.IsSelected = option.ValueId == 0
-                    ? selected is null || selected.Count == 0
-                    : selected?.Contains(option.ValueId) == true;
+                if (option.IsOpenType)
+                {
+                    var selected = _openTagFilters.TryGetValue(option.TypeId, out var openValues) ? openValues : null;
+                    option.IsSelected = option.IsAll
+                        ? selected is null || selected.Count == 0
+                        : option.IsNone
+                            ? selected?.Contains(OpenTagRules.NoneFilterKey) == true
+                            : selected?.Contains(option.FreeText ?? string.Empty) == true;
+                }
+                else
+                {
+                    var selected = _tagFilters.TryGetValue(option.TypeId, out var values) ? values : null;
+                    option.IsSelected = option.IsAll
+                        ? selected is null || selected.Count == 0
+                        : selected?.Contains(option.ValueId) == true;
+                }
             }
         }
 
@@ -1229,16 +1473,17 @@ public sealed class AppViewModel : ObservableObject, IDisposable
 
     public void ClearTagFilters()
     {
-        if (_tagFilters.Count == 0)
+        if (_tagFilters.Count == 0 && _openTagFilters.Count == 0)
         {
             return;
         }
 
         ExitBatchMode();
         _tagFilters.Clear();
+        _openTagFilters.Clear();
         foreach (var option in TagFilters.SelectMany(t => t.Options))
         {
-            option.IsSelected = option.ValueId == 0;
+            option.IsSelected = option.IsAll;
         }
 
         OnPropertyChanged(nameof(HasActiveTagFilters));
@@ -1293,10 +1538,14 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             RefreshAiQueueVisualState();
             OnPropertyChanged(nameof(CurrentTagLibraryVersion));
             var change = result.Change;
+            var removedAll = change.RemovedAssignments + change.RemovedOpenAssignments;
+            var removedManualAll = change.RemovedManualAssignments + change.RemovedManualOpenAssignments;
+            var expiredAll = change.ExpiredAssignments + change.ExpiredOpenAssignments;
+            var expiredManualAll = change.ExpiredManualAssignments + change.ExpiredManualOpenAssignments;
             var details = change.HasDestructiveChanges
-                ? $" · 移除 {change.RemovedTypes} 类型/{change.RemovedValues} 值 · 清除 {change.RemovedAssignments} 条分配（人工 {change.RemovedManualAssignments}）" +
-                  (change.ExpiredAssignments > 0
-                      ? $" · 标记过期 {change.ExpiredAssignments} 条（人工 {change.ExpiredManualAssignments}），下次更新时清除"
+                ? $" · 移除 {change.RemovedTypes} 类型/{change.RemovedValues} 值 · 清除 {removedAll} 条分配（人工 {removedManualAll}）" +
+                  (expiredAll > 0
+                      ? $" · 标记过期 {expiredAll} 条（人工 {expiredManualAll}），下次更新时清除"
                       : string.Empty)
                 : string.Empty;
             ShowToast($"标签库已更新：{result.Library.Version} · {result.Library.Types.Count} 个类型{details}");
@@ -1318,7 +1567,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     public TagLibrary CurrentTagLibrary => _library.TagLibrary;
 
     public TagLibraryChangeSummary PreviewTagLibraryChange(TagLibrary draft)
-        => TagLibraryRules.PreviewChange(_library.TagLibrary, draft.Types, _library.TagAssignments);
+        => TagLibraryRules.PreviewChange(_library.TagLibrary, draft.Types, _library.TagAssignments, _library.OpenTagAssignments);
 
     public async Task SetPhotoTagAsync(int typeId, int valueId)
     {
@@ -1371,6 +1620,123 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             RefreshSelectedPhotoTags();
             ShowToast($"保存标签失败：{ex.Message}");
         }
+    }
+
+    public async Task TogglePhotoOpenTagAsync(int typeId, string? freeText)
+    {
+        var photo = _selectedPhoto;
+        if (photo is null || !IsStorageReady)
+        {
+            return;
+        }
+
+        if (IsRelocating)
+        {
+            ShowToast("正在迁移数据位置，请稍候…");
+            return;
+        }
+
+        try
+        {
+            var type = _library.TagLibrary.FindType(typeId);
+            if (type is null || !type.IsOpen)
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(freeText))
+            {
+                await _library.SetImageOpenTagsAsync(photo.Record.ImageId, typeId, Array.Empty<string>(), _lifetimeCts.Token);
+            }
+            else
+            {
+                await _library.ToggleImageOpenTagAsync(photo.Record.ImageId, typeId, freeText, _lifetimeCts.Token);
+            }
+
+            RefreshAfterTagChange(photo.Record.FilePath);
+            var active = _library.OpenTagAssignments
+                .Where(a => a.ImageId == photo.Record.ImageId && a.TypeId == typeId &&
+                            !TagLibraryRules.IsOpenAssignmentExpired(_library.TagLibrary, a))
+                .Select(a => a.IsNone ? ValueDisplayName(type.NoneValue) : a.Value)
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            ShowToast($"已人工更新开放标签：{TypeDisplayName(type)} = {string.Join(" / ", active)}（Override）");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or LibraryStorageException or SqliteException)
+        {
+            RefreshSelectedPhotoTags();
+            ShowToast($"保存标签失败：{ex.Message}");
+        }
+    }
+
+    public async Task<bool> AddPhotoOpenTagAsync(int typeId, string rawValue)
+    {
+        var photo = _selectedPhoto;
+        if (photo is null || !IsStorageReady)
+        {
+            return false;
+        }
+
+        if (IsRelocating)
+        {
+            ShowToast("正在迁移数据位置，请稍候…");
+            return false;
+        }
+
+        try
+        {
+            var type = _library.TagLibrary.FindType(typeId);
+            if (type is null || !type.IsOpen)
+            {
+                return false;
+            }
+
+            if (!OpenTagRules.TryNormalizeValue(rawValue, out var value, out var error))
+            {
+                ShowToast(error);
+                return false;
+            }
+
+            if (OpenTagRules.IsNoneKey(type, value))
+            {
+                ShowToast("该值是无属性保留 key，请直接点击“无”。");
+                return false;
+            }
+
+            var selectedValues = new List<string>();
+            if (type.MultiSelect)
+            {
+                selectedValues.AddRange(_library.OpenTagAssignments
+                    .Where(a => a.ImageId == photo.Record.ImageId && a.TypeId == typeId && !a.IsNone &&
+                                !TagLibraryRules.IsOpenAssignmentExpired(_library.TagLibrary, a))
+                    .Select(a => a.Value)
+                    .Distinct(StringComparer.OrdinalIgnoreCase));
+            }
+
+            if (!selectedValues.Contains(value, StringComparer.OrdinalIgnoreCase))
+            {
+                selectedValues.Add(value);
+            }
+
+            await _library.SetImageOpenTagsAsync(photo.Record.ImageId, typeId, selectedValues, _lifetimeCts.Token);
+            RefreshAfterTagChange(photo.Record.FilePath);
+            ShowToast($"已人工添加开放标签：{TypeDisplayName(type)} = {value}（Override）");
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or LibraryStorageException or SqliteException)
+        {
+            RefreshSelectedPhotoTags();
+            ShowToast($"保存标签失败：{ex.Message}");
+            return false;
+        }
+    }
+
+    private void RefreshAfterTagChange(string selectedPath)
+    {
+        LoadTagAssignmentsFromLibrary();
+        RebuildTagFilters();
+        RefreshSelectedPhotoTags();
+        RebuildProjection(selectedPath);
+        NotifyEmptyState();
     }
 
     // -----------------------------------------------------------------

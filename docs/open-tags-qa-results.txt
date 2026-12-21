@@ -1,0 +1,43 @@
+OPEN TAGS QA — 2026-12-21
+========================
+
+Build:
+  dotnet build src/PicViewer/PicViewer.csproj -c Release: 0 errors
+  dotnet run --project tests/PicViewer.Core.Tests/... -c Release: 15 passed, 0 failed
+  (docs/test-results.txt holds the raw Release test output)
+
+Isolated actual-library snapshot migration (copy only):
+  before: schema 9, builtin-v4, revision 196, 585 images, 9480 closed assignments
+  after CLI --export-tag-job: schema 10, builtin-v5, revision 197
+  types 17, values 207 (12 closed / 202 values + 5 open types each with only none)
+  closed assignments still 9480, open rows 0, integrity_check ok
+  export report: imageCount=585 typeCount=17 libraryVersion=builtin-v5
+
+Builtin-v5 JSON snapshot:
+  tag-library/builtin-v5.json: version builtin-v5, 17 types, 207 values, 5 isOpen
+  no image ids, paths, assignments, AI runs or credentials
+
+Real DSH CLI web-research QA (isolated snapshot, not actual Data):
+  worker availability: DSH CLI available, deepseek-account/deepseek-flash, stored login
+  DSH session request exposed tools including read_image, web_search and web_fetch
+  Stronger prompt run: DSH called read_image once and web_search three times
+    (search queries used visible watermark/handle clues only; local paths/secrets not sent)
+  Result applied successfully: run status applied, failed 0
+  Positive open values were accepted (including coser research); types with insufficient
+  evidence stayed none. source_url stayed none when a direct original-post URL could not
+  be verified rather than fabricating a link.
+  (Earlier run confirmed ip/character positives on another isolated image.)
+
+WPF UI QA (isolated one-image snapshot with a five-open-type library):
+  Real MeowGallery.exe --data-dir ... --capture-ui ... exited 0 and rendered
+  01-gallery.png, 03-list.png, 04-lightbox.png, 06-storage-settings.png.
+  The rendered gallery showed open type chips, AI / 人工·Override badges, inline
+  add-value text boxes and dynamic open-value filters in the sidebar.
+  The capture is a local QA artifact and is not committed to the public repository.
+
+Code coverage added by TestOpenEndedTags / TestOpenTagMigrationAndV4Upgrade:
+  open type validation and JSON isOpen round-trip; UTF-8 normalization/control/length rules;
+  URL validation; manual add/toggle/none; manual Override blocks AI; AI open multi values;
+  expired open definition cleanup; source_url validation; none+positive rejection;
+  16-value limit; transactional AI queue path; schema9->10 + pristine v4->v5 migration
+  preserving closed values and rejecting invalid open values.

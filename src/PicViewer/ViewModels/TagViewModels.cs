@@ -12,6 +12,9 @@ public sealed class TagOptionViewModel : ObservableObject
     public bool IsNone { get; init; }
     public bool IsMultiSelect { get; init; }
     public bool IsSingleSelect => !IsMultiSelect;
+    public bool IsOpenType { get; init; }
+    public string? FreeText { get; init; }
+    public bool IsLink => IsOpenType && OpenTagRules.IsHttpUrl(FreeText);
     public string GroupName => $"PhotoTag_{TypeId}";
 
     public bool IsSelected
@@ -21,8 +24,10 @@ public sealed class TagOptionViewModel : ObservableObject
     }
 }
 
-public sealed class TagTypeViewModel
+public sealed class TagTypeViewModel : ObservableObject
 {
+    private string _newOpenValue = string.Empty;
+
     public TagTypeViewModel(
         int typeId,
         string typeName,
@@ -32,7 +37,8 @@ public sealed class TagTypeViewModel
         bool isAi,
         bool isExpired = false,
         string? sourceToolTip = null,
-        bool isMultiSelect = false)
+        bool isMultiSelect = false,
+        bool isOpen = false)
     {
         TypeId = typeId;
         TypeName = typeName;
@@ -49,6 +55,7 @@ public sealed class TagTypeViewModel
                     ? "AI 自动标签（可被人工选择覆盖）"
                     : "尚未设置，默认显示该类型的“无”属性");
         IsMultiSelect = isMultiSelect;
+        IsOpen = isOpen;
     }
 
     public int TypeId { get; }
@@ -60,6 +67,12 @@ public sealed class TagTypeViewModel
     public bool IsExpired { get; }
     public string SourceToolTip { get; }
     public bool IsMultiSelect { get; }
+    public bool IsOpen { get; }
+    public string NewOpenValue
+    {
+        get => _newOpenValue;
+        set => SetProperty(ref _newOpenValue, value ?? string.Empty);
+    }
 }
 
 public sealed class TagFilterOptionViewModel : ObservableObject
@@ -73,6 +86,10 @@ public sealed class TagFilterOptionViewModel : ObservableObject
     public string AccessibleName { get; init; } = string.Empty;
     public bool IsMultiSelect { get; init; }
     public bool IsSingleSelect => !IsMultiSelect;
+    public bool IsOpenType { get; init; }
+    public bool IsAll { get; init; }
+    public bool IsNone { get; init; }
+    public string? FreeText { get; init; }
 
     public bool IsSelected
     {

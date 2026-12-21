@@ -542,7 +542,40 @@ public partial class MainWindow : Window
     {
         if (sender is FrameworkElement { DataContext: TagOptionViewModel option })
         {
-            await _vm.SetPhotoTagAsync(option.TypeId, option.ValueId);
+            if (option.IsOpenType)
+            {
+                await _vm.TogglePhotoOpenTagAsync(option.TypeId, option.IsNone ? null : option.FreeText);
+            }
+            else
+            {
+                await _vm.SetPhotoTagAsync(option.TypeId, option.ValueId);
+            }
+        }
+    }
+
+    private async void OpenTagAdd_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagTypeViewModel type } && type.IsOpen)
+        {
+            if (await _vm.AddPhotoOpenTagAsync(type.TypeId, type.NewOpenValue))
+            {
+                type.NewOpenValue = string.Empty;
+            }
+        }
+    }
+
+    private void OpenTagLink_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagOptionViewModel option } && option.IsLink)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(option.FreeText!) { UseShellExecute = true });
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                MessageBox.Show("无法打开链接：" + ex.Message, "打开原帖链接", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
     }
 
@@ -550,7 +583,14 @@ public partial class MainWindow : Window
     {
         if (sender is FrameworkElement { DataContext: TagFilterOptionViewModel option })
         {
-            _vm.ToggleTagFilter(option.TypeId, option.ValueId);
+            if (option.IsOpenType)
+            {
+                _vm.ToggleOpenTagFilter(option.TypeId, option.FreeText, option.IsNone, option.IsAll);
+            }
+            else
+            {
+                _vm.ToggleTagFilter(option.TypeId, option.ValueId);
+            }
         }
     }
 

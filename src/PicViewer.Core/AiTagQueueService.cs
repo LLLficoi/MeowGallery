@@ -183,6 +183,9 @@ public sealed class AiTagQueueService : IDisposable
             var manualKeys = _library.TagAssignments
                 .Where(a => a.IsManual && !TagLibraryRules.IsAssignmentExpired(_library.TagLibrary, a))
                 .Select(a => (a.ImageId, a.TypeId)).ToHashSet();
+            manualKeys.UnionWith(_library.OpenTagAssignments
+                .Where(a => a.IsManual && !TagLibraryRules.IsOpenAssignmentExpired(_library.TagLibrary, a))
+                .Select(a => (a.ImageId, a.TypeId)));
             var typeIds = _library.TagLibrary.Types.Select(t => t.TypeId).ToList();
             var skippedAllManual = existingCandidates
                 .Where(id => typeIds.Count > 0 && typeIds.All(typeId => manualKeys.Contains((id, typeId))))

@@ -338,3 +338,13 @@
 | 迭代设计/实现记录 | [design/relocatable-cache.md](design/relocatable-cache.md)（已定稿/已实现） |
 
 **本轮结果一句话**：缓存成为可整体搬家的 SQLite 派生数据仓库，原图凭稳定身份与文件签名被重新找到，启动先信任已验证的缓存、把核对放到首屏后后台；复制切换与回滚旧位置都保留，不碰原图。
+
+## 9. 阶段 20：开放式研究标签（2026-12-21）
+
+- **需求**：标签库支持开放式标签，值不再来自固定词表，而由大模型按图片内容研究生成（必要时只读联网）；新增作品 IP（官方名/常用简称）、角色、Coser、来源平台、原帖链接。
+- **规范**：先写 OpenSpec change `add-open-research-tags`（proposal/design/tasks + 4 个 capability deltas），实现后归档并更新当前 specs；README 仅保留功能摘要，迭代名称只记在 `docs/development.md`。
+- **模型/存储**：`tag_types.is_open`、`image_open_tags`（schema v10）；`ImageOpenTagAssignment`、开放式类型唯一 none sentinel、自由文本/URL 校验与类型级定义哈希；手工添加/切换/none、Override 冻结、动态筛选、可点击 http(s) 链接。
+- **内置库**：`builtin-v5` = v4 的 12 个封闭类型/202 值 + 5 个开放多选类型（ip / character / coser / source_platform / source_url，各只有 none），共 17 类型/207 值；pristine v1–v4 自动升级 v5，原封闭定义哈希保持不变。`tag-library/builtin-v5.json` 为纯定义快照。
+- **AI**：job 类型新增 `openEnded`；开放结果按自由文本/URL/multi 规则校验，事务回写；DSH prompt 要求先 read_image，开放研究主动调用只读 web_search/web_fetch，以可见证据为准，不确定返回 none，不编造链接。
+- **验证**：核心 Release 15 组全过（新增开放标签与迁移两组）；隔离真实图库副本 schema9→10/v4→v5 后 585 图与 9480 封闭有效分配保留；真实 DSH 单图研究中会话显示 read_image + 3 次 web_search，coser 正值成功应用，证据不足的 URL/平台保持 none；真实 WPF capture 渲染开放 chips/徽标/输入框/动态筛选。详见 [open-tags-qa-results.txt](open-tags-qa-results.txt)。
+- **尚未做的事**：实际 585 图库仅完成 schema/builtin 自动迁移，**未批量发起开放研究**；已有个别图片仅在隔离副本做过真实 DSH 试跑。研究准确率、原帖链接命中率与较慢的联网耗时需要后续批量实测。
