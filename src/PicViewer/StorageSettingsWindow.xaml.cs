@@ -166,15 +166,10 @@ public partial class StorageSettingsWindow : Window
 
     private void OpenDataFolder_Click(object sender, RoutedEventArgs e)
     {
-        try
+        var path = _vm.DataLocationDisplay;
+        if (!ExternalActions.TryOpenFolder(path, out var error))
         {
-            var path = _vm.DataLocationDisplay;
-            Directory.CreateDirectory(path);
-            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, $"无法打开数据目录：\n{ex.Message}", "喵喵图库",
+            MessageBox.Show(this, error, "喵喵图库",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }

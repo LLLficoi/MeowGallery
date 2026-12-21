@@ -1,0 +1,40 @@
+EXTERNAL SHELL ACTIONS — LOW-INTEGRITY DIAGNOSIS & FIX (2026-12-22)
+===================================================================
+
+Reported symptoms (user):
+  1. Open original link: no response.
+  2. Show in folder: explorer.exe application error, 0xc0000142.
+  3. Open original: Access denied.
+
+Root cause:
+  The running MeowGallery.exe process token was Low Integrity (S-1-16-4096)
+  (the same integrity level as the DSH tool/sandbox terminal). Windows blocks a
+  low-integrity process from starting Explorer, the default browser or the default
+  image viewer; ShellExecute fails with access denied / 0xc0000142.
+  Full-access command execution was Medium Integrity (S-1-16-8192); normal
+  Medium Integrity is required for shell launching. Network/API key were unrelated.
+  This could not be fixed by the three handlers' URL/path strings; Windows token
+  boundaries cannot be raised from inside a Low Integrity process.
+
+Code fix:
+  - Added src/PicViewer/ExternalActions.cs with token-integrity detection
+    (OpenProcessToken / GetTokenInformation(TokenIntegrityLevel)).
+  - Low Integrity: refuse external launch and show an actionable message:
+    exit and relaunch MeowGallery.exe by double-clicking in ordinary Windows Explorer,
+    not from the restricted DSH terminal. Startup also shows a short warning toast.
+  - Medium Integrity: primary ShellExecute for links/files; absolute
+    %WINDIR%\explorer.exe and System32\rundll32.exe fallbacks for URL,
+    open-file and /select folder reveal; relative `explorer.exe` replaced with
+    absolute Windows path; error messages flatten inner Win32 reasons.
+  - Wired tag original link, Open original, Show in folder, OpenStreetMap and
+    StorageSettings Open data folder through the helper.
+  - URL/file normalization and data/API-key behavior are unchanged.
+
+Verification:
+  - WPF Release build: 0 errors.
+  - Core Release tests: 16 passed, 0 failed (unchanged).
+  - Running-app token inspection: previous MeowGallery PID was Low Integrity;
+    full-access shell was Medium Integrity.
+  - Packaged release rebuilt; app relaunched at Medium Integrity for real use.
+  - Three real shell actions require clicking in the relaunched GUI; the handlers
+    now branch on actual integrity and use absolute system paths + fallbacks.

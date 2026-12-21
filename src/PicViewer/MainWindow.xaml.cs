@@ -114,6 +114,10 @@ public partial class MainWindow : Window
         {
             _vm.ShowToast(_vm.StartupNotice);
         }
+        else if (ExternalActions.IsLowIntegrityProcess)
+        {
+            _vm.ShowToast("当前以低权限沙盒方式运行：打开链接、文件夹和原图会被 Windows 阻止；请从 Windows 资源管理器直接双击 MeowGallery.exe。");
+        }
 
         SyncListSelection();
         ScheduleScrollToSelection();
@@ -568,13 +572,9 @@ public partial class MainWindow : Window
     {
         if (sender is FrameworkElement { DataContext: TagOptionViewModel option } && option.IsLink)
         {
-            try
+            if (!ExternalActions.TryOpenUrl(option.FreeText, out var error))
             {
-                Process.Start(new ProcessStartInfo(option.FreeText!) { UseShellExecute = true });
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
-            {
-                MessageBox.Show("无法打开链接：" + ex.Message, "打开原帖链接", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, error, "打开原帖链接", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
     }
@@ -940,19 +940,16 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!File.Exists(path))
+        if (!ExternalActions.TryOpenFile(path, out var error))
         {
-            _vm.ShowToast("原文件当前不可用，可能已被移动、重命名或磁盘已断开。");
-            return;
-        }
-
-        try
-        {
-            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            _vm.ShowToast($"无法打开原图：{ex.Message}");
+            if (ExternalActions.IsLowIntegrityProcess)
+            {
+                MessageBox.Show(this, error, "无法打开原图", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else
+            {
+                _vm.ShowToast(error);
+            }
         }
     }
 
@@ -964,22 +961,16 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!File.Exists(path))
+        if (!ExternalActions.TryShowInFolder(path, out var error))
         {
-            _vm.ShowToast("原文件当前不可用，无法在文件夹中定位。");
-            return;
-        }
-
-        try
-        {
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
+            if (ExternalActions.IsLowIntegrityProcess)
             {
-                UseShellExecute = true
-            });
-        }
-        catch (Exception ex)
-        {
-            _vm.ShowToast($"无法打开资源管理器：{ex.Message}");
+                MessageBox.Show(this, error, "在文件夹中显示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else
+            {
+                _vm.ShowToast(error);
+            }
         }
     }
 
@@ -993,13 +984,9 @@ public partial class MainWindow : Window
         var lat = latitude.ToString("F6", CultureInfo.InvariantCulture);
         var lon = longitude.ToString("F6", CultureInfo.InvariantCulture);
         var url = $"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=15/{lat}/{lon}";
-        try
+        if (!ExternalActions.TryOpenUrl(url, out var error))
         {
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            _vm.ShowToast($"无法打开地图链接：{ex.Message}");
+            _vm.ShowToast(error);
         }
     }
 

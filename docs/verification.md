@@ -292,3 +292,9 @@ dataLocation = <解压>/MeowGallery/Data
 - **设置/安全**：`AiTaggingEngine=deepseek-api`，API key 只在本机 `Data/settings.json`（已 gitignore），环境变量 `DEEPSEEK_API_KEY` 可作 fallback；文档/日志/仓库不含 key。UI 设置页新增 worker 选择、PasswordBox、保存并重启 worker；新引擎按1图/run，旧 DSH CLI 保留可切回。
 - **测试**：`docs/test-results.txt` 为 16 组 Release 核心测试原始输出（16 passed, 0 failed），新增 `TestDeepSeekApiWorker` mock 验证请求体/字段/图片 data URL/回写/manual Override/缺 key/401/非 stop 截断失败；完整 QA 见 [deepseek-research-worker-qa-results.txt](deepseek-research-worker-qa-results.txt)。
 - **风险**：真实 API 首次沙箱内遇到系统 Schannel 凭据失败，属执行环境非代码；以批准后的 HTTPS 复测成功。模型识别仍有不确定性（source_platform 低置信、source_url 保守 none）；未保证全库准确率。
+
+## 阶段 22：外部打开动作修复验证（2026-12-22）
+
+- **现象/根因**：打开链接无反应、文件夹显示 explorer 0xc0000142、原图拒绝访问；查询 token 完整性：运行中 MeowGallery=Low (S-1-16-4096)，全权限 shell=Medium (S-1-16-8192)。低完整性沙盒阻止 ShellExecute/Explorer，不能从进程内自行提权。
+- **实现**：`ExternalActions` 检测低完整性并返回可操作提示；正常 Medium 下使用绝对系统路径 explorer/rundll32 兜底，统一处理 URL/原图/定位文件/打开数据目录；启动 toast + 点击时 MessageBox 告知正确重启方式。
+- **验证**：WPF Release build 0 errors；核心 Release 16 组全过；检查旧运行进程 Low、正常桌面进程 Medium；重新打包并以 Medium Integrity 重新启动 MeowGallery，供真实点击复测。详见 [external-actions-qa-results.txt](external-actions-qa-results.txt)。

@@ -357,3 +357,10 @@
 - **失败处理**：无 key 不发请求并标 failed；HTTP 错误显示状态码/可读 message（不泄露 key）；finish_reason 非 stop、缺 choices/content、无效 JSON、imageId/libraryVersion 不匹配均标 failed 且不写半份结果；异常消息包含内层原因（不再只有笼统 SSL 文案）。
 - **真实 API 验证**：用户提供有效 key 后，对之前全 none 的机甲图复测：DeepSeek 报告 `tool_image_search=5, tool_search=28, tool_fetch=1`，返回 ip DARLING in the FRANXX / DITF / ダリフラ / 国家队、character 鹤望兰号 / Strelizia；实际库重打标 run `b129e93c…` applied，rev200，旧 none 被原子替换，source_platform=Pixiv 低置信候选，来源链接仍保守 none。详见 [deepseek-research-worker-qa-results.txt](deepseek-research-worker-qa-results.txt)。
 - **自动化**：Release 16 组全过；新增 mock 测试验证请求体/Authorization/JPEG data URL/工具/thinking/结果 apply/manual 保护/401/截断/无 key。
+
+## 11. 阶段 22：外部打开动作的低权限诊断与兼容修复（2026-12-22）
+
+- **用户症状**：原帖链接点击无反应；在文件夹中显示报 `explorer.exe 0xc0000142`；打开原图提示拒绝访问。
+- **根因定位**：查询运行中 MeowGallery 进程 token integrity = Low (S-1-16-4096)，与 DSH 沙盒终端相同；Windows 会阻止低完整性进程启动资源管理器/默认浏览器/图片查看器（ShellExecute 返回 Access denied 或子进程 0xc0000142）。全权限诊断命令为 Medium (S-1-16-8192)。这是启动环境权限边界，不是 URL/文件路径错误，也不是版本库数据/API Key 问题。
+- **修复**：新增 `ExternalActions`：token 完整性检测；Low 时不再给出晦涩错误，而是明确提示退出后从普通 Windows 资源管理器双击 `MeowGallery.exe`（勿从 DSH 受限终端启动）；Medium 时用 ShellExecute 为主，`%WINDIR%\explorer.exe` / `System32\rundll32.exe` 绝对路径和备用方式兜底；`/select` 使用绝对 explorer 路径、错误展开内层 Win32 原因。外链、打开原图、显示文件夹、OpenStreetMap、设置页打开数据目录全部接入；启动时 Low 状态也显示提示 toast。
+- **验证**：WPF Release 0 errors；核心 16 组测试不变；旧 MeowGallery 进程确实为 Low integrity；重新打包后以 Medium Integrity 启动应用（全权限桌面进程）。记录见 [external-actions-qa-results.txt](external-actions-qa-results.txt)。
