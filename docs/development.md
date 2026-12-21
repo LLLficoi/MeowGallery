@@ -34,6 +34,7 @@
 20. 开放式研究标签（IP、角色、Coser、来源平台与原帖链接）
 21. DeepSeek API 研究型 worker（图片搜索 + 深度思考 + 读链接）
 22. 外部打开（原帖链接 / 在文件夹中显示 / 打开原图）的低权限诊断与兼容修复
+23. 发布包继承的 Low Mandatory Label 清理（Explorer 直接启动也恢复 Medium Integrity）
 
 ## 参考文档
 

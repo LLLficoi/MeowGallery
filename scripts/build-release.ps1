@@ -72,6 +72,23 @@ try {
     Compress-Archive -Path (Join-Path $stage 'MeowGallery') -DestinationPath $zip -CompressionLevel Optimal
     Remove-Item -LiteralPath $stage -Recurse -Force
 
+    # A DSH-managed workspace can carry a Low Mandatory Label that is inherited by the
+    # published EXE. Windows then runs the app at Low Integrity even when launched from
+    # Explorer, which blocks Explorer/browser/default-viewer launches (0xc0000142 or
+    # Access Denied). Explicitly relabel the published folder and zip as Medium.
+    # This needs a normal (Medium Integrity) build shell; a Low process cannot raise it.
+    $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+    & $icacls $dist /setintegritylevel '(OI)(CI)Medium' /T /C /Q | Out-Null
+    $distLabelExit = $LASTEXITCODE
+    & $icacls $zip /setintegritylevel Medium /Q | Out-Null
+    $zipLabelExit = $LASTEXITCODE
+    if ($distLabelExit -ne 0 -or $zipLabelExit -ne 0) {
+        Write-Warning "Could not set Medium integrity label (dist=$distLabelExit zip=$zipLabelExit). If dist was inherited from a Low-labeled workspace, launch from a normal Medium shell or relabel dist; external-open buttons are blocked at Low Integrity."
+    }
+    else {
+        Write-Host "Published integrity: Medium (app folder + zip)"
+    }
+
     Write-Host "Published app folder: $dist"
     Write-Host "Published zip:        $zip"
 }

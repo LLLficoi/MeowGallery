@@ -364,3 +364,9 @@
 - **根因定位**：查询运行中 MeowGallery 进程 token integrity = Low (S-1-16-4096)，与 DSH 沙盒终端相同；Windows 会阻止低完整性进程启动资源管理器/默认浏览器/图片查看器（ShellExecute 返回 Access denied 或子进程 0xc0000142）。全权限诊断命令为 Medium (S-1-16-8192)。这是启动环境权限边界，不是 URL/文件路径错误，也不是版本库数据/API Key 问题。
 - **修复**：新增 `ExternalActions`：token 完整性检测；Low 时不再给出晦涩错误，而是明确提示退出后从普通 Windows 资源管理器双击 `MeowGallery.exe`（勿从 DSH 受限终端启动）；Medium 时用 ShellExecute 为主，`%WINDIR%\explorer.exe` / `System32\rundll32.exe` 绝对路径和备用方式兜底；`/select` 使用绝对 explorer 路径、错误展开内层 Win32 原因。外链、打开原图、显示文件夹、OpenStreetMap、设置页打开数据目录全部接入；启动时 Low 状态也显示提示 toast。
 - **验证**：WPF Release 0 errors；核心 16 组测试不变；旧 MeowGallery 进程确实为 Low integrity；重新打包后以 Medium Integrity 启动应用（全权限桌面进程）。记录见 [external-actions-qa-results.txt](external-actions-qa-results.txt)。
+
+## 12. 阶段 23：发布包的 Low Mandatory Label 清理（2026-12-22）
+
+- **反馈**：用户从 Windows 资源管理器直接打开 `dist\MeowGallery\MeowGallery.exe`，仍提示处于 DSH 低权限/沙盒环境。
+- **复查**：`explorer.exe` 自身 token RID=0x2000 (Medium)，但从 Explorer 新启动的 MeowGallery PID21884 仍为 RID=0x1000 (Low)。`icacls` 确认 DSH 沙盒工作区根目录带有 `Mandatory Label\Low Mandatory Level:(OI)(CI)(NW)`，`dist`、`MeowGallery.exe`、zip 等全部继承 Low 标签；Windows 会按可执行文件标签以 Low 运行，所以只让用户从 Explorer 打开还不够。
+- **修复**：把 `dist\MeowGallery`（递归，3092 项）及 zip 显式设为 `Medium Mandatory Level`；`scripts/build-release.ps1` 在发布/压缩后自动执行 `icacls /setintegritylevel`，若当前构建 shell 不能设置则显式警告。以 ShellExecute（等价 Explorer 双击）启动验证：新 PID22836 token RID=0x2000 (Medium)，主窗口正常。代码侧低权限提示保留。

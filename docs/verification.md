@@ -298,3 +298,8 @@ dataLocation = <解压>/MeowGallery/Data
 - **现象/根因**：打开链接无反应、文件夹显示 explorer 0xc0000142、原图拒绝访问；查询 token 完整性：运行中 MeowGallery=Low (S-1-16-4096)，全权限 shell=Medium (S-1-16-8192)。低完整性沙盒阻止 ShellExecute/Explorer，不能从进程内自行提权。
 - **实现**：`ExternalActions` 检测低完整性并返回可操作提示；正常 Medium 下使用绝对系统路径 explorer/rundll32 兜底，统一处理 URL/原图/定位文件/打开数据目录；启动 toast + 点击时 MessageBox 告知正确重启方式。
 - **验证**：WPF Release build 0 errors；核心 Release 16 组全过；检查旧运行进程 Low、正常桌面进程 Medium；重新打包并以 Medium Integrity 重新启动 MeowGallery，供真实点击复测。详见 [external-actions-qa-results.txt](external-actions-qa-results.txt)。
+
+## 阶段 23：发布包 Medium Integrity 复核（2026-12-22）
+
+- **问题修正**：第一次"从 Explorer 启动"建议不充分。复查显示 Explorer=Medium (0x2000)，但 Explorer 打开的 MeowGallery 仍 Low (0x1000)，因为工作区继承 `Low Mandatory Label` 到 `dist`/exe/zip；Windows 按可执行文件标签降低进程完整性。
+- **修复验证**：icacls 递归改 `dist\MeowGallery` 与 zip 为 Medium；ShellExecute 启动的新 MeowGallery PID22836 token integrity=RID 0x2000 (Medium)、窗口可见。`scripts/build-release.ps1` 已内置自动 Medium 标签步骤和失败警告。文档 [external-actions-qa-results.txt](external-actions-qa-results.txt) 更新；代码逻辑不变（低完整性 guard 保留）。

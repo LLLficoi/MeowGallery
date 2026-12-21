@@ -38,3 +38,21 @@ Verification:
   - Packaged release rebuilt; app relaunched at Medium Integrity for real use.
   - Three real shell actions require clicking in the relaunched GUI; the handlers
     now branch on actual integrity and use absolute system paths + fallbacks.
+
+Follow-up after user opened directly from Windows Explorer (00:20):
+  User still got the Low-integrity warning. Re-inspection:
+    explorer.exe PID 18856: RID 0x2000 (Medium)
+    newly Explorer-launched MeowGallery PID 21884 (00:18:52): RID 0x1000 (Low)
+  `icacls` showed the real cause of the inherited token:
+    <DSH-managed workspace root> -> Mandatory Label\Low Mandatory Level:(OI)(CI)(NW)
+    dist / dist\MeowGallery / MeowGallery.exe / zip -> inherited Low label
+  So launching from Explorer was not enough: the published EXE file itself inherited the
+  workspace's Low Mandatory Label. Windows runs that executable at Low Integrity.
+  Fix:
+    icacls dist\MeowGallery /setintegritylevel (OI)(CI)Medium /T /C  (exit 0, 3092 files)
+    icacls dist\MeowGallery-1.0.0-win-x64.zip /setintegritylevel Medium (exit 0)
+    After relabel, ShellExecute (Explorer-equivalent) launch produced PID 22836 with
+    token integrity RID 0x2000 (Medium) and visible main window.
+    Added the same relabel step + failure warning to scripts/build-release.ps1 so future
+    packaging from a Medium build shell does not silently ship a Low-labeled EXE.
+  The code-side low-integrity guard remains as a last-resort diagnostic.
