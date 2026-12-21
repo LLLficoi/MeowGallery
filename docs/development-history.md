@@ -348,3 +348,12 @@
 - **AI**：job 类型新增 `openEnded`；开放结果按自由文本/URL/multi 规则校验，事务回写；DSH prompt 要求先 read_image，开放研究主动调用只读 web_search/web_fetch，以可见证据为准，不确定返回 none，不编造链接。
 - **验证**：核心 Release 15 组全过（新增开放标签与迁移两组）；隔离真实图库副本 schema9→10/v4→v5 后 585 图与 9480 封闭有效分配保留；真实 DSH 单图研究中会话显示 read_image + 3 次 web_search，coser 正值成功应用，证据不足的 URL/平台保持 none；真实 WPF capture 渲染开放 chips/徽标/输入框/动态筛选。详见 [open-tags-qa-results.txt](open-tags-qa-results.txt)。
 - **尚未做的事**：实际 585 图库仅完成 schema/builtin 自动迁移，**未批量发起开放研究**；已有个别图片仅在隔离副本做过真实 DSH 试跑。研究准确率、原帖链接命中率与较慢的联网耗时需要后续批量实测。
+
+## 10. 阶段 21：DeepSeek API 直接研究 worker（2026-12-21）
+
+- **起因**：DSH `web_search` 实际走旧式 Messages 文本搜索（仅文字、thinking disabled、web_search_20250305）；没有图片输入/图片搜索，导致机甲图 IP/角色全部保守返回 none。DeepSeek 官方服务端工具 `deepseek_web_search` + thinking 支持 image search / deep search / open_page / find_in_page，另可用 `deepseek_read_url` 读链接。
+- **实现**：新增 `DeepSeekApiTagWorker`（IAiTaggingWorker），直接 POST `{baseUrl}/chat/completions`：实际 JPEG data URL（本地 WIC 解码、方向校正、最长边≤1600）、`deepseek-flash`、`thinking.enabled`、`reasoning_effort=high`、`deepseek_web_search` + `deepseek_read_url`、stream=false。最终 JSON 继续走现有 inbox→PollAndApply→ToSuggestions→manual Override/ledger 事务路径。
+- **设置**：`AppSettings.AiDeepSeekApiKey/BaseUrl/Model/ReasoningEffort/TimeoutSeconds`，`AiTaggingEngine=deepseek-api` 选择新 worker（缺省/未知回退 dsh-cli）；可读 `DEEPSEEK_API_KEY` env。StorageSettingsWindow 增加 worker 复选框、PasswordBox、保存并重启 worker 按钮与状态；deepseek-api 时 UI 按 1 图/run 入队（每条有完整深度搜索预算），DSH 仍为 4 图/run。
+- **失败处理**：无 key 不发请求并标 failed；HTTP 错误显示状态码/可读 message（不泄露 key）；finish_reason 非 stop、缺 choices/content、无效 JSON、imageId/libraryVersion 不匹配均标 failed 且不写半份结果；异常消息包含内层原因（不再只有笼统 SSL 文案）。
+- **真实 API 验证**：用户提供有效 key 后，对之前全 none 的机甲图复测：DeepSeek 报告 `tool_image_search=5, tool_search=28, tool_fetch=1`，返回 ip DARLING in the FRANXX / DITF / ダリフラ / 国家队、character 鹤望兰号 / Strelizia；实际库重打标 run `b129e93c…` applied，rev200，旧 none 被原子替换，source_platform=Pixiv 低置信候选，来源链接仍保守 none。详见 [deepseek-research-worker-qa-results.txt](deepseek-research-worker-qa-results.txt)。
+- **自动化**：Release 16 组全过；新增 mock 测试验证请求体/Authorization/JPEG data URL/工具/thinking/结果 apply/manual 保护/401/截断/无 key。

@@ -60,6 +60,7 @@ try {
 
     Copy-Item -LiteralPath (Join-Path $root 'samples\demo-gallery') -Destination (Join-Path $dist 'SampleGallery') -Recurse
     Copy-Item -LiteralPath (Join-Path $root 'docs') -Destination (Join-Path $dist 'docs') -Recurse
+    Copy-Item -LiteralPath (Join-Path $root 'openspec') -Destination (Join-Path $dist 'openspec') -Recurse
     Copy-Item -LiteralPath (Join-Path $root 'scripts') -Destination (Join-Path $dist 'scripts') -Recurse
     Copy-Item -LiteralPath (Join-Path $root 'tag-library') -Destination (Join-Path $dist 'tag-library') -Recurse
     Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination (Join-Path $dist 'README.md') -Force

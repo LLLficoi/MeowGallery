@@ -1,0 +1,44 @@
+DEEPSEEK RESEARCH WORKER QA — 2026-12-21
+========================================
+
+Automated Release tests (docs/test-results.txt):
+  16 passed, 0 failed (new TestDeepSeekApiWorker added)
+  Mock HTTP verifies the real request shape:
+    POST /chat/completions with Authorization: Bearer <key>
+    model deepseek-flash, thinking.type=enabled, reasoning_effort=high, stream=false
+    tools: deepseek_web_search + deepseek_read_url
+    user content: research prompt + actual locally decoded JPEG data URL
+      (EXIF orientation corrected in memory, longest edge <= 1600, original untouched)
+    response content parsed -> inbox -> PollAndApplyAsync -> SQLite
+    closed + open values applied, active manual closed/open values preserved
+  Mock failures verified: missing key (no HTTP, run failed), HTTP 401 (readable error,
+    no key leakage, no partial tags), finish_reason=length (failed, no partial tags).
+
+Real DeepSeek API QA (user-provided key, validated via /models HTTP 200):
+  Target: the mecha illustration that previously returned all open tags = none with
+          DSH legacy text-only web_search (1551957475997.jpg, isolated QA snapshot).
+  Endpoint: https://api.deepseek.com/chat/completions
+  HTTP 200, finish_reason=stop, elapsed about 88 s.
+  Server tool usage reported by DeepSeek:
+    tool_image_search = 5
+    tool_search = 28
+    tool_fetch = 1
+  Result on QA copy (run applied, unknown 0):
+    ip: DARLING in the FRANXX (0.98), DITF (0.95), ダリフラ (0.85), 国家队 (0.90)
+    character: 鹤望兰号 / Strelizia (0.98)
+    coser/source_platform/source_url: none (insufficient verification)
+  The actual library was then retagged with the same worker (run b129e93c...):
+    HTTP 200, elapsed about 88 s, tool_image_search=5, tool_search=38, tool_fetch=0
+    applied 1 run / 23 rows; revision 200; integrity ok
+    ip: DARLING in the FRANXX, DitF, ダリフラ, 国家队
+    character: 鹤望兰 / Strelitzia
+    source_platform: Pixiv (0.55, low-confidence candidate)
+    coser/source_url: none
+  The previous all-none open tags for IP/character were replaced; old AI rows were
+  atomically replaced and active manual values would be skipped by the existing path.
+  Actual settings switched to AiTaggingEngine=deepseek-api; API key stored only in the
+  local ignored Data/settings.json (not in repo/docs/logs). Backup before retag retained.
+
+Note: this fixes the worker transport/tool gap, not a guarantee of identity accuracy.
+Image search quality still depends on the model, search index and visual ambiguity;
+evidence-insufficient types remain none.

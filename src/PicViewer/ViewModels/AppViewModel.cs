@@ -43,7 +43,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     private bool _isAiWorkerProcessing;
     private HashSet<Guid> _aiQueuedImageIds = new();
     private string _aiQueueStatusText = "AI 标签队列：空闲";
-    private string _dshCliStatusText = "DSH CLI：未检测";
+    private string _dshCliStatusText = "AI worker：未检测";
     private readonly HashSet<Guid> _batchSelectedIds = new();
     private bool _isBatchMode;
 
@@ -145,6 +145,32 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                 _ = CancelQueuedAutoImportRunsAsync();
             }
         }
+    }
+
+    public bool UseDeepSeekResearchWorker =>
+        string.Equals(_settings.AiTaggingEngine, DeepSeekApiTagWorker.EngineName, StringComparison.OrdinalIgnoreCase);
+
+    public string AiDeepSeekApiKeyForEditing => _settings.AiDeepSeekApiKey;
+
+    public string AiDeepSeekApiKeyStatus =>
+        string.IsNullOrWhiteSpace(DeepSeekApiTagWorker.ResolveApiKey(_settings))
+            ? "DeepSeek API Key：未配置"
+            : "DeepSeek API Key：已配置";
+
+    /// <summary>
+    /// Save AI worker selection/API key from the settings window and restart the queue worker.
+    /// The API key is stored locally in Data/settings.json and never written to logs or the repo.
+    /// </summary>
+    public async Task ApplyAiSettingsAsync(bool useDeepSeekResearchWorker, string? apiKey)
+    {
+        var engine = useDeepSeekResearchWorker ? DeepSeekApiTagWorker.EngineName : "dsh-cli";
+        _settings.AiTaggingEngine = engine;
+        _settings.AiDeepSeekApiKey = (apiKey ?? string.Empty).Trim();
+        SaveSettingsSafe();
+        OnPropertyChanged(nameof(UseDeepSeekResearchWorker));
+        OnPropertyChanged(nameof(AiDeepSeekApiKeyForEditing));
+        OnPropertyChanged(nameof(AiDeepSeekApiKeyStatus));
+        await InitializeAiQueueAsync();
     }
 
     /// <summary>
@@ -1756,7 +1782,9 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             var queue = new AiTagQueueService(_paths, _library);
             await queue.InitializeAsync(_lifetimeCts.Token);
             _aiQueue = queue;
-            var worker = new DshCliTagWorker(queue, _settings);
+            IAiTaggingWorker worker = UseDeepSeekResearchWorker
+                ? new DeepSeekApiTagWorker(queue, _settings, _library)
+                : new DshCliTagWorker(queue, _settings);
             _aiWorker = worker;
             DshCliStatusText = worker.DisplayStatus;
             RefreshAiQueueVisualState();
@@ -1774,7 +1802,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             _aiQueue = null;
             _aiWorker = null;
             AiQueueStatusText = "AI 标签队列：不可用";
-            DshCliStatusText = "DSH CLI：未就绪";
+            DshCliStatusText = "AI worker：未就绪";
             OnPropertyChanged(nameof(SelectedPhotoAiPending));
         }
     }
@@ -1802,7 +1830,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         _isAiWorkerProcessing = false;
         _aiQueuedImageIds.Clear();
         AiQueueStatusText = "AI 标签队列：空闲";
-        DshCliStatusText = "DSH CLI：未检测";
+        DshCliStatusText = "AI worker：未检测";
         OnPropertyChanged(nameof(SelectedPhotoAiPending));
     }
 
@@ -1877,7 +1905,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                             var message = outcome.Error.Length > 160
                                 ? outcome.Error[..160] + "…"
                                 : outcome.Error;
-                            ShowToast("DSH CLI 处理失败：" + message);
+                            ShowToast("AI 标签处理失败：" + message);
                         }
                     }
                 }
@@ -1890,7 +1918,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                 {
                     _isAiWorkerProcessing = false;
                     RefreshAiQueueVisualState();
-                    ShowToast("DSH CLI 处理异常：" + ex.Message);
+                    ShowToast("AI 标签处理异常：" + ex.Message);
                 }
                 finally
                 {
@@ -1965,7 +1993,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             var status = summary.QueuedCount == 0 && summary.AppliedCount == 0 && summary.FailedCount == 0
                 ? "AI 标签队列：空闲"
                 : $"AI 标签：等待 {summary.QueuedCount} 个任务 · 已应用 {summary.AppliedCount} · 失败 {summary.FailedCount}";
-            AiQueueStatusText = _isAiWorkerProcessing ? status + " · DSH 处理中" : status;
+            AiQueueStatusText = _isAiWorkerProcessing ? status + " · AI 处理中" : status;
             OnPropertyChanged(nameof(SelectedPhotoAiPending));
         }
         catch (Exception ex)
@@ -1997,13 +2025,13 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                 return null;
             }
 
-            // DSH CLI headless runs one agent turn per job. Keep each job small enough that the
-            // model can inspect every image carefully and stay inside its context/time budget.
-            const int maxImagesPerDshRun = 4;
+            // DSH CLI handles up to four images per run. The direct DeepSeek deep-research
+            // worker gets one image per run so each image owns its full ~20-call search budget.
+            var maxImagesPerRun = UseDeepSeekResearchWorker ? 1 : 4;
             var results = new List<AiTagEnqueueResult>();
-            for (var offset = 0; offset < distinct.Count; offset += maxImagesPerDshRun)
+            for (var offset = 0; offset < distinct.Count; offset += maxImagesPerRun)
             {
-                var chunk = distinct.GetRange(offset, Math.Min(maxImagesPerDshRun, distinct.Count - offset));
+                var chunk = distinct.GetRange(offset, Math.Min(maxImagesPerRun, distinct.Count - offset));
                 results.Add(await _aiQueue.EnqueueAsync(chunk, reason, _lifetimeCts.Token));
             }
 
@@ -2023,7 +2051,8 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                 ? $" · 跳过 {skippedAllManual} 张全人工覆盖"
                 : string.Empty;
             var runCount = submittedRuns.Count > 1 ? $"（{submittedRuns.Count} 个任务）" : string.Empty;
-            ShowToast($"已提交 AI 标签任务（{submittedImages} 张）{runCount}{skipped}，DSH CLI 正在处理…");
+            ShowToast($"已提交 AI 标签任务（{submittedImages} 张）{runCount}{skipped}，" +
+                      (UseDeepSeekResearchWorker ? "DeepSeek API 研究 worker 正在处理…" : "DSH CLI 正在处理…"));
             return new AiTagEnqueueResult(
                 submittedRuns[0],
                 results.SelectMany(r => r.SupersededRunIds).ToList(),

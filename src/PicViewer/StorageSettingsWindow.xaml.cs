@@ -16,6 +16,8 @@ public partial class StorageSettingsWindow : Window
         InitializeComponent();
         _vm = viewModel;
         DataContext = viewModel;
+        DeepSeekWorkerCheck.IsChecked = viewModel.UseDeepSeekResearchWorker;
+        DeepSeekApiKeyBox.Password = viewModel.AiDeepSeekApiKeyForEditing;
     }
 
     private void Close_Click(object sender, RoutedEventArgs e)
@@ -27,6 +29,23 @@ public partial class StorageSettingsWindow : Window
     {
         var window = new TagLibrarySettingsWindow(_vm) { Owner = this };
         window.ShowDialog();
+    }
+
+    private async void ApplyAiSettings_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await _vm.ApplyAiSettingsAsync(DeepSeekWorkerCheck.IsChecked == true, DeepSeekApiKeyBox.Password);
+            DeepSeekApiKeyBox.Password = _vm.AiDeepSeekApiKeyForEditing;
+            MessageBox.Show(this,
+                "AI 配置已保存并重启 worker。\n\n" + _vm.DshCliStatusText,
+                "AI 配置", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "保存 AI 配置失败：\n" + ex.Message,
+                "AI 配置", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private async void ChangeLocation_Click(object sender, RoutedEventArgs e)

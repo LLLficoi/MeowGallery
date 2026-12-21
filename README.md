@@ -12,7 +12,7 @@
 - **标签**：类型化标签库，支持单选 / 多选、中英双语显示名、内置 / 自定义、JSON 导入导出、人工 Override、筛选与过期机制。
 - **开放式标签**：`ip` 作品 IP（官方名与常见简称）、`character` 角色、`coser` Coser、`source_platform` 来源平台、`source_url` 原帖链接；值由 AI 根据图片研究生成，可人工添加、筛选，链接可点击。
 - **内置标签库**：`builtin-v5`，17 个类型、207 个值；完整定义见 [tag-library/builtin-v5.json](tag-library/builtin-v5.json)。
-- **AI 标签**：本机 DSH CLI 看图打标并回写；必要时只读联网核对开放标签；支持单张、批量与导入时自动；人工 Override 不被覆盖。
+- **AI 标签**：支持本机 DSH CLI，以及可选的 DeepSeek API 研究型 worker（`deepseek_web_search` 图片搜索 / 深度思考、`deepseek_read_url`；需 API Key）；支持单张、批量与导入时自动；人工 Override 不被覆盖。
 - **运行环境**：Windows 10/11 x64、.NET 10 WPF；支持 JPG/PNG/BMP/GIF/TIFF/WEBP/HEIC/AVIF/JXR（实际解码取决于系统 WIC 编解码器）。
 
 ## 技术栈

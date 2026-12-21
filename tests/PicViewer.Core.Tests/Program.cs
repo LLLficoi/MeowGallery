@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Media;
@@ -57,7 +59,8 @@ internal static class Program
             ("自定义标签库：配置校验/JSON 往返、按键保留分配、移除级联/版本、描述进 AI 任务", TestCustomTagLibrary),
             ("多标签：多选类型/Schema v9 多行分配/人工切换/AI 多值回写/按值过期/过滤与任务校验", TestMultiSelectTags),
             ("开放标签：builtin-v5/自由文本/none/Override/AI 校验/队列事务/过期与 JSON", TestOpenEndedTags),
-            ("开放标签迁移：schema9→10 与 pristine builtin-v4→v5 保留封闭标签", TestOpenTagMigrationAndV4Upgrade)
+            ("开放标签迁移：schema9→10 与 pristine builtin-v4→v5 保留封闭标签", TestOpenTagMigrationAndV4Upgrade),
+            ("DeepSeek API 研究 worker：图片/服务端工具/思考请求、结果回写、错误与 key 缺失", TestDeepSeekApiWorker)
         };
 
         Console.WriteLine("MeowGallery.Core tests");
@@ -2623,6 +2626,203 @@ internal static class Program
     }
 
     // -----------------------------------------------------------------
+    // 5c. Direct DeepSeek research worker
+    // -----------------------------------------------------------------
+    private static async Task TestDeepSeekApiWorker()
+    {
+        using var temp = new TempDirectory("deepseek-worker");
+        var fixtures = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        var imagePath = Path.Combine(gallery, "research.jpg");
+        File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), imagePath);
+        var paths = new AppPaths(Path.Combine(temp.Path, "data"));
+        var library = new LibraryService(paths, new WindowsPropertyMetadataReader());
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        var image = library.Images.Single();
+        var contentType = library.TagLibrary.FindType("content")!;
+        var ratingType = library.TagLibrary.FindType("rating")!;
+        var ipType = library.TagLibrary.FindType("ip")!;
+        var characterType = library.TagLibrary.FindType("character")!;
+        var coserType = library.TagLibrary.FindType("coser")!;
+        var platformType = library.TagLibrary.FindType("source_platform")!;
+        var urlType = library.TagLibrary.FindType("source_url")!;
+        await library.SetImageTagAsync(image.ImageId, contentType.TypeId, contentType.FindValue("photo")!.ValueId);
+        await library.SetImageOpenTagsAsync(image.ImageId, ipType.TypeId, new[] { "EVA" });
+
+        var settings = new SettingsStore(paths).Load();
+        settings.AiTaggingEngine = DeepSeekApiTagWorker.EngineName;
+        settings.AiDeepSeekApiKey = "sk-test-secret-not-real";
+        settings.AiDeepSeekBaseUrl = "https://deepseek.test/v1";
+        settings.AiDeepSeekTimeoutSeconds = 120;
+        var queue = new AiTagQueueService(paths, library);
+        await queue.InitializeAsync();
+        var enqueued = await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate);
+        Assert(enqueued.Run is not null, "DeepSeek 测试可入队");
+        var run = enqueued.Run!;
+
+        var modelResult = new TaggingResultDocument
+        {
+            SchemaVersion = 1, RunId = run.RunId.ToString("N"), LibraryVersion = library.TagLibrary.Version,
+            Items = new List<TaggingResultItem>
+            {
+                new()
+                {
+                    ImageId = image.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry>
+                    {
+                        new() { Type = "content", Value = "illustration", Confidence = 0.8 },
+                        new() { Type = "rating", Value = "general", Confidence = 0.9 },
+                        new() { Type = "ip", Value = "Evangelion", Confidence = 0.8 },
+                        new() { Type = "character", Value = "绫波丽 / Rei Ayanami", Confidence = 0.92 },
+                        new() { Type = "coser", Value = "微博@research_coser", Confidence = 0.7 },
+                        new() { Type = "source_platform", Value = "微博", Confidence = 0.83 },
+                        new() { Type = "source_url", Value = "https://m.weibo.cn/detail/123456789", Confidence = 0.86 }
+                    }
+                }
+            }
+        };
+        var modelResultJson = JsonSerializer.Serialize(modelResult, TaggingJobCodec.JsonOptions);
+        var handler = new StubHttpMessageHandler((_, _, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                choices = new[]
+                {
+                    new
+                    {
+                        index = 0,
+                        finish_reason = "stop",
+                        message = new { role = "assistant", content = modelResultJson, reasoning_content = "researched" }
+                    }
+                },
+                usage = new { server_tool_use = new { tool_search = 1, tool_image_search = 1, tool_fetch = 1 } }
+            }), Encoding.UTF8, "application/json")
+        }));
+        using var http = new HttpClient(handler);
+        using var worker = new DeepSeekApiTagWorker(queue, settings, library, http);
+        Assert(worker.IsAvailable, "配置 API key 后 DeepSeek worker 可用：" + worker.DisplayStatus);
+        Assert(worker.DisplayStatus.Contains("deepseek-flash", StringComparison.Ordinal) &&
+               worker.DisplayStatus.Contains("深度思考 high", StringComparison.Ordinal) &&
+               !worker.DisplayStatus.Contains("sk-test-secret-not-real", StringComparison.Ordinal),
+            "worker 状态显示模型/研究模式且不泄露 key");
+        var next = await worker.FindNextQueuedRunAsync();
+        Equal(run.RunId, next!.RunId, "DeepSeek worker 找到 queued run");
+        var outcome = await worker.ProcessRunAsync(next);
+        Assert(outcome.Success, "DeepSeek worker 成功写 inbox：" + outcome.Error);
+        var poll = await queue.PollAndApplyAsync();
+        Equal(1, poll.AppliedThisPoll, "DeepSeek 结果经现有队列应用");
+        Equal(0, poll.FailedThisPoll, "DeepSeek 结果校验不失败");
+
+        Equal(1, handler.Requests.Count, "单图只发一次 DeepSeek API 请求");
+        var request = handler.Requests[0];
+        Equal("POST", request.Method, "Chat Completions POST");
+        Equal("https://deepseek.test/v1/chat/completions", request.Uri, "Chat Completions endpoint");
+        Equal("Bearer sk-test-secret-not-real", request.Authorization, "Authorization 使用 Bearer key");
+        using (var body = JsonDocument.Parse(request.Body))
+        {
+            var root = body.RootElement;
+            Equal("deepseek-flash", root.GetProperty("model").GetString(), "请求模型 deepseek-flash");
+            Equal("enabled", root.GetProperty("thinking").GetProperty("type").GetString(), "thinking enabled");
+            Equal("high", root.GetProperty("reasoning_effort").GetString(), "reasoning_effort high");
+            Assert(!root.GetProperty("stream").GetBoolean(), "stream=false");
+            var toolTypes = root.GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("type").GetString()).ToList();
+            Assert(toolTypes.SequenceEqual(new[] { "deepseek_web_search", "deepseek_read_url" }), "声明 DeepSeek 服务端搜索与读链接工具");
+            var contentBlocks = root.GetProperty("messages")[0].GetProperty("content").EnumerateArray().ToList();
+            var textPrompt = contentBlocks.Single(b => b.GetProperty("type").GetString() == "text").GetProperty("text").GetString()!;
+            var imageUrl = contentBlocks.Single(b => b.GetProperty("type").GetString() == "image_url").GetProperty("image_url").GetProperty("url").GetString()!;
+            Assert(imageUrl.StartsWith("data:image/jpeg;base64,", StringComparison.Ordinal), "请求包含实际 JPEG data URL");
+            var imageBytes = Convert.FromBase64String(imageUrl["data:image/jpeg;base64,".Length..]);
+            Assert(imageBytes.Length > 100 && imageBytes[0] == 0xFF && imageBytes[1] == 0xD8, "上传图片是本地编码的 JPEG");
+            using var bitmapStream = new MemoryStream(imageBytes);
+            var frame = BitmapDecoder.Create(bitmapStream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames[0];
+            Assert(Math.Max(frame.PixelWidth, frame.PixelHeight) <= 1600, "研究图有界缩放（最长边 <=1600）");
+            foreach (var term in new[] { "deepseek_web_search", "deepseek_read_url", "image search", "deep search", "source_url", "Coser", "manual", "raw JSON" })
+            {
+                Assert(textPrompt.Contains(term, StringComparison.OrdinalIgnoreCase), "研究 prompt 包含：" + term);
+            }
+        }
+
+        var activeIp = library.OpenTagAssignments.Where(x => x.ImageId == image.ImageId && x.TypeId == ipType.TypeId &&
+                                                             !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, x)).ToList();
+        Assert(activeIp.Count == 1 && activeIp[0].IsManual && activeIp[0].Value == "EVA", "DeepSeek 结果不覆盖人工开放 ip");
+        var activeCharacter = library.OpenTagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == characterType.TypeId &&
+                                                                    !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, x));
+        Assert(activeCharacter.IsAi && activeCharacter.Value == "绫波丽 / Rei Ayanami", "DeepSeek 开放角色写入 AI");
+        var activePlatform = library.OpenTagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == platformType.TypeId);
+        var activeUrl = library.OpenTagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == urlType.TypeId);
+        var activeCoser = library.OpenTagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == coserType.TypeId);
+        Assert(activePlatform.IsAi && activePlatform.Value == "微博" && activeCoser.IsAi && activeCoser.Value == "微博@research_coser" &&
+               activeUrl.IsAi && activeUrl.Value == "https://m.weibo.cn/detail/123456789", "DeepSeek 开放平台/Coser/原帖链接写入 AI");
+        var manualContent = library.TagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == contentType.TypeId);
+        Assert(manualContent.IsManual && manualContent.ValueId == contentType.FindValue("photo")!.ValueId, "DeepSeek 结果不覆盖人工封闭 content");
+        var aiRating = library.TagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == ratingType.TypeId);
+        Assert(aiRating.IsAi && aiRating.ValueId == ratingType.FindValue("general")!.ValueId, "DeepSeek 封闭 rating 正常回写");
+
+        // Missing key: unavailable, no network call, queued run is marked failed.
+        var previousEnvKey = Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY");
+        try
+        {
+            Environment.SetEnvironmentVariable("DEEPSEEK_API_KEY", null);
+            settings.AiDeepSeekApiKey = string.Empty;
+            var noKeyHandler = new StubHttpMessageHandler((_, _, _) => throw new InvalidOperationException("无 key 不应发请求"));
+            using var noKeyHttp = new HttpClient(noKeyHandler);
+            using var noKeyWorker = new DeepSeekApiTagWorker(queue, settings, library, noKeyHttp);
+            Assert(!noKeyWorker.IsAvailable && noKeyWorker.DisplayStatus.Contains("未配置 DeepSeek API Key", StringComparison.Ordinal),
+                "无 API key 时 worker 明确不可用");
+            var noKeyRun = (await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate)).Run!;
+            var noKeyOutcome = await noKeyWorker.ProcessRunAsync(noKeyRun);
+            Assert(!noKeyOutcome.Success && noKeyOutcome.Error!.Contains("未配置 DeepSeek API Key", StringComparison.Ordinal),
+                "无 key 的 run 失败并给出原因");
+            Equal(0, noKeyHandler.Requests.Count, "无 key 时不发 HTTP 请求");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DEEPSEEK_API_KEY", previousEnvKey);
+            settings.AiDeepSeekApiKey = "sk-test-secret-not-real";
+        }
+
+        // HTTP 401: failed run, sanitized error, no tag changes.
+        var unauthorizedRun = (await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate)).Run!;
+        var unauthorizedHandler = new StubHttpMessageHandler((_, _, _) => Task.FromResult(
+            new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized)
+            {
+                Content = new StringContent("{\"error\":{\"message\":\"Authentication Fails (invalid api key)\",\"type\":\"invalid_request_error\"}}",
+                    Encoding.UTF8, "application/json")
+            }));
+        using var unauthorizedHttp = new HttpClient(unauthorizedHandler);
+        using (var unauthorizedWorker = new DeepSeekApiTagWorker(queue, settings, library, unauthorizedHttp))
+        {
+            var unauthorizedOutcome = await unauthorizedWorker.ProcessRunAsync(unauthorizedRun);
+            Assert(!unauthorizedOutcome.Success && unauthorizedOutcome.Error!.Contains("HTTP 401", StringComparison.Ordinal) &&
+                   unauthorizedOutcome.Error.Contains("Authentication Fails", StringComparison.Ordinal),
+                "HTTP 401 带可读错误标记失败");
+            Assert(!unauthorizedOutcome.Error.Contains("sk-test-secret-not-real", StringComparison.Ordinal), "401 错误不泄露 key");
+        }
+        Assert(library.OpenTagAssignments.Count(x => x.TypeId == characterType.TypeId) == 1, "401 失败不写部分开放标签");
+
+        // finish_reason=length must fail rather than parsing a truncated answer.
+        var lengthRun = (await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate)).Run!;
+        var lengthHandler = new StubHttpMessageHandler((_, _, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                choices = new[] { new { index = 0, finish_reason = "length", message = new { role = "assistant", content = "{truncated" } } }
+            }), Encoding.UTF8, "application/json")
+        }));
+        using var lengthHttp = new HttpClient(lengthHandler);
+        using (var lengthWorker = new DeepSeekApiTagWorker(queue, settings, library, lengthHttp))
+        {
+            var lengthOutcome = await lengthWorker.ProcessRunAsync(lengthRun);
+            Assert(!lengthOutcome.Success && lengthOutcome.Error!.Contains("finish_reason=length", StringComparison.Ordinal),
+                "finish_reason=length 判失败");
+        }
+        Assert(library.OpenTagAssignments.Count(x => x.TypeId == urlType.TypeId) == 1, "截断结果不写半份标签");
+        library.Shutdown();
+    }
+
+    // -----------------------------------------------------------------
     // 13. Multi-select tag types (schema v9): multiple rows per image/type,
     // manual toggles, AI multi-value write-back, per-value expiry, job checks.
     // -----------------------------------------------------------------
@@ -3042,6 +3242,29 @@ internal static class Program
     // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
+    private sealed record CapturedHttpRequest(string Method, string Uri, string? Authorization, string Body);
+
+    private sealed class StubHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, string, CancellationToken, Task<HttpResponseMessage>> _responder;
+
+        public StubHttpMessageHandler(Func<HttpRequestMessage, string, CancellationToken, Task<HttpResponseMessage>> responder)
+        {
+            _responder = responder;
+        }
+
+        public List<CapturedHttpRequest> Requests { get; } = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
+            Requests.Add(new CapturedHttpRequest(
+                request.Method.Method, request.RequestUri?.ToString() ?? string.Empty,
+                request.Headers.Authorization?.ToString(), body));
+            return await _responder(request, body, cancellationToken);
+        }
+    }
+
     private static string FixtureRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

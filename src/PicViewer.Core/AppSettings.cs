@@ -46,6 +46,15 @@ public sealed class AppSettings
     public int AiDshTimeoutSeconds { get; set; } = 240;
     /// <summary>Reuse the signed-in DSH account/credential store for the headless CLI invocation.</summary>
     public bool AiDshUseStoredAuth { get; set; } = true;
+
+    // Direct DeepSeek API research worker. It uses the server-side deepseek_web_search
+    // (image + deep search when thinking is enabled) and deepseek_read_url tools.
+    // The API key is local-only; DEEPSEEK_API_KEY in the environment is used as a fallback.
+    public string AiDeepSeekApiKey { get; set; } = string.Empty;
+    public string AiDeepSeekBaseUrl { get; set; } = "https://api.deepseek.com";
+    public string AiDeepSeekModel { get; set; } = "deepseek-flash";
+    public string AiDeepSeekReasoningEffort { get; set; } = "high";
+    public int AiDeepSeekTimeoutSeconds { get; set; } = 600;
 }
 
 public enum StartupCheckMode

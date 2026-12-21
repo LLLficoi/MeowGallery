@@ -283,3 +283,12 @@ dataLocation = <解压>/MeowGallery/Data
 - **真实 DSH 研究**：增强 prompt 后，DSH 会话工具序列为 `read_image` + 3 次 `web_search`，并将 coser 正值等开放标签成功应用到隔离副本；证据不足的 source_url/source_platform/ip/character 按规范保持 none，没有编造链接。DSH 请求工具列表包含只读 `web_search`、`web_fetch`。
 - **WPF**：真实 `MeowGallery.exe --data-dir <隔离副本> --capture-ui` 退出码 0，截图显示开放类型 chips、AI/人工徽标、行内添加文本框和侧栏动态开放值筛选；截图仅本地 QA，不入库。
 - **范围**：本轮只迁移了实际 `dist/MeowGallery/Data` 到 schema10/builtin-v5，尚未对实际 585 张图批量启动开放研究；真实 DSH 试验均在隔离副本上。后续批量运行需考虑联网检索耗时与准确率波动。
+
+## 阶段 21：DeepSeek API 直接研究 worker 验证（2026-12-21）
+
+- **规范**：先建 `openspec/changes/add-deepseek-research-worker/` proposal/design/tasks + ai-tagging delta；实现、验证、归档后合并到 `openspec/specs/ai-tagging/spec.md` 与 `docs/development.md` 迭代 21。
+- **请求已验证**：真实 DeepSeek API 返回 200，`finish_reason=stop`，耗时约 88s，usage 报告 `tool_image_search=5, tool_search=28, tool_fetch=1`；请求使用实际图片（本地编码 JPEG，最长边≤1600）、deepseek-flash、thinking enabled、reasoning high、工具 deepseek_web_search + deepseek_read_url。之前 DSH 旧式 web_search 全 none 的机甲图得到 IP `DARLING in the FRANXX` / `DITF` / `ダリフラ` / `国家队`、角色 `鹤望兰号 / Strelizia`。
+- **实际库**：用同一 worker 对实际库该图重打标（新 run applied，applied 23 行，unknown 0），previous all-none IP/character rows atomically replaced，open rows now 8 for target；rev 200，schema10/builtin-v5，integrity ok。source_platform=Pixiv(0.55) 低置信候选，source_url/coser 仍 none。原图未改。
+- **设置/安全**：`AiTaggingEngine=deepseek-api`，API key 只在本机 `Data/settings.json`（已 gitignore），环境变量 `DEEPSEEK_API_KEY` 可作 fallback；文档/日志/仓库不含 key。UI 设置页新增 worker 选择、PasswordBox、保存并重启 worker；新引擎按1图/run，旧 DSH CLI 保留可切回。
+- **测试**：`docs/test-results.txt` 为 16 组 Release 核心测试原始输出（16 passed, 0 failed），新增 `TestDeepSeekApiWorker` mock 验证请求体/字段/图片 data URL/回写/manual Override/缺 key/401/非 stop 截断失败；完整 QA 见 [deepseek-research-worker-qa-results.txt](deepseek-research-worker-qa-results.txt)。
+- **风险**：真实 API 首次沙箱内遇到系统 Schannel 凭据失败，属执行环境非代码；以批准后的 HTTPS 复测成功。模型识别仍有不确定性（source_platform 低置信、source_url 保守 none）；未保证全库准确率。
