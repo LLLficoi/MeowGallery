@@ -2138,7 +2138,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             photo.IsBatchSelected = true;
         }
 
-        NotifyBatchState();
+        NotifyBatchSelectionChanged();
     }
 
     public void SelectAllVisibleBatch()
@@ -2154,7 +2154,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             photo.IsBatchSelected = true;
         }
 
-        NotifyBatchState();
+        NotifyBatchSelectionChanged();
     }
 
     public void ClearBatchSelection()
@@ -2165,7 +2165,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         }
 
         ClearBatchSelectionInternal();
-        NotifyBatchState();
+        NotifyBatchSelectionChanged();
     }
 
     private void ClearBatchSelectionInternal()
@@ -2206,6 +2206,11 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsBatchMode));
         OnPropertyChanged(nameof(IsBatchActionBarVisible));
         OnPropertyChanged(nameof(BatchModeButtonText));
+        NotifyBatchSelectionChanged();
+    }
+
+    private void NotifyBatchSelectionChanged()
+    {
         OnPropertyChanged(nameof(BatchSelectedCount));
         OnPropertyChanged(nameof(HasBatchSelection));
         OnPropertyChanged(nameof(BatchSelectionCountText));

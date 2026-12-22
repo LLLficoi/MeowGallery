@@ -348,11 +348,13 @@ public partial class MainWindow : Window
     {
         if (sender is FrameworkElement { DataContext: PhotoItemViewModel photo })
         {
-            _vm.SelectPhoto(photo);
             if (_vm.IsBatchMode)
             {
                 _vm.ToggleBatchPhoto(photo);
+                return;
             }
+
+            _vm.SelectPhoto(photo);
         }
     }
 
@@ -513,7 +515,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PhotoListBox_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    private void PhotoListBox_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (!_vm.IsBatchMode)
         {
@@ -522,7 +524,6 @@ public partial class MainWindow : Window
 
         if (FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject) is { DataContext: PhotoItemViewModel photo })
         {
-            _vm.SelectPhoto(photo);
             _vm.ToggleBatchPhoto(photo);
             e.Handled = true;
         }
