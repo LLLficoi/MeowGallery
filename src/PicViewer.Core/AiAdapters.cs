@@ -29,17 +29,23 @@ public sealed class AiRequestException : Exception
         string message,
         int? httpStatusCode = null,
         string? requestId = null,
-        Exception? inner = null)
+        Exception? inner = null,
+        TimeSpan? retryAfter = null,
+        bool retryAfterIsExplicit = false)
         : base(message, inner)
     {
         Category = category;
         HttpStatusCode = httpStatusCode;
         RequestId = requestId;
+        RetryAfter = retryAfter;
+        RetryAfterIsExplicit = retryAfterIsExplicit;
     }
 
     public AiErrorCategory Category { get; }
     public int? HttpStatusCode { get; }
     public string? RequestId { get; }
+    public TimeSpan? RetryAfter { get; }
+    public bool RetryAfterIsExplicit { get; }
 
     public string ToDiagnostic()
     {
@@ -151,6 +157,8 @@ public sealed class AiApiTransport
                 var requestId = ExtractSafeRequestId(response);
                 if (response.StatusCode == HttpStatusCode.TooManyRequests)
                 {
+                    var explicitRetryAfter = response.Headers.RetryAfter?.Delta is not null ||
+                                             response.Headers.RetryAfter?.Date is not null;
                     var delay = ComputeRateLimitDelay(response, attempt);
                     if (attempt < maxRetries)
                     {
@@ -169,7 +177,7 @@ public sealed class AiApiTransport
 
                     throw new AiRequestException(AiErrorCategory.RateLimited,
                         "AI 服务请求过于频繁（HTTP 429），已达到本次允许的重试上限。",
-                        status, requestId);
+                        status, requestId, retryAfter: delay, retryAfterIsExplicit: explicitRetryAfter);
                 }
 
                 if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)

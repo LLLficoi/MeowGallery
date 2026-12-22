@@ -232,6 +232,29 @@ public static partial class TagLibraryRules
     /// type/value or changing the type's AI description/isNone does, and the old assignment will be
     /// treated as deleted at that image's next AI update.
     /// </summary>
+    public static string ComputeDefinitionDigest(TagLibrary library)
+    {
+        var builder = new StringBuilder();
+        foreach (var type in library.Types.OrderBy(t => t.DisplayOrder).ThenBy(t => t.TypeId))
+        {
+            builder.Append(type.Key).Append('\n')
+                .Append(type.Name).Append('\n')
+                .Append(type.NameEn ?? string.Empty).Append('\n')
+                .Append(type.Description ?? string.Empty).Append('\n')
+                .Append(type.MultiSelect ? '1' : '0')
+                .Append(type.IsOpen ? '1' : '0').Append('\n');
+            foreach (var value in type.Values.OrderBy(v => v.DisplayOrder).ThenBy(v => v.ValueId))
+            {
+                builder.Append(value.Key).Append('\u001f')
+                    .Append(value.Name).Append('\u001f')
+                    .Append(value.NameEn ?? string.Empty).Append('\u001f')
+                    .Append(value.IsNone ? '1' : '0').Append('\n');
+            }
+        }
+
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString()))).ToLowerInvariant();
+    }
+
     public static string ComputeDefinitionHash(TagTypeDefinition type, TagValueDefinition value)
     {
         var canonical = string.Join("\n",

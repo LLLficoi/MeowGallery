@@ -11,12 +11,20 @@ namespace PicViewer.Core;
 /// StoreRoot\ai-bridge. External AI workers consume outbox\&lt;runId&gt;.json and write
 /// inbox\&lt;runId&gt;.json. All tag writes go through LibraryService so manual Override wins.
 /// </summary>
-public sealed class AiTagQueueService : IDisposable
+public sealed partial class AiTagQueueService : IDisposable
 {
     private readonly AppPaths _paths;
     private readonly LibraryService _library;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _disposed;
+    private TaskCompletionSource _workAvailable = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // Capture before looking for work so a concurrent enqueue cannot be missed.
+    internal Task WorkAvailable => Volatile.Read(ref _workAvailable).Task;
+
+    private void NotifyWorkAvailable()
+        => Interlocked.Exchange(ref _workAvailable,
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
 
     public AiTagQueueService(AppPaths paths, LibraryService library)
     {
@@ -34,11 +42,11 @@ public sealed class AiTagQueueService : IDisposable
     public string GetOutboxPath(Guid runId) => Path.Combine(OutboxDirectory, runId.ToString("N") + ".json");
     public string GetInboxPath(Guid runId) => Path.Combine(InboxDirectory, runId.ToString("N") + ".json");
 
-    public Task InitializeAsync(CancellationToken cancellationToken = default)
+    public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         EnsureDirectories();
-        return Task.CompletedTask;
+        await ReconcilePendingStagesAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private void EnsureDirectories()
@@ -51,30 +59,40 @@ public sealed class AiTagQueueService : IDisposable
         Directory.CreateDirectory(SupersededDirectory);
     }
 
-    public AiTagQueueSummary GetSummary()
+    public AiTagQueueSummary GetSummary(bool legacyOnly = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var runs = _library.Store.LoadAiTagRuns();
-        return new AiTagQueueSummary(
-            runs.Count(r => r.Status == AiTagRunStatuses.Queued),
-            runs.Count(r => r.Status == AiTagRunStatuses.Applied),
-            runs.Count(r => r.Status == AiTagRunStatuses.Failed),
-            runs.Count(r => r.Status is AiTagRunStatuses.Cancelled or AiTagRunStatuses.Superseded));
+        return _library.Store.LoadAiQueueSummary(legacyOnly);
     }
 
     public IReadOnlySet<Guid> GetQueuedImageIds()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var result = new HashSet<Guid>();
-        foreach (var run in _library.Store.LoadAiTagRuns().Where(r => r.Status == AiTagRunStatuses.Queued))
-        {
-            foreach (var imageId in _library.Store.LoadAiTagRunImageIds(run.RunId))
-            {
-                result.Add(imageId);
-            }
-        }
+        return _library.Store.LoadQueuedImageRuns().Select(row => row.ImageId).ToHashSet();
+    }
 
-        return result;
+    // Both enqueue paths hold _gate. A legacy multi-image run is superseded as a unit.
+    private (List<Guid> Operations, List<Guid> Runs) SupersedeOverlappingRunsLocked(
+        HashSet<Guid> imageIds, long now)
+    {
+        var matches = _library.Store.LoadQueuedImageRuns().Where(row => imageIds.Contains(row.ImageId))
+            .DistinctBy(row => row.RunId).ToList();
+        var operations = matches.Where(row => row.OperationId.HasValue)
+            .Select(row => row.OperationId!.Value).Distinct().ToList();
+        foreach (var operationId in operations)
+        {
+            _library.Store.SupersedeAiTagOperation(operationId, AiTagOperationStatuses.Superseded,
+                "已被同一图片的新 AI 标签操作取代。", now);
+        }
+        foreach (var row in matches)
+        {
+            if (row.OperationId is null)
+            {
+                _library.Store.UpdateAiTagRunStatus(row.RunId, AiTagRunStatuses.Superseded, completedUtcTicks: now);
+            }
+            ArchiveRunFiles(row.RunId, SupersededDirectory);
+        }
+        return (operations, matches.Select(row => row.RunId).ToList());
     }
 
     public async Task<AiTagRun?> GetNextQueuedRunWithoutInboxAsync(CancellationToken cancellationToken = default)
@@ -83,8 +101,7 @@ public sealed class AiTagQueueService : IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            foreach (var run in _library.Store.LoadAiTagRuns()
-                         .Where(r => r.Status == AiTagRunStatuses.Queued))
+            foreach (var run in _library.Store.LoadAiTagRuns(queuedOnly: true))
             {
                 if (!File.Exists(GetInboxPath(run.RunId)))
                 {
@@ -114,8 +131,7 @@ public sealed class AiTagQueueService : IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            foreach (var run in _library.Store.LoadAiTagRuns()
-                         .Where(r => r.Status == AiTagRunStatuses.Queued))
+            foreach (var run in _library.Store.LoadAiTagRuns(queuedOnly: true))
             {
                 if (File.Exists(GetInboxPath(run.RunId)))
                 {
@@ -162,8 +178,7 @@ public sealed class AiTagQueueService : IDisposable
         try
         {
             var count = 0;
-            foreach (var run in _library.Store.LoadAiTagRuns()
-                         .Where(r => r.Status == AiTagRunStatuses.Queued))
+            foreach (var run in _library.Store.LoadAiTagRuns(queuedOnly: true))
             {
                 if (File.Exists(GetInboxPath(run.RunId)))
                 {
@@ -195,7 +210,7 @@ public sealed class AiTagQueueService : IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var run = _library.Store.LoadAiTagRuns().FirstOrDefault(r => r.RunId == runId);
+            var run = _library.Store.LoadAiTagRuns(id: runId).SingleOrDefault();
             if (run is null || run.Status != AiTagRunStatuses.Queued || File.Exists(GetInboxPath(runId)))
             {
                 return new AiRunPreparation(null, true, false, "任务已被取消或取代，AI 结果未提交。");
@@ -248,7 +263,7 @@ public sealed class AiTagQueueService : IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var run = _library.Store.LoadAiTagRuns().FirstOrDefault(r => r.RunId == runId);
+            var run = _library.Store.LoadAiTagRuns(id: runId).SingleOrDefault();
             if (run is null || run.Status != AiTagRunStatuses.Queued)
             {
                 throw new AiSubmissionStoppedException("任务已被取消或取代，未发送或继续发送 AI 请求。");
@@ -368,8 +383,7 @@ public sealed class AiTagQueueService : IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var queued = _library.Store.LoadAiTagRuns().Any(r =>
-                r.RunId == runId && r.Status == AiTagRunStatuses.Queued);
+            var queued = _library.Store.LoadAiTagRuns(queuedOnly: true, id: runId).Count > 0;
             if (!queued)
             {
                 return false;
@@ -391,8 +405,7 @@ public sealed class AiTagQueueService : IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var queued = _library.Store.LoadAiTagRuns().Any(r =>
-                r.RunId == runId && r.Status == AiTagRunStatuses.Queued);
+            var queued = _library.Store.LoadAiTagRuns(queuedOnly: true, id: runId).Count > 0;
             if (!queued)
             {
                 return;
@@ -476,21 +489,7 @@ public sealed class AiTagQueueService : IDisposable
             }
 
             var now = DateTimeOffset.UtcNow.UtcTicks;
-            var targetSet = targetIds.ToHashSet();
-            var superseded = new List<Guid>();
-            foreach (var oldRun in _library.Store.LoadAiTagRuns().Where(r => r.Status == AiTagRunStatuses.Queued))
-            {
-                var oldIds = _library.Store.LoadAiTagRunImageIds(oldRun.RunId);
-                if (!oldIds.Any(targetSet.Contains))
-                {
-                    continue;
-                }
-
-                _library.Store.UpdateAiTagRunStatus(
-                    oldRun.RunId, AiTagRunStatuses.Superseded, completedUtcTicks: now);
-                superseded.Add(oldRun.RunId);
-                ArchiveRunFiles(oldRun.RunId, SupersededDirectory);
-            }
+            var (_, superseded) = SupersedeOverlappingRunsLocked(targetIds.ToHashSet(), now);
 
             var runId = Guid.NewGuid();
             var run = _library.Store.InsertAiTagRun(runId, reason, targetIds, now);
@@ -532,6 +531,7 @@ public sealed class AiTagQueueService : IDisposable
                 throw;
             }
 
+            NotifyWorkAvailable();
             return new AiTagEnqueueResult(run, superseded, skipped);
         }
         finally
@@ -574,6 +574,14 @@ public sealed class AiTagQueueService : IDisposable
                 cancelled++;
             }
 
+            foreach (var op in _library.Store.LoadAiTagOperations()
+                         .Where(o => o.Reason == AiTagRunReasons.AutoImport &&
+                                     !AiTagOperationStatuses.IsTerminal(o.Status)))
+            {
+                _library.Store.SupersedeAiTagOperation(op.OperationId, AiTagOperationStatuses.Cancelled,
+                    "自动导入已关闭，未完成的自动任务已取消。", now);
+            }
+
             return cancelled;
         }
         finally
@@ -591,12 +599,19 @@ public sealed class AiTagQueueService : IDisposable
             var now = DateTimeOffset.UtcNow.UtcTicks;
             const string reason = "标签库已更新，旧任务已取消；请重新提交。";
             var cancelled = 0;
-            foreach (var run in _library.Store.LoadAiTagRuns().Where(r => r.Status == AiTagRunStatuses.Queued))
+            foreach (var run in _library.Store.LoadAiTagRuns(queuedOnly: true))
             {
                 _library.Store.UpdateAiTagRunStatus(
                     run.RunId, AiTagRunStatuses.Cancelled, error: reason, completedUtcTicks: now);
                 ArchiveRunFiles(run.RunId, SupersededDirectory, reason);
                 cancelled++;
+            }
+
+            foreach (var op in _library.Store.LoadAiTagOperations()
+                         .Where(o => !AiTagOperationStatuses.IsTerminal(o.Status)))
+            {
+                _library.Store.SupersedeAiTagOperation(op.OperationId, AiTagOperationStatuses.Cancelled,
+                    reason, now);
             }
 
             return cancelled;
@@ -621,8 +636,7 @@ public sealed class AiTagQueueService : IDisposable
             var appliedThisPoll = 0;
             var failedThisPoll = 0;
             var appliedRunIds = new List<Guid>();
-            var queuedRuns = _library.Store.LoadAiTagRuns()
-                .Where(r => r.Status == AiTagRunStatuses.Queued).ToList();
+            var queuedRuns = _library.Store.LoadAiTagRuns(queuedOnly: true);
             foreach (var run in queuedRuns)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -632,8 +646,10 @@ public sealed class AiTagQueueService : IDisposable
                     continue;
                 }
 
+                AiTagStageRecord? stage = null;
                 try
                 {
+                    stage = _library.Store.LoadAiTagStageRecord(run.RunId);
                     var json = await File.ReadAllTextAsync(resultPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
                     var document = JsonSerializer.Deserialize<TaggingResultDocument>(json, TaggingJobCodec.JsonOptions)
                                    ?? throw new InvalidDataException("结果文件为空或格式错误。");
@@ -645,6 +661,19 @@ public sealed class AiTagQueueService : IDisposable
                     if (!Guid.TryParse(document.RunId, out var resultRunId) || resultRunId != run.RunId)
                     {
                         throw new InvalidDataException("结果 runId 与任务不匹配。");
+                    }
+
+                    if (stage is not null)
+                    {
+                        var outcome = await ApplyStageInboxLockedAsync(stage, document, cancellationToken).ConfigureAwait(false);
+                        if (outcome?.Plan?.ChildRunId is not null && stage.Stage == AiTagStages.Visual)
+                        {
+                            NotifyWorkAvailable();
+                        }
+                        ArchiveRunFiles(run.RunId, ProcessedDirectory);
+                        appliedThisPoll++;
+                        appliedRunIds.Add(run.RunId);
+                        continue;
                     }
 
                     var allowedImageIds = _library.Store.LoadAiTagRunImageIds(run.RunId).ToHashSet();
@@ -728,9 +757,18 @@ public sealed class AiTagQueueService : IDisposable
                 {
                     try
                     {
-                        _library.Store.UpdateAiTagRunStatus(
-                            run.RunId, AiTagRunStatuses.Failed, error: ex.Message,
-                            completedUtcTicks: DateTimeOffset.UtcNow.UtcTicks);
+                        if (stage is not null)
+                        {
+                            await _library.FailAiTagStageAsync(stage, ex.Message,
+                                ex is InvalidDataException ? "invalid-result" : "local", 0, cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            _library.Store.UpdateAiTagRunStatus(
+                                run.RunId, AiTagRunStatuses.Failed, error: ex.Message,
+                                completedUtcTicks: DateTimeOffset.UtcNow.UtcTicks);
+                        }
                     }
                     catch (Exception)
                     {
@@ -741,13 +779,13 @@ public sealed class AiTagQueueService : IDisposable
                 }
             }
 
-            var allRuns = _library.Store.LoadAiTagRuns();
+            var counts = GetSummary();
             return new AiTagPollResult(
-                allRuns.Count(r => r.Status == AiTagRunStatuses.Queued),
+                counts.QueuedCount,
                 appliedThisPoll,
                 failedThisPoll,
-                allRuns.Count(r => r.Status == AiTagRunStatuses.Failed),
-                allRuns.Count(r => r.Status == AiTagRunStatuses.Applied),
+                counts.FailedCount,
+                counts.AppliedCount,
                 appliedRunIds);
         }
         finally

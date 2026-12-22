@@ -501,6 +501,21 @@ public partial class MainWindow : Window
                 : $"从图库删除“{_contextPhoto.FileName}”…";
             item.Tag = _contextPhoto;
         }
+
+        var extraHeaders = new[]
+        {
+            ("fill", "补全缺失标签"),
+            ("visual", "重新识别画面"),
+            ("research", "深度研究来源"),
+            ("retry", "重试失败阶段")
+        };
+        var extraItems = menu.Items.OfType<MenuItem>().Skip(2).Take(extraHeaders.Length).ToList();
+        for (var i = 0; i < extraItems.Count; i++)
+        {
+            extraItems[i].IsEnabled = _contextPhoto is not null;
+            extraItems[i].Header = extraHeaders[i].Item2 + "…";
+            extraItems[i].CommandParameter = extraHeaders[i].Item1;
+        }
     }
 
     private void PhotoContextMenu_Closed(object sender, RoutedEventArgs e)
@@ -533,6 +548,58 @@ public partial class MainWindow : Window
         }
 
         await _vm.EnqueueAiTagUpdateAsync(new[] { photo.Record.ImageId }, AiTagRunReasons.SingleUpdate);
+    }
+
+    private async void FillPhotoAiTags_Click(object sender, RoutedEventArgs e)
+        => await RunPhotoAiOperationAsync(AiTagOperations.FillMissing);
+
+    private async void RefreshPhotoAiVisual_Click(object sender, RoutedEventArgs e)
+        => await RunPhotoAiOperationAsync(AiTagOperations.VisualRefresh);
+
+    private async void ResearchPhotoAiSources_Click(object sender, RoutedEventArgs e)
+        => await RunPhotoAiOperationAsync(AiTagOperations.ResearchSources);
+
+    private async Task RunPhotoAiOperationAsync(string operationKind)
+    {
+        var photo = _contextPhoto;
+        if (photo is null || !_vm.IsStorageReady)
+        {
+            _vm.ShowToast("图库尚未就绪。");
+            return;
+        }
+
+        var confirm = MessageBox.Show(this,
+            _vm.BuildAiOperationConfirmation(1, photo.FileName, operationKind),
+            AiTagOperations.DisplayName(operationKind),
+            MessageBoxButton.OKCancel,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.OK)
+        {
+            return;
+        }
+
+        await _vm.EnqueueAiTagOperationAsync(new[] { photo.Record.ImageId }, operationKind,
+            AiTagRunReasons.SingleUpdate);
+    }
+
+    private async void RetryPhotoAiStage_Click(object sender, RoutedEventArgs e)
+    {
+        var photo = _contextPhoto;
+        if (photo is null || !_vm.IsStorageReady)
+        {
+            _vm.ShowToast("图库尚未就绪。");
+            return;
+        }
+
+        var confirm = MessageBox.Show(this,
+            "仅重试该图片失败的 AI 阶段；不会重复已经成功的阶段，也不会扩大原请求范围。\n\n继续？",
+            "重试失败阶段", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.OK)
+        {
+            return;
+        }
+
+        await _vm.RetryFailedAiStagesAsync(new[] { photo.Record.ImageId });
     }
 
     private async void RemovePhotoFromLibrary_Click(object sender, RoutedEventArgs e)
@@ -720,12 +787,22 @@ public partial class MainWindow : Window
             return;
         }
 
-        var message = action.Id == "update-ai-tags"
-            ? _vm.BuildAiBatchConfirmation(_vm.BatchSelectedCount)
-            : string.Format(CultureInfo.CurrentCulture, action.ConfirmMessageFormat, _vm.BatchSelectedCount) +
-              (action.Id == "delete-from-library"
-                  ? _vm.BuildAlbumRemovalImpact(_vm.GetBatchSelectedImageIdsSnapshot())
-                  : string.Empty);
+        var message = action.Id switch
+        {
+            "update-ai-tags" => _vm.BuildAiBatchConfirmation(_vm.BatchSelectedCount),
+            "fill-ai-tags" => _vm.BuildAiOperationConfirmation(_vm.BatchSelectedCount, null,
+                AiTagOperations.FillMissing),
+            "refresh-ai-visual" => _vm.BuildAiOperationConfirmation(_vm.BatchSelectedCount, null,
+                AiTagOperations.VisualRefresh),
+            "research-ai-sources" => _vm.BuildAiOperationConfirmation(_vm.BatchSelectedCount, null,
+                AiTagOperations.ResearchSources),
+            "retry-ai-failed" =>
+                "仅重试所选图片中失败的 AI 阶段；不会重复已成功阶段，也不会扩大原目标范围。\n\n继续？",
+            _ => string.Format(CultureInfo.CurrentCulture, action.ConfirmMessageFormat, _vm.BatchSelectedCount) +
+                 (action.Id == "delete-from-library"
+                     ? _vm.BuildAlbumRemovalImpact(_vm.GetBatchSelectedImageIdsSnapshot())
+                     : string.Empty)
+        };
         var confirm = MessageBox.Show(this, message, action.Title, MessageBoxButton.OKCancel,
             action.IsDestructive ? MessageBoxImage.Warning : MessageBoxImage.Question);
         if (confirm != MessageBoxResult.OK)

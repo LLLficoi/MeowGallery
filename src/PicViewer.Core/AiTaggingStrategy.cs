@@ -1,0 +1,279 @@
+using PicViewer.Core.Models;
+
+namespace PicViewer.Core;
+
+public sealed record AiStageBindingSet(
+    string Strategy,
+    AiExecutionBinding? Visual,
+    AiExecutionBinding? Research,
+    string? VisualProfileId,
+    string? ResearchProfileId);
+
+public static class AiTaggingStrategyRules
+{
+    public static void NormalizeSettings(AppSettings settings)
+    {
+        settings.AiProfiles ??= new List<AiConnectionProfile>();
+        settings.AiMaxConcurrency = Math.Clamp(settings.AiMaxConcurrency <= 0 ? 4 : settings.AiMaxConcurrency, 1, 8);
+        var explicitStrategy = AiTaggingStrategies.Normalize(settings.AiTaggingStrategy);
+        if (explicitStrategy.Length == 0)
+        {
+            // Upgrade mapping only: an existing installation keeps the connection that was
+            // active before strategies existed (research -> Deep, visual -> Quick). Explicit
+            // strategies never silently pick, replace or reroute a profile binding.
+            var strategy = settings.GetEffectiveTaggingStrategy();
+            settings.AiTaggingStrategy = strategy;
+            var active = settings.GetActiveAiProfile();
+            if (strategy == AiTaggingStrategies.Quick && string.IsNullOrWhiteSpace(settings.AiVisualProfileId))
+            {
+                settings.AiVisualProfileId = IsVisual(active)
+                    ? active!.Id
+                    : settings.AiProfiles.FirstOrDefault(IsVisual)?.Id;
+            }
+            else if (strategy == AiTaggingStrategies.Deep && string.IsNullOrWhiteSpace(settings.AiResearchProfileId))
+            {
+                settings.AiResearchProfileId = IsResearch(active)
+                    ? active!.Id
+                    : settings.AiProfiles.FirstOrDefault(IsResearch)?.Id;
+            }
+        }
+        else
+        {
+            settings.AiTaggingStrategy = explicitStrategy;
+        }
+    }
+
+    public static string? ValidateSettings(AppSettings settings)
+    {
+        if (!string.Equals(settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var strategy = AiTaggingStrategies.Normalize(settings.AiTaggingStrategy);
+        if (strategy.Length == 0)
+        {
+            return "请选择 AI 策略（快速 / 智能 / 深度）。";
+        }
+
+        if (settings.AiMaxConcurrency is < 1 or > 8)
+        {
+            return "内置 API 并发上限必须在 1 到 8 之间。";
+        }
+
+        if (strategy is AiTaggingStrategies.Quick or AiTaggingStrategies.Smart)
+        {
+            var visual = settings.FindAiProfile(settings.AiVisualProfileId);
+            if (visual is null)
+            {
+                return "缺少画面识别连接：请在模型连接中为“画面识别”绑定一个有效的视觉连接。";
+            }
+
+            if (!IsVisual(visual))
+            {
+                return "画面识别连接必须使用 chat-vision 适配器（画面识别模式），不能使用联网研究连接。";
+            }
+
+            var errors = AiProfileRules.Validate(visual);
+            if (errors.Count > 0)
+            {
+                return "画面识别连接配置无效：" + string.Join(" ", errors);
+            }
+        }
+
+        if (strategy is AiTaggingStrategies.Deep or AiTaggingStrategies.Smart)
+        {
+            var research = settings.FindAiProfile(settings.AiResearchProfileId);
+            if (research is null)
+            {
+                return "缺少联网研究连接：请在模型连接中为“联网研究”绑定一个有效的 DeepSeek 研究连接。";
+            }
+
+            if (!IsResearch(research))
+            {
+                return "联网研究连接必须使用 deepseek-research 适配器（联网研究模式），不能使用画面识别连接。";
+            }
+
+            var errors = AiProfileRules.Validate(research);
+            if (errors.Count > 0)
+            {
+                return "联网研究连接配置无效：" + string.Join(" ", errors);
+            }
+        }
+
+        return null;
+    }
+
+    public static bool IsVisual(AiConnectionProfile? profile)
+        => profile is not null &&
+           string.Equals(profile.Adapter, AiAdapters.ChatVision, StringComparison.OrdinalIgnoreCase) &&
+           string.Equals(profile.Mode, AiTagModes.Visual, StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsResearch(AiConnectionProfile? profile)
+        => profile is not null &&
+           string.Equals(profile.Adapter, AiAdapters.DeepSeekResearch, StringComparison.OrdinalIgnoreCase) &&
+           string.Equals(profile.Mode, AiTagModes.Research, StringComparison.OrdinalIgnoreCase);
+
+    public static AiStageBindingSet ResolveBindings(AppSettings settings)
+    {
+        var strategy = AiTaggingStrategies.Normalize(settings.AiTaggingStrategy);
+        if (strategy.Length == 0 &&
+            string.Equals(settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase))
+        {
+            strategy = settings.GetEffectiveTaggingStrategy();
+        }
+
+        var visualProfile = settings.GetVisualAiProfile();
+        var researchProfile = settings.GetResearchAiProfile();
+        var visual = IsVisual(visualProfile) ? AiExecutionBinding.ForProfile(visualProfile!) : null;
+        var research = IsResearch(researchProfile) ? AiExecutionBinding.ForProfile(researchProfile!) : null;
+        return new AiStageBindingSet(
+            strategy,
+            visual,
+            research,
+            visualProfile?.Id,
+            researchProfile?.Id);
+    }
+
+    public static bool TryResolveBindings(AppSettings settings, out AiStageBindingSet bindings, out string? error)
+    {
+        bindings = ResolveBindings(settings);
+        if (!string.Equals(settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase))
+        {
+            error = "当前不是内置 API 引擎。";
+            return false;
+        }
+
+        error = ValidateSettings(settings);
+        if (error is not null)
+        {
+            return false;
+        }
+
+        if (bindings.Strategy == AiTaggingStrategies.Quick && bindings.Visual is null)
+        {
+            error = "缺少画面识别连接。";
+            return false;
+        }
+
+        if (bindings.Strategy == AiTaggingStrategies.Deep && bindings.Research is null)
+        {
+            error = "缺少联网研究连接。";
+            return false;
+        }
+
+        if (bindings.Strategy == AiTaggingStrategies.Smart && (bindings.Visual is null || bindings.Research is null))
+        {
+            error = "智能策略需要同时绑定画面识别与联网研究连接。";
+            return false;
+        }
+
+        return true;
+    }
+
+    public static AiExecutionBinding? ResolveBindingForStage(AppSettings settings, string stage, out string? error)
+    {
+        error = null;
+        var bindings = ResolveBindings(settings);
+        if (stage == AiTagStages.Visual)
+        {
+            if (!IsVisual(settings.GetVisualAiProfile()))
+            {
+                error = "缺少画面识别连接：请配置有效的 chat-vision 视觉连接，未发送任何请求。";
+                return null;
+            }
+
+            return bindings.Visual;
+        }
+
+        if (stage == AiTagStages.Research)
+        {
+            if (!IsResearch(settings.GetResearchAiProfile()))
+            {
+                error = "缺少联网研究连接：请配置有效的 deepseek-research 研究连接，未发送任何请求。";
+                return null;
+            }
+
+            return bindings.Research;
+        }
+
+        error = "未知的 AI 标签阶段：" + stage;
+        return null;
+    }
+
+    public static string DestinationFingerprint(AiConnectionProfile profile)
+    {
+        var normalized = AiEndpoint.TryNormalizeBaseUrl(profile.BaseUrl, out var url, out _)
+            ? url
+            : (profile.BaseUrl ?? string.Empty).Trim().TrimEnd('/');
+        var endpointHash = AiEndpoint.ComputeEndpointHash(profile.Adapter, normalized);
+        return string.Join("|",
+            profile.Id.Trim().ToLowerInvariant(),
+            endpointHash,
+            (profile.Adapter ?? string.Empty).Trim().ToLowerInvariant(),
+            (profile.Model ?? string.Empty).Trim());
+    }
+
+    public static string BuildDisclosure(AppSettings settings, string? operationKind = null)
+    {
+        var strategy = AiTaggingStrategies.Normalize(settings.AiTaggingStrategy);
+        if (strategy.Length == 0)
+        {
+            strategy = settings.GetEffectiveTaggingStrategy();
+        }
+
+        var visual = settings.GetVisualAiProfile();
+        var research = settings.GetResearchAiProfile();
+        var lines = new List<string> { "当前策略：" + AiTaggingStrategies.DisplayName(strategy) };
+        if (operationKind == AiTagOperations.VisualRefresh)
+        {
+            strategy = AiTaggingStrategies.Quick;
+        }
+        else if (operationKind == AiTagOperations.ResearchSources)
+        {
+            if (strategy == AiTaggingStrategies.Quick)
+            {
+                return "快速策略不执行来源研究，请先切换到智能或深度策略。";
+            }
+            strategy = AiTaggingStrategies.Deep;
+        }
+        if (strategy is AiTaggingStrategies.Quick or AiTaggingStrategies.Smart)
+        {
+            if (visual is not null)
+            {
+                var target = Uri.TryCreate(visual.BaseUrl, UriKind.Absolute, out var vUri) ? vUri.Authority : visual.BaseUrl;
+                lines.Add($"画面识别上传：{visual.Name} · 模型 {visual.Model} · 发送到 {target}（缩放 JPEG 最长边 1024 px）");
+            }
+            else
+            {
+                lines.Add("画面识别上传：未绑定有效视觉连接。");
+            }
+        }
+
+        if (strategy is AiTaggingStrategies.Deep or AiTaggingStrategies.Smart)
+        {
+            if (research is not null)
+            {
+                var target = Uri.TryCreate(research.BaseUrl, UriKind.Absolute, out var rUri) ? rUri.Authority : research.BaseUrl;
+                lines.Add($"联网研究上传：{research.Name} · 模型 {research.Model} · 发送到 {target}（缩放 JPEG 最长边 1600 px）");
+            }
+            else
+            {
+                lines.Add("联网研究上传：未绑定有效研究连接。");
+            }
+        }
+
+        if (strategy == AiTaggingStrategies.Smart)
+        {
+            lines.Add("智能策略可能先上传一次画面识别，再对存疑或勾选的缺失来源字段二次上传联网研究，产生额外请求与计费。");
+            var options = new List<string>();
+            if (settings.AiSmartRecheckCoser) options.Add("Coser");
+            if (settings.AiSmartRecheckSourcePlatform) options.Add("来源平台");
+            if (settings.AiSmartRecheckSourceUrl) options.Add("原帖链接");
+            lines.Add("来源补查：" + (options.Count == 0 ? "全部关闭" : string.Join("、", options)) + "。");
+        }
+
+        lines.Add($"内置 API 并发上限：{Math.Clamp(settings.AiMaxConcurrency <= 0 ? 4 : settings.AiMaxConcurrency, 1, 8)}（研究最多 2 张并行）。");
+        return string.Join("\n", lines);
+    }
+}

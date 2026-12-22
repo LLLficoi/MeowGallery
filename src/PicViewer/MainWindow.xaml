@@ -87,6 +87,15 @@
                       AutomationProperties.Name="更新该图片的 AI 标签，不修改人工 Override" />
             <MenuItem Header="从图库删除…" Click="RemovePhotoFromLibrary_Click"
                       AutomationProperties.Name="从图库删除图片，不删除原文件" />
+            <Separator />
+            <MenuItem Header="补全缺失标签…" Click="FillPhotoAiTags_Click"
+                      AutomationProperties.Name="只补全该图片缺失或过期的 AI 标签" />
+            <MenuItem Header="重新识别画面…" Click="RefreshPhotoAiVisual_Click"
+                      AutomationProperties.Name="只重新识别该图片的画面标签" />
+            <MenuItem Header="深度研究来源…" Click="ResearchPhotoAiSources_Click"
+                      AutomationProperties.Name="只联网研究该图片的来源字段" />
+            <MenuItem Header="重试失败阶段…" Click="RetryPhotoAiStage_Click"
+                      AutomationProperties.Name="仅重试该图片失败的 AI 阶段" />
         </ContextMenu>
     </Window.Resources>
 

@@ -7,6 +7,11 @@ using PicViewer.Core.Models;
 
 namespace PicViewer.Core;
 
+public sealed record AiImageRequestTiming(
+    long EncodeMilliseconds,
+    long HttpMilliseconds,
+    long ValidationMilliseconds);
+
 /// <summary>
 /// In-process tagging harness: selects requested types, encodes a derived JPEG, builds the
 /// bounded prompt/request through an adapter, parses one strict JSON result and validates it
@@ -35,7 +40,9 @@ public sealed class TaggingHarness : IDisposable
         TaggingJobImage image,
         IReadOnlyList<string> targetTypeKeys,
         CancellationToken cancellationToken = default,
-        Func<CancellationToken, Task>? beforeAttempt = null)
+        Func<CancellationToken, Task>? beforeAttempt = null,
+        Action<AiImageRequestTiming>? onTiming = null,
+        bool allowRateLimitRetries = true)
     {
         var profileErrors = AiProfileRules.Validate(profile);
         if (profileErrors.Count > 0)
@@ -77,49 +84,76 @@ public sealed class TaggingHarness : IDisposable
 
         var prompt = AiPromptBuilder.BuildPrompt(
             adapter.AdapterId, requestedTypes, job.RunId ?? string.Empty, job.LibraryVersion, image.ImageId);
-        var dataUrl = AiImageEncoder.EncodeRecordAsDataUrl(record);
+        var encodeWatch = System.Diagnostics.Stopwatch.StartNew();
+        var maxDimension = AiImageEncoder.MaxDimensionForMode(profile.Mode);
+        var dataUrl = AiImageEncoder.EncodeRecordAsDataUrl(record, maxDimension);
+        encodeWatch.Stop();
         var requestJson = adapter.BuildRequestBody(profile, prompt, dataUrl);
-        var responseBody = await _transport.SendChatCompletionsAsync(
-            profile, apiKey, requestJson, cancellationToken, beforeAttempt: beforeAttempt).ConfigureAwait(false);
-        var content = AiAdapterRegistry.ExtractCompletionContent(responseBody);
-        string resultJson;
+        var httpWatch = System.Diagnostics.Stopwatch.StartNew();
+        string responseBody;
         try
         {
-            resultJson = AiResultJsonParser.ExtractSingleJsonObject(content);
+            responseBody = await _transport.SendChatCompletionsAsync(
+                    profile, apiKey, requestJson, cancellationToken, allowRateLimitRetries: allowRateLimitRetries,
+                    beforeAttempt: beforeAttempt)
+                .ConfigureAwait(false);
         }
-        catch (InvalidDataException ex)
+        finally
         {
-            throw new AiRequestException(AiErrorCategory.InvalidResult, ex.Message);
+            httpWatch.Stop();
         }
 
-        TaggingResultDocument document;
+        var validationWatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            document = JsonSerializer.Deserialize<TaggingResultDocument>(resultJson, TaggingJobCodec.JsonOptions)
-                       ?? throw new InvalidDataException("AI 结果为 null。");
-        }
-        catch (JsonException)
-        {
-            throw new AiRequestException(AiErrorCategory.InvalidResult, "AI 结果 JSON 结构无效。");
-        }
-        catch (InvalidDataException ex)
-        {
-            throw new AiRequestException(AiErrorCategory.InvalidResult, ex.Message);
-        }
+            var content = AiAdapterRegistry.ExtractCompletionContent(responseBody);
+            string resultJson;
+            try
+            {
+                resultJson = AiResultJsonParser.ExtractSingleJsonObject(content);
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new AiRequestException(AiErrorCategory.InvalidResult, ex.Message);
+            }
 
-        var expectedScope = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
-        {
-            [image.ImageId] = targetTypeKeys
-        };
-        var validation = AiResultValidator.ValidateStrict(
-            document, _library.TagLibrary, job.RunId ?? string.Empty, job.LibraryVersion, expectedScope);
-        if (validation.Errors.Count > 0)
-        {
-            throw new AiRequestException(AiErrorCategory.InvalidResult,
-                "AI 结果未通过范围校验：" + string.Join("；", validation.Errors.Take(8)));
-        }
+            TaggingResultDocument document;
+            try
+            {
+                document = JsonSerializer.Deserialize<TaggingResultDocument>(resultJson, TaggingJobCodec.JsonOptions)
+                           ?? throw new InvalidDataException("AI 结果为 null。");
+            }
+            catch (JsonException)
+            {
+                throw new AiRequestException(AiErrorCategory.InvalidResult, "AI 结果 JSON 结构无效。");
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new AiRequestException(AiErrorCategory.InvalidResult, ex.Message);
+            }
 
-        return document;
+            var expectedScope = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                [image.ImageId] = targetTypeKeys
+            };
+            var validation = AiResultValidator.ValidateStrict(
+                document, _library.TagLibrary, job.RunId ?? string.Empty, job.LibraryVersion, expectedScope);
+            if (validation.Errors.Count > 0)
+            {
+                throw new AiRequestException(AiErrorCategory.InvalidResult,
+                    "AI 结果未通过范围校验：" + string.Join("；", validation.Errors.Take(8)));
+            }
+
+            return document;
+        }
+        finally
+        {
+            validationWatch.Stop();
+            onTiming?.Invoke(new AiImageRequestTiming(
+                encodeWatch.ElapsedMilliseconds,
+                httpWatch.ElapsedMilliseconds,
+                validationWatch.ElapsedMilliseconds));
+        }
     }
 
     public void Dispose() => _transport.Dispose();

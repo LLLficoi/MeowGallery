@@ -23,7 +23,7 @@ public sealed record ImageExclusion(Guid SourceId, string RelativePath, long Exc
 /// </summary>
 public sealed partial class SqliteCatalogStore
 {
-    public const int SchemaVersion = 11;
+    public const int SchemaVersion = 12;
     public const string AppVersion = "1.1.0";
 
     public string StoreRoot { get; }
@@ -98,7 +98,7 @@ public sealed partial class SqliteCatalogStore
             PRIMARY KEY(source_id, relative_path)
         );
         CREATE INDEX IF NOT EXISTS idx_exclusions_source ON exclusions(source_id);
-        """ + TagSchemaSql + AiQueueSchemaSql + AlbumSchemaSql;
+        """ + TagSchemaSql + AiQueueSchemaSql + AlbumSchemaSql + AiStageSchemaSql;
 
     private const string ExclusionsSchemaSql = """
         CREATE TABLE IF NOT EXISTS exclusions (
@@ -225,6 +225,124 @@ public sealed partial class SqliteCatalogStore
         );
         CREATE INDEX IF NOT EXISTS idx_album_candidate_members_image
             ON album_candidate_members(image_id);
+        """;
+
+    private const string QueueIndexSql = """
+        CREATE INDEX IF NOT EXISTS idx_ai_tag_runs_queue
+            ON ai_tag_runs(status, created_utc_ticks, run_id);
+        """;
+
+    private const string AiStageSchemaSql = QueueIndexSql + """
+        CREATE TABLE IF NOT EXISTS ai_tag_operations (
+            operation_id TEXT PRIMARY KEY,
+            batch_id TEXT NOT NULL,
+            image_id TEXT NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            reason TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            strategy TEXT NOT NULL,
+            status TEXT NOT NULL,
+            max_target_types TEXT NOT NULL DEFAULT '[]',
+            smart_recheck_coser INTEGER NOT NULL DEFAULT 0,
+            smart_recheck_source_platform INTEGER NOT NULL DEFAULT 0,
+            smart_recheck_source_url INTEGER NOT NULL DEFAULT 0,
+            visual_profile_id TEXT,
+            visual_destination TEXT,
+            research_profile_id TEXT,
+            research_destination TEXT,
+            failure_stage TEXT,
+            error TEXT,
+            created_utc_ticks INTEGER NOT NULL,
+            updated_utc_ticks INTEGER NOT NULL,
+            completed_utc_ticks INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_tag_operations_batch
+            ON ai_tag_operations(batch_id);
+        CREATE INDEX IF NOT EXISTS idx_ai_tag_operations_image
+            ON ai_tag_operations(image_id);
+        CREATE INDEX IF NOT EXISTS idx_ai_tag_operations_status
+            ON ai_tag_operations(status);
+        CREATE TABLE IF NOT EXISTS ai_tag_stage_records (
+            run_id TEXT PRIMARY KEY REFERENCES ai_tag_runs(run_id) ON DELETE CASCADE,
+            operation_id TEXT NOT NULL REFERENCES ai_tag_operations(operation_id) ON DELETE CASCADE,
+            batch_id TEXT NOT NULL,
+            image_id TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            parent_run_id TEXT,
+            attempt INTEGER NOT NULL DEFAULT 0,
+            reason TEXT NOT NULL,
+            image_version TEXT NOT NULL DEFAULT '',
+            original_scope TEXT NOT NULL DEFAULT '[]',
+            requested_scope TEXT NOT NULL DEFAULT '[]',
+            strategy TEXT NOT NULL,
+            operation_kind TEXT NOT NULL,
+            library_version TEXT NOT NULL,
+            destination_profile_id TEXT NOT NULL,
+            destination_adapter TEXT NOT NULL,
+            destination_endpoint_hash TEXT NOT NULL,
+            destination_model TEXT NOT NULL,
+            prompt_version TEXT NOT NULL,
+            encoder_version TEXT NOT NULL,
+            is_follow_up INTEGER NOT NULL DEFAULT 0,
+            created_utc_ticks INTEGER NOT NULL,
+            updated_utc_ticks INTEGER NOT NULL,
+            sent_utc_ticks INTEGER,
+            queue_ms INTEGER NOT NULL DEFAULT 0,
+            encode_ms INTEGER NOT NULL DEFAULT 0,
+            http_ms INTEGER NOT NULL DEFAULT 0,
+            backoff_ms INTEGER NOT NULL DEFAULT 0,
+            validation_ms INTEGER NOT NULL DEFAULT 0,
+            writeback_ms INTEGER NOT NULL DEFAULT 0,
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            http_attempts INTEGER NOT NULL DEFAULT 0,
+            error_category TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_tag_stage_records_operation
+            ON ai_tag_stage_records(operation_id);
+        CREATE INDEX IF NOT EXISTS idx_ai_tag_stage_records_batch
+            ON ai_tag_stage_records(batch_id);
+        CREATE INDEX IF NOT EXISTS idx_ai_tag_stage_records_stage
+            ON ai_tag_stage_records(stage);
+        CREATE INDEX IF NOT EXISTS idx_ai_tag_stage_records_image
+            ON ai_tag_stage_records(image_id);
+        CREATE TABLE IF NOT EXISTS ai_tag_research_plans (
+            operation_id TEXT PRIMARY KEY REFERENCES ai_tag_operations(operation_id) ON DELETE CASCADE,
+            parent_run_id TEXT,
+            child_run_id TEXT UNIQUE,
+            target_types TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL,
+            created_utc_ticks INTEGER NOT NULL,
+            updated_utc_ticks INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_tag_research_plans_child
+            ON ai_tag_research_plans(child_run_id);
+        CREATE TABLE IF NOT EXISTS ai_visual_cache (
+            cache_key TEXT PRIMARY KEY,
+            file_sha256 TEXT NOT NULL,
+            profile_id TEXT NOT NULL,
+            endpoint_hash TEXT NOT NULL,
+            adapter TEXT NOT NULL,
+            model TEXT NOT NULL,
+            encoder_version TEXT NOT NULL,
+            prompt_version TEXT NOT NULL,
+            library_version TEXT NOT NULL,
+            definition_digest TEXT NOT NULL,
+            target_scope TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_utc_ticks INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_visual_cache_file
+            ON ai_visual_cache(file_sha256);
+        CREATE TABLE IF NOT EXISTS ai_unverified_tags (
+            image_id TEXT NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            type_id INTEGER NOT NULL REFERENCES tag_types(type_id) ON DELETE CASCADE,
+            value TEXT NOT NULL DEFAULT '',
+            is_none INTEGER NOT NULL DEFAULT 0,
+            confidence REAL,
+            marked_utc_ticks INTEGER NOT NULL,
+            PRIMARY KEY(image_id, type_id, value)
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_unverified_tags_image
+            ON ai_unverified_tags(image_id);
         """;
 
     private const string ImageColumns =
@@ -357,6 +475,8 @@ public sealed partial class SqliteCatalogStore
             Revision = ParseLongMeta(StoreDescriptorStore.ReadMeta(connection, "revision"), 0);
             SavedAtUtcTicks = ParseLongMeta(StoreDescriptorStore.ReadMeta(connection, "saved_at_utc_ticks"), CreatedAtUtcTicks);
             StoreId = storeId;
+            // Early v12 builds did not have the queue index.
+            connection.Execute(QueueIndexSql);
 
             if (descriptor is null)
             {
@@ -459,6 +579,7 @@ public sealed partial class SqliteCatalogStore
                 var removedSourceIds = existingSourceIds.Where(id => !keepSourceIds.Contains(id)).ToList();
                 var affectedAlbums = CollectAffectedAlbumIds(connection, removedImageIds, removedSourceIds);
                 var affectedCandidates = CollectAffectedCandidateIds(connection, removedImageIds, removedSourceIds);
+                CancelAiTagRunsForRemovedImages(connection, removedImageIds);
                 DeleteCandidatesInTransaction(connection, affectedCandidates);
 
                 using (var deleteImage = connection.Prepare("DELETE FROM images WHERE image_id = ?"))
@@ -535,6 +656,7 @@ public sealed partial class SqliteCatalogStore
             {
                 var affectedAlbums = CollectAffectedAlbumIds(connection, removedImageIds, []);
                 var affectedCandidates = CollectAffectedCandidateIds(connection, removedImageIds, []);
+                CancelAiTagRunsForRemovedImages(connection, removedImageIds);
                 DeleteCandidatesInTransaction(connection, affectedCandidates);
 
                 using (var deleteImage = connection.Prepare("DELETE FROM images WHERE image_id = ?"))
@@ -1274,18 +1396,23 @@ public sealed partial class SqliteCatalogStore
         }
     }
 
-    public IReadOnlyList<AiTagRun> LoadAiTagRuns()
+    public IReadOnlyList<AiTagRun> LoadAiTagRuns(bool queuedOnly = false, Guid? batchId = null, Guid? id = null)
     {
         var list = new List<AiTagRun>();
         try
         {
             using var connection = OpenConfiguredConnection(create: false);
-            using var command = connection.Prepare("""
+            var sql = """
                 SELECT run_id, reason, status, created_utc_ticks, completed_utc_ticks,
                        image_count, applied_count, skipped_manual_count, unknown_count, error
-                FROM ai_tag_runs
-                ORDER BY created_utc_ticks, run_id
-                """);
+                FROM ai_tag_runs WHERE 1=1
+                """;
+            if (queuedOnly) sql += " AND status = 'queued'";
+            if (batchId.HasValue) sql += " AND run_id IN (SELECT run_id FROM ai_tag_stage_records WHERE batch_id = ?)";
+            if (id.HasValue) sql += " AND run_id = ?";
+            using var command = connection.Prepare(sql + " ORDER BY created_utc_ticks, run_id");
+            if (batchId.HasValue) command.Bind(1, batchId.Value.ToString("N"));
+            if (id.HasValue) command.Bind(batchId.HasValue ? 2 : 1, id.Value.ToString("N"));
             while (command.Step())
             {
                 if (!Guid.TryParse(command.GetString(0), out var runId))
@@ -1818,6 +1945,11 @@ public sealed partial class SqliteCatalogStore
             if (userVersion < 11)
             {
                 connection.Execute(AlbumSchemaSql);
+            }
+
+            if (userVersion < 12)
+            {
+                connection.Execute(AiStageSchemaSql);
             }
 
             connection.ExecuteNonQuery("UPDATE meta SET value = ? WHERE key = 'schema_version'",

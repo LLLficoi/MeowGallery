@@ -66,7 +66,13 @@ internal static class Program
             ("内置 Harness 与队列绑定：视觉保留研究、自定义开放跳过、目标匹配、严格校验与合成连接测试", TestAiHarnessAndQueueBinding),
             ("相册集：v11 存储、手建/编辑/查重、人工封面保护、重启与删除修复", TestPhotoAlbums),
             ("相册集：重叠来源移除与取消、候选原子替换、写入失败回滚与快照", TestAlbumTransactions),
-            ("套图识别：范围快照、本机初筛分页、严格协议、脱元数据请求与候选确认", TestAlbumDiscovery)
+            ("套图识别：范围快照、本机初筛分页、严格协议、脱元数据请求与候选确认", TestAlbumDiscovery),
+            ("加速 AI 策略：连接映射、阈值决策、补全排除与 1024/1600 输入", TestTaggingStrategiesAndScope),
+            ("AI 目标保护：策略切换、操作披露与旧凭据迁移", TestAiStrategyIsolation),
+            ("AI 队列保护：跨引擎取代、失败重试、批次隔离与损坏结果", TestAiQueueIsolation),
+            ("AI 发送前校验：领取及准备后原图变化", TestAiDiskVersionGuards),
+            ("加速 AI 流程：分阶段写回、精确复用、智能补查、离线恢复、重试与取代", TestAcceleratedTaggingPipeline),
+            ("加速 AI 调度：有界并发、研究上限、429 退避恢复与 401 暂停隔离", TestAcceleratedConcurrencyAndBackoff)
         };
 
         Console.WriteLine("MeowGallery.Core tests");
@@ -303,7 +309,7 @@ internal static class Program
         foreach (var versionCheck in Directory.GetFiles(upgradeRoot, "library.sqlite"))
         {
             using var checkConnection = SqliteConnection.Open(versionCheck, readOnly: true);
-            Equal(11L, checkConnection.ExecuteScalarInt64("PRAGMA user_version"), "升级后 user_version=10");
+            Equal(12L, checkConnection.ExecuteScalarInt64("PRAGMA user_version"), "升级后 user_version=10");
         }
 
         // Schema v2 (single-file sources, no exclusions/tags) also upgrades to schema 4 without losing kind.
@@ -337,7 +343,7 @@ internal static class Program
         Equal(17, v2Reopened.LoadTagLibrary().Types.Count, "v2 schema 升级后默认标签库种子已写入");
         using (var v2Check = SqliteConnection.Open(v2Store.DatabasePath, readOnly: true))
         {
-            Equal(11L, v2Check.ExecuteScalarInt64("PRAGMA user_version"), "v2 schema 升级后 user_version=10");
+            Equal(12L, v2Check.ExecuteScalarInt64("PRAGMA user_version"), "v2 schema 升级后 user_version=10");
         }
 
         // Schema v3 (single-file + exclusions, old placeholder tag tables) upgrades to typed tag library v4.
@@ -378,7 +384,7 @@ internal static class Program
         Equal(0, v3Reopened.LoadTagAssignments().Count, "升级后的初始标签分配为空");
         using (var v3Check = SqliteConnection.Open(v3Store.DatabasePath, readOnly: true))
         {
-            Equal(11L, v3Check.ExecuteScalarInt64("PRAGMA user_version"), "v3 schema 升级后 user_version=10");
+            Equal(12L, v3Check.ExecuteScalarInt64("PRAGMA user_version"), "v3 schema 升级后 user_version=10");
             Equal(0L, v3Check.ExecuteScalarInt64("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tags'"), "旧占位 tags 表已移除");
         }
 
@@ -416,7 +422,7 @@ internal static class Program
         Equal(0, v4Reopened.LoadAiTagRuns().Count, "v4 schema 升级初始化空 AI 队列台账");
         using (var v4Check = SqliteConnection.Open(v4Store.DatabasePath, readOnly: true))
         {
-            Equal(11L, v4Check.ExecuteScalarInt64("PRAGMA user_version"), "v4 schema 升级后 user_version=10");
+            Equal(12L, v4Check.ExecuteScalarInt64("PRAGMA user_version"), "v4 schema 升级后 user_version=10");
             Equal(1L, v4Check.ExecuteScalarInt64("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='ai_tag_runs'"), "v5 AI 任务台账表已创建");
         }
 
@@ -458,7 +464,7 @@ internal static class Program
             "v5 schema 升级为人物特写补充 AI 描述");
         using (var v5Check = SqliteConnection.Open(v5Store.DatabasePath, readOnly: true))
         {
-            Equal(11L, v5Check.ExecuteScalarInt64("PRAGMA user_version"), "v5 schema 升级后 user_version=10");
+            Equal(12L, v5Check.ExecuteScalarInt64("PRAGMA user_version"), "v5 schema 升级后 user_version=10");
             Equal(1L, v5Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='description'"), "v6 tag_types.description 列已创建");
         }
 
@@ -500,7 +506,7 @@ internal static class Program
             "v6 升级后回填的标签不过期");
         using (var v6Check = SqliteConnection.Open(v6Store.DatabasePath, readOnly: true))
         {
-            Equal(11L, v6Check.ExecuteScalarInt64("PRAGMA user_version"), "v6 schema 升级后 user_version=10");
+            Equal(12L, v6Check.ExecuteScalarInt64("PRAGMA user_version"), "v6 schema 升级后 user_version=10");
             Equal(1L, v6Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('image_tag_assignments') WHERE name='definition_hash'"), "v7 image_tag_assignments.definition_hash 列已创建");
         }
 
@@ -566,7 +572,7 @@ internal static class Program
         Assert(!TagLibraryRules.IsAssignmentExpired(v7Library, v7Assignments[0]), "v7 升级后的旧人工标签不被误判过期");
         using (var v7Check = SqliteConnection.Open(v7Store.DatabasePath, readOnly: true))
         {
-            Equal(11L, v7Check.ExecuteScalarInt64("PRAGMA user_version"), "v7 schema 升级后 user_version=10");
+            Equal(12L, v7Check.ExecuteScalarInt64("PRAGMA user_version"), "v7 schema 升级后 user_version=10");
             Equal(1L, v7Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='name_en'"), "v8 tag_types.name_en 列已创建");
             Equal(1L, v7Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_values') WHERE name='name_en'"), "v8 tag_values.name_en 列已创建");
             Equal(1L, v7Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='multi_select'"), "v9 tag_types.multi_select 列已创建");
@@ -2622,7 +2628,7 @@ internal static class Program
         upgraded.Shutdown();
 
         using var check = SqliteConnection.Open(Path.Combine(dataPaths.StoreRoot, "library.sqlite"), readOnly: true);
-        Equal(11L, check.ExecuteScalarInt64("PRAGMA user_version"), "迁移后 schema user_version=10");
+        Equal(12L, check.ExecuteScalarInt64("PRAGMA user_version"), "迁移后 schema user_version=10");
         Equal(1L, check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='is_open'"), "tag_types.is_open 已创建");
         Equal(1L, check.ExecuteScalarInt64("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='image_open_tags'"), "image_open_tags 表已创建");
         using var integrity = check.Prepare("PRAGMA integrity_check");
@@ -4694,7 +4700,7 @@ internal static class Program
         migrated.Shutdown();
         using (var check = SqliteConnection.Open(Path.Combine(storePaths.StoreRoot, "library.sqlite"), readOnly: true))
         {
-            Equal(11L, check.ExecuteScalarInt64("PRAGMA user_version"), "v10→v11 后 user_version=11");
+            Equal(12L, check.ExecuteScalarInt64("PRAGMA user_version"), "v10→v11 后 user_version=11");
             foreach (var table in new[] { "photo_albums", "photo_album_members", "album_candidates", "album_candidate_members" })
             {
                 Equal(1L, check.ExecuteScalarInt64(
@@ -5091,6 +5097,1564 @@ internal static class Program
         }
 
         return text[start..end];
+    }
+
+    private static async Task TestTaggingStrategiesAndScope()
+    {
+        using var temp = new TempDirectory("accelerated-scope");
+        var fixtures = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        foreach (var name in new[] { "fill.jpg", "threshold.jpg", "both-none.jpg", "counterpart.jpg", "source.jpg", "manual.jpg" })
+        {
+            File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), Path.Combine(gallery, name));
+        }
+
+        var paths = new AppPaths(Path.Combine(temp.Path, "data"));
+        var library = new LibraryService(paths, new WindowsPropertyMetadataReader());
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        var images = library.Images.ToDictionary(i => i.FileName, StringComparer.OrdinalIgnoreCase);
+        var image = images["fill.jpg"];
+        var thresholdImage = images["threshold.jpg"];
+        var bothNoneImage = images["both-none.jpg"];
+        var counterpartImage = images["counterpart.jpg"];
+        var sourceImage = images["source.jpg"];
+        var manualImage = images["manual.jpg"];
+        var allKeys = library.TagLibrary.Types.Select(t => t.Key).ToList();
+        var visualKeys = library.TagLibrary.Types.Where(AiTagScope.IsVisualType).Select(t => t.Key).ToList();
+
+        var researchProfileId = Guid.NewGuid().ToString("D");
+        var legacyResearch = new AppSettings
+        {
+            AiTaggingEngine = AiEngines.BuiltinApi,
+            AiTaggingStrategy = string.Empty,
+            ActiveAiProfileId = researchProfileId,
+            AiProfiles = new List<AiConnectionProfile>
+            {
+                new() { Id = researchProfileId, Name = "R", Adapter = AiAdapters.DeepSeekResearch,
+                    BaseUrl = "https://r.test/v1", Model = "research-model", Mode = AiTagModes.Research }
+            }
+        };
+        AiTaggingStrategyRules.NormalizeSettings(legacyResearch);
+        Equal(AiTaggingStrategies.Deep, legacyResearch.GetEffectiveTaggingStrategy(), "仅有研究连接映射为深度");
+        Equal(researchProfileId, legacyResearch.AiResearchProfileId, "自动绑定原研究连接");
+        var visualProfileId = Guid.NewGuid().ToString("D");
+        var legacyVisual = new AppSettings
+        {
+            AiTaggingEngine = AiEngines.BuiltinApi,
+            AiTaggingStrategy = string.Empty,
+            ActiveAiProfileId = visualProfileId,
+            AiProfiles = new List<AiConnectionProfile>
+            {
+                new() { Id = visualProfileId, Name = "V", Adapter = AiAdapters.ChatVision,
+                    BaseUrl = "https://v.test/v1", Model = "vision-model", Mode = AiTagModes.Visual }
+            }
+        };
+        AiTaggingStrategyRules.NormalizeSettings(legacyVisual);
+        Equal(AiTaggingStrategies.Quick, legacyVisual.GetEffectiveTaggingStrategy(), "仅有视觉连接映射为快速");
+        Equal(visualProfileId, legacyVisual.AiVisualProfileId, "自动绑定原视觉连接");
+
+        var bothProfiles = new List<AiConnectionProfile>
+        {
+            legacyVisual.AiProfiles[0],
+            new() { Id = researchProfileId, Name = "R", Adapter = AiAdapters.DeepSeekResearch,
+                BaseUrl = "https://r.test/v1", Model = "research-model", Mode = AiTagModes.Research }
+        };
+        var smartDraft = new AppSettings
+        {
+            AiTaggingEngine = AiEngines.BuiltinApi,
+            AiTaggingStrategy = AiTaggingStrategies.Smart,
+            ActiveAiProfileId = visualProfileId,
+            AiProfiles = bothProfiles,
+            AiVisualProfileId = visualProfileId,
+            AiResearchProfileId = researchProfileId,
+            AiMaxConcurrency = 99
+        };
+        AiTaggingStrategyRules.NormalizeSettings(smartDraft);
+        Equal(8, smartDraft.AiMaxConcurrency, "并发上限规范到 8");
+        Assert(AiTaggingStrategyRules.ValidateSettings(smartDraft) is null, "智能明确绑定两类连接可通过校验");
+        var disclosure = AiTaggingStrategyRules.BuildDisclosure(smartDraft);
+        Assert(disclosure.Contains("v.test") && disclosure.Contains("r.test") &&
+               disclosure.Contains("二次上传") && disclosure.Contains("并发上限：8"),
+            "智能展示两类目的地、二次计费与并发上限");
+        var missingDraft = new AppSettings
+        {
+            AiTaggingEngine = AiEngines.BuiltinApi,
+            AiTaggingStrategy = AiTaggingStrategies.Quick,
+            ActiveAiProfileId = researchProfileId,
+            AiProfiles = new List<AiConnectionProfile> { bothProfiles[1] }
+        };
+        AiTaggingStrategyRules.NormalizeSettings(missingDraft);
+        Equal<string?>(null, missingDraft.AiVisualProfileId, "缺少视觉连接时不静默改绑研究连接");
+        Assert(AiTaggingStrategyRules.ValidateSettings(missingDraft)!.Contains("画面识别连接"), "缺连接说明需要哪类连接");
+        var smartMissing = new AppSettings
+        {
+            AiTaggingEngine = AiEngines.BuiltinApi,
+            AiTaggingStrategy = AiTaggingStrategies.Smart,
+            ActiveAiProfileId = visualProfileId,
+            AiProfiles = bothProfiles,
+            AiVisualProfileId = visualProfileId,
+            AiResearchProfileId = null
+        };
+        AiTaggingStrategyRules.NormalizeSettings(smartMissing);
+        Assert(AiTaggingStrategyRules.ValidateSettings(smartMissing)!.Contains("联网研究连接"),
+            "智能缺少研究绑定明确报错且不默认选取");
+
+        var content = library.TagLibrary.FindType("content")!;
+        var rating = library.TagLibrary.FindType("rating")!;
+        var sourceUrl = library.TagLibrary.FindType("source_url")!;
+        var ipType = library.TagLibrary.FindType("ip")!;
+        var characterType = library.TagLibrary.FindType("character")!;
+        await library.SetImageTypeTagsAsync(image.ImageId, content.TypeId, new[] { content.NoneValue.ValueId });
+        var initialAi = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(image.ImageId, "rating", rating.NoneValue.Key, 0.9),
+            new TagSuggestion(image.ImageId, "source_url", "https://example.test/post/1", 0.9)
+        });
+        Assert(initialAi.AppliedCount == 2, "测试准备：写入 AI 无/有效来源");
+        var fillPlan = AiTagScope.BuildOperationPlan(library, image.ImageId, AiTaggingStrategies.Quick,
+            AiTagOperations.FillMissing, out var fillError);
+        Assert(fillError is null, "补全计划无错误");
+        Assert(!fillPlan.MaxTargetTypeKeys.Contains("content") && !fillPlan.MaxTargetTypeKeys.Contains("rating") &&
+               !fillPlan.MaxTargetTypeKeys.Contains("source_url"),
+            "补全排除人工无、有效 AI 无与有效 AI 值");
+        Assert(fillPlan.MaxTargetTypeKeys.Contains("outfit") && fillPlan.FirstStageScope.Contains("ip") &&
+               fillPlan.FirstStageScope.Contains("character") && !fillPlan.FirstStageScope.Contains("coser"),
+            "快速补全只请求视觉范围；有效 AI 类型仍视为已填");
+
+        var operation = new AiTagOperation(Guid.NewGuid(), Guid.NewGuid(), thresholdImage.ImageId,
+            AiTagRunReasons.SingleUpdate, AiTagOperations.Update, AiTaggingStrategies.Smart,
+            AiTagOperationStatuses.Queued, allKeys, false, false, false,
+            "v", "v|h|chat-vision|m", "r", "r|h|deepseek-research|m", null, null, 1, 1, null);
+        var atThreshold = AiTagScope.DecideSmartResearchTypes(library, thresholdImage.ImageId, operation, visualKeys,
+            new[]
+            {
+                new TagSuggestion(thresholdImage.ImageId, "ip", "Neon Genesis Evangelion", 0.75),
+                new TagSuggestion(thresholdImage.ImageId, "character", "Rei", 0.90)
+            });
+        Equal(0, atThreshold.Count, "置信度恰为 0.75 不触发身份补查");
+        var below = AiTagScope.DecideSmartResearchTypes(library, thresholdImage.ImageId, operation, visualKeys,
+            new[]
+            {
+                new TagSuggestion(thresholdImage.ImageId, "ip", "Neon Genesis Evangelion", 0.74),
+                new TagSuggestion(thresholdImage.ImageId, "character", "Rei", 0.90)
+            });
+        Assert(below.SequenceEqual(new[] { "ip" }), "0.74 仅补查该类型");
+        var multiMin = AiTagScope.DecideSmartResearchTypes(library, thresholdImage.ImageId, operation, visualKeys,
+            new[]
+            {
+                new TagSuggestion(thresholdImage.ImageId, "ip", "Evangelion", 0.92),
+                new TagSuggestion(thresholdImage.ImageId, "ip", "EVA", 0.74),
+                new TagSuggestion(thresholdImage.ImageId, "character", "Rei", 0.95)
+            });
+        Assert(multiMin.SequenceEqual(new[] { "ip" }), "多值身份取最低置信度判断");
+
+        await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(bothNoneImage.ImageId, "ip", "OldIP", 0.9),
+            new TagSuggestion(bothNoneImage.ImageId, "character", "OldCharacter", 0.9)
+        });
+        var bothNoneOperation = operation with { ImageId = bothNoneImage.ImageId };
+        var bothNone = AiTagScope.DecideSmartResearchTypes(library, bothNoneImage.ImageId, bothNoneOperation, visualKeys,
+            new[]
+            {
+                new TagSuggestion(bothNoneImage.ImageId, "ip", ipType.NoneValue.Key, 0.95),
+                new TagSuggestion(bothNoneImage.ImageId, "character", characterType.NoneValue.Key, 0.95)
+            });
+        Equal(0, bothNone.Count, "两项均为无且非旧正值时不搜索");
+
+        await library.SetImageOpenTagsAsync(counterpartImage.ImageId, ipType.TypeId, new[] { "ManualIP" });
+        var maxWithoutManualIp = allKeys.Where(k => k != "ip").ToList();
+        var manualIpOperation = operation with { ImageId = counterpartImage.ImageId, MaxTargetTypes = maxWithoutManualIp };
+        var missingCounterpart = AiTagScope.DecideSmartResearchTypes(library, counterpartImage.ImageId, manualIpOperation,
+            visualKeys.Where(k => k != "ip").ToList(),
+            new[]
+            {
+                new TagSuggestion(counterpartImage.ImageId, "character", characterType.NoneValue.Key, 0.9)
+            });
+        Assert(missingCounterpart.SequenceEqual(new[] { "character" }), "新无项在有有效对侧正值时只补查缺失项");
+
+        var withUrl = operation with
+        {
+            ImageId = sourceImage.ImageId,
+            SmartRecheckSourceUrl = true,
+            MaxTargetTypes = allKeys
+        };
+        var sourceMissing = AiTagScope.DecideSmartResearchTypes(library, sourceImage.ImageId, withUrl, visualKeys,
+            new[]
+            {
+                new TagSuggestion(sourceImage.ImageId, "ip", "Evangelion", 0.9),
+                new TagSuggestion(sourceImage.ImageId, "character", "Rei", 0.9)
+            });
+        Assert(sourceMissing.SequenceEqual(new[] { "source_url" }), "已勾选来源缺失时加入同一补查任务");
+        await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(sourceImage.ImageId, "source_url", sourceUrl.NoneValue.Key, 0.9)
+        });
+        var sourceFilled = AiTagScope.DecideSmartResearchTypes(library, sourceImage.ImageId, withUrl, visualKeys,
+            new[]
+            {
+                new TagSuggestion(sourceImage.ImageId, "ip", "Evangelion", 0.9),
+                new TagSuggestion(sourceImage.ImageId, "character", "Rei", 0.9)
+            });
+        Assert(!sourceFilled.Contains("source_url"), "有效 AI 来源无也视为已填不再补查");
+
+        foreach (var type in library.TagLibrary.Types)
+        {
+            if (type.IsOpen)
+            {
+                await library.SetImageOpenTagsAsync(manualImage.ImageId, type.TypeId, new[] { "manual" });
+            }
+            else
+            {
+                await library.SetImageTypeTagsAsync(manualImage.ImageId, type.TypeId, new[] { type.NoneValue.ValueId });
+            }
+        }
+        var allManual = AiTagScope.BuildOperationPlan(library, manualImage.ImageId, AiTaggingStrategies.Quick,
+            AiTagOperations.Update, out _);
+        Equal(0, allManual.MaxTargetTypeKeys.Count, "全人工范围为空");
+        Equal(0, allManual.FirstStageScope.Count, "全人工无画面阶段目标");
+
+        var largeBitmap = CreateSolidBitmap(4000, 3000);
+        var largePath = Path.Combine(temp.Path, "large.jpg");
+        await File.WriteAllBytesAsync(largePath, AiImageEncoder.EncodeBitmap(largeBitmap));
+        var visualLarge = AiImageEncoder.EncodeJpeg(largePath, AiImageEncoder.VisualMaxDimension);
+        var researchLarge = AiImageEncoder.EncodeJpeg(largePath, AiImageEncoder.ResearchMaxDimension);
+        var visualFrame = DecodeFrame(visualLarge);
+        var researchFrame = DecodeFrame(researchLarge);
+        Equal(1024, visualFrame.PixelWidth, "视觉输入最长边缩到 1024");
+        Equal(768, visualFrame.PixelHeight, "视觉输入保持 4000:3000 比例");
+        Equal(1600, researchFrame.PixelWidth, "研究输入最长边保持 1600");
+        Equal(1200, researchFrame.PixelHeight, "研究输入保持比例");
+        Assert(!Encoding.ASCII.GetString(visualLarge).Contains("Exif", StringComparison.OrdinalIgnoreCase),
+            "视觉派生 JPEG 去除元数据");
+        var noEnlargePath = Path.Combine(temp.Path, "small.png");
+        File.Copy(Path.Combine(fixtures, "alpha.png"), noEnlargePath);
+        var smallFrame = DecodeFrame(AiImageEncoder.EncodeJpeg(noEnlargePath, 1024));
+        Assert(Math.Max(smallFrame.PixelWidth, smallFrame.PixelHeight) <= 1024 &&
+               Math.Min(smallFrame.PixelWidth, smallFrame.PixelHeight) > 0, "小图不被放大");
+        var orientationPath = Path.Combine(fixtures, "orientation6.jpg");
+        var orientedRecord = Identity(orientationPath) with { Orientation = 6 };
+        var orientedFrame = DecodeFrame(AiImageEncoder.EncodeJpegForRecord(orientedRecord, 1024));
+        Assert(orientedFrame.PixelHeight > orientedFrame.PixelWidth, "编码前应用方向校正（orientation=6）");
+
+        var sourceTypeJob = new TaggingJobType
+        {
+            Key = sourceUrl.Key, Name = sourceUrl.Name, NameEn = sourceUrl.NameEn,
+            Description = sourceUrl.Description, OpenEnded = true, Values = new List<TaggingJobValue>
+            {
+                new() { Key = sourceUrl.NoneValue.Key, Name = sourceUrl.NoneValue.Name,
+                    NameEn = sourceUrl.NoneValue.NameEn, IsNone = true }
+            }
+        };
+        var prompt = AiPromptBuilder.BuildPrompt(AiAdapters.DeepSeekResearch, new[] { sourceTypeJob },
+            "run", "lib", Guid.NewGuid().ToString("N"));
+        Assert(prompt.Contains("source_url", StringComparison.Ordinal) &&
+               !prompt.Contains("\"ip\"", StringComparison.Ordinal) &&
+               !prompt.Contains("\"coser\"", StringComparison.Ordinal),
+            "研究提示词仅请求 source_url 并拒绝其他类型");
+        library.Shutdown();
+    }
+
+    private sealed class AcceleratedFixture : IDisposable
+    {
+        public required AppPaths Paths { get; init; }
+        public required LibraryService Library { get; init; }
+        public required List<ImageRecord> Images { get; init; }
+        public required FakeAiCredentialStore Credentials { get; init; }
+        public required AiConnectionProfile Visual { get; init; }
+        public required AiConnectionProfile Research { get; init; }
+        public required AiLocalStateStore LocalState { get; init; }
+        public required AiTagQueueService Queue { get; init; }
+        public required AppSettings Settings { get; init; }
+        public void Dispose() => Library.Shutdown();
+    }
+
+    private static async Task<AcceleratedFixture> CreateAcceleratedFixtureAsync(
+        string tempPath, string label, int imageCount, string strategy,
+        bool bindVisual, bool bindResearch, bool recheckSourceUrl = false, int concurrency = 4)
+    {
+        var fixtures = FixtureRoot();
+        var gallery = Path.Combine(tempPath, label + "-gallery");
+        Directory.CreateDirectory(gallery);
+        for (var i = 0; i < imageCount; i++)
+        {
+            File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"),
+                Path.Combine(gallery, $"image-{i:D2}.jpg"));
+        }
+
+        var paths = new AppPaths(Path.Combine(tempPath, label + "-data"));
+        var library = new LibraryService(paths, new WindowsPropertyMetadataReader());
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        var visual = new AiConnectionProfile
+        {
+            Id = Guid.NewGuid().ToString("D"), Name = "视觉", Adapter = AiAdapters.ChatVision,
+            BaseUrl = "https://vision.test/v1", Model = "vision-model", Mode = AiTagModes.Visual,
+            TimeoutSeconds = 60, ReasoningEffort = ""
+        };
+        var research = new AiConnectionProfile
+        {
+            Id = Guid.NewGuid().ToString("D"), Name = "研究", Adapter = AiAdapters.DeepSeekResearch,
+            BaseUrl = "https://research.test/v1", Model = "research-model", Mode = AiTagModes.Research,
+            TimeoutSeconds = 60, ReasoningEffort = "high"
+        };
+        var credentials = new FakeAiCredentialStore();
+        Assert(AiCredentialService.TrySave(credentials, visual, "sk-visual-test", out _), "保存视觉测试 Key");
+        Assert(AiCredentialService.TrySave(credentials, research, "sk-research-test", out _), "保存研究测试 Key");
+        var settings = new AppSettings
+        {
+            AiTaggingEngine = AiEngines.BuiltinApi,
+            AiTaggingStrategy = strategy,
+            ActiveAiProfileId = visual.Id,
+            AiProfiles = new List<AiConnectionProfile> { visual, research },
+            AiVisualProfileId = bindVisual ? visual.Id : null,
+            AiResearchProfileId = bindResearch ? research.Id : null,
+            AiSmartRecheckSourceUrl = recheckSourceUrl,
+            AiMaxConcurrency = concurrency
+        };
+        AiTaggingStrategyRules.NormalizeSettings(settings);
+        var localState = new AiLocalStateStore(Path.Combine(tempPath, label + "-local.json"));
+        var queue = new AiTagQueueService(paths, library);
+        await queue.InitializeAsync();
+        return new AcceleratedFixture
+        {
+            Paths = paths,
+            Library = library,
+            Images = library.Images.OrderBy(i => i.FileName, StringComparer.OrdinalIgnoreCase).ToList(),
+            Credentials = credentials,
+            Visual = visual,
+            Research = research,
+            LocalState = localState,
+            Queue = queue,
+            Settings = settings
+        };
+    }
+
+    private static BuiltinApiTagWorker CreateAcceleratedWorker(
+        AcceleratedFixture fixture, HttpClient http)
+        => new(fixture.Queue, fixture.Library, fixture.Settings, http, fixture.Credentials,
+            fixture.LocalState, delay: (_, _) => Task.CompletedTask);
+
+    private static string ExtractModel(string body)
+    {
+        using var doc = JsonDocument.Parse(body);
+        return doc.RootElement.GetProperty("model").GetString() ?? string.Empty;
+    }
+
+    private static List<string> ExtractPromptTargets(string prompt)
+    {
+        const string marker = "Cover EVERY requested type: ";
+        var index = prompt.IndexOf(marker, StringComparison.Ordinal);
+        if (index < 0)
+        {
+            return new List<string>();
+        }
+
+        var end = prompt.IndexOf('\n', index);
+        var line = prompt[(index + marker.Length)..(end < 0 ? prompt.Length : end)].Trim().TrimEnd('.');
+        return line.Split(',')
+            .Select(part => part.Trim().Trim('"'))
+            .Where(part => part.Length > 0)
+            .ToList();
+    }
+
+    private static string ExtractPromptText(string body)
+    {
+        using var doc = JsonDocument.Parse(body);
+        return doc.RootElement.GetProperty("messages")[0].GetProperty("content")[0]
+            .GetProperty("text").GetString()!;
+    }
+
+    private static string BuildPromptResult(
+        string body,
+        LibraryService library,
+        Func<string, string, (string Value, double Confidence)>? valueFactory = null)
+    {
+        using var doc = JsonDocument.Parse(body);
+        var content = doc.RootElement.GetProperty("messages")[0].GetProperty("content");
+        var prompt = content[0].GetProperty("text").GetString()!;
+        var runId = ExtractJsonStringValue(prompt, "\"runId\":\"");
+        var imageId = ExtractJsonStringValue(prompt, "\"imageId\":\"");
+        var libraryVersion = ExtractJsonStringValue(prompt, "\"libraryVersion\":\"");
+        var model = doc.RootElement.GetProperty("model").GetString() ?? string.Empty;
+        var keys = ExtractPromptTargets(prompt);
+        var tags = new List<TaggingResultEntry>();
+        foreach (var key in keys)
+        {
+            var type = library.TagLibrary.FindType(key);
+            if (type is null)
+            {
+                continue;
+            }
+
+            var (value, confidence) = valueFactory is null
+                ? (type.NoneValue.Key, 0.90)
+                : valueFactory(model, key);
+            tags.Add(new TaggingResultEntry { Type = type.Key, Value = value, Confidence = confidence });
+        }
+
+        var result = new TaggingResultDocument
+        {
+            SchemaVersion = 1,
+            RunId = runId,
+            LibraryVersion = libraryVersion,
+            Items = new List<TaggingResultItem>
+            {
+                new() { ImageId = imageId, Tags = tags }
+            }
+        };
+        return JsonSerializer.Serialize(result, TaggingJobCodec.JsonOptions);
+    }
+
+    private static async Task<AiTagWorkerOutcome> ProcessNextAcceleratedStageAsync(
+        AcceleratedFixture fixture,
+        BuiltinApiTagWorker worker,
+        bool expectSuccess = true)
+    {
+        var run = await worker.FindNextQueuedRunAsync();
+        if (run is null)
+        {
+            throw new TestFailureException("期望还有可领取的 AI 阶段任务");
+        }
+
+        var outcome = await worker.ProcessRunAsync(run);
+        if (expectSuccess)
+        {
+            Assert(outcome.Success, "阶段处理成功：" + outcome.Error);
+        }
+
+        if (outcome.Success)
+        {
+            var poll = await fixture.Queue.PollAndApplyAsync();
+            Assert(poll.AppliedThisPoll == 1, "成功交付的 inbox 结果经队列严格校验并应用");
+        }
+
+        return outcome;
+    }
+
+    private static List<ImageOpenTagAssignment> ActiveOpenTags(
+        LibraryService library, Guid imageId, string typeKey)
+    {
+        var type = library.TagLibrary.FindType(typeKey)!;
+        return library.OpenTagAssignments
+            .Where(a => a.ImageId == imageId && a.TypeId == type.TypeId &&
+                        !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, a))
+            .ToList();
+    }
+
+    private static async Task TestAiStrategyIsolation()
+    {
+        using var temp = new TempDirectory("ai-strategy-isolation");
+        using var f = await CreateAcceleratedFixtureAsync(temp.Path, "strategy", 3,
+            AiTaggingStrategies.Deep, bindVisual: true, bindResearch: true);
+        var settings = f.Settings;
+        settings.ActiveAiProfileId = f.Research.Id;
+        var store = new SettingsStore(f.Paths, f.Credentials);
+        var disclosure = AiTaggingStrategyRules.BuildDisclosure(settings, AiTagOperations.VisualRefresh);
+        Assert(disclosure.Contains("vision.test") && !disclosure.Contains("research.test"),
+            "深度模式的单独画面刷新只展示实际视觉连接");
+        var old = await f.Queue.EnqueueScopedAsync(settings, new AiTagOperationRequest(
+            new[] { f.Images[0].ImageId }, AiTagRunReasons.SingleUpdate, AiTagOperations.Update));
+        var handler = new StubHttpMessageHandler((_, body, _) =>
+            Task.FromResult(ChatResponse(BuildPromptResult(body, f.Library))));
+        using var http = new HttpClient(handler);
+        Assert(store.ApplyAiTaggingStrategyChange(settings, AiTaggingStrategies.Quick,
+            f.Visual.Id, f.Research.Id, false, false, false, 4).Success, "切换至快速");
+        using (var quick = CreateAcceleratedWorker(f, http))
+        {
+            Assert(await quick.FindNextQueuedRunAsync() is null &&
+                   f.Queue.GetOperations(old.BatchId).Single().Status == AiTagOperationStatuses.Queued,
+                "旧激活研究连接不能在快速模式消费积压");
+        }
+
+        await f.Queue.EnqueueScopedAsync(settings, new AiTagOperationRequest(
+            new[] { f.Images[1].ImageId }, AiTagRunReasons.SingleUpdate, AiTagOperations.Update));
+        settings.AiTaggingStrategy = AiTaggingStrategies.Deep;
+        var refresh = await f.Queue.EnqueueScopedAsync(settings, new AiTagOperationRequest(
+            new[] { f.Images[2].ImageId }, AiTagRunReasons.SingleUpdate, AiTagOperations.VisualRefresh));
+        using (var deep = CreateAcceleratedWorker(f, http))
+        {
+            await ProcessNextAcceleratedStageAsync(f, deep);
+            await ProcessNextAcceleratedStageAsync(f, deep);
+            Assert(await deep.FindNextQueuedRunAsync() is null && handler.Requests.Count == 2 &&
+                   f.Queue.GetOperations(refresh.BatchId).Single().Status == AiTagOperationStatuses.Applied,
+                "深度只消费研究和显式画面刷新，不处理快速的旧积压");
+        }
+
+        var before = File.ReadAllText(f.Paths.SettingsPath);
+        settings.AiDeepSeekApiKey = "fake-unmigrated-key";
+        settings.AiMigrationPending = true;
+        var change = store.ApplyAiTaggingStrategyChange(settings, AiTaggingStrategies.Smart,
+            f.Visual.Id, f.Research.Id, false, true, true, 8);
+        Assert(!change.Success && File.ReadAllText(f.Paths.SettingsPath) == before &&
+               settings.AiTaggingStrategy == AiTaggingStrategies.Deep && settings.AiMaxConcurrency == 4,
+            "旧密钥未迁移时保存策略失败，保留原文件并回滚设置");
+    }
+
+    private static async Task TestAiQueueIsolation()
+    {
+        using var temp = new TempDirectory("ai-queue-isolation");
+        using var f = await CreateAcceleratedFixtureAsync(temp.Path, "queue", 2,
+            AiTaggingStrategies.Quick, bindVisual: true, bindResearch: false);
+        var image = f.Images[0].ImageId;
+        var request = new AiTagOperationRequest(new[] { image }, AiTagRunReasons.SingleUpdate,
+            AiTagOperations.Update);
+        var dsh = AiExecutionBinding.ForDsh(f.Settings);
+        var legacy = await f.Queue.EnqueueAsync(new[] { image }, request.Reason, dsh);
+        Equal(1, f.Queue.GetSummary(legacyOnly: true).QueuedCount, "DSH 等待任务可见");
+        var api = await f.Queue.EnqueueScopedAsync(f.Settings, request);
+        Assert(api.SupersededRunIds.Contains(legacy.Run!.RunId) &&
+               !await f.Queue.WriteInboxResultAsync(legacy.Run.RunId, "{}"), "内置 API 取代 DSH，拒绝迟到写回");
+        Equal(0, f.Queue.GetSummary(legacyOnly: true).QueuedCount, "API 任务不计入 DSH 等待数");
+        var nextDsh = await f.Queue.EnqueueAsync(new[] { image }, request.Reason, dsh);
+        Equal(AiTagOperationStatuses.Superseded, f.Queue.GetOperations(api.BatchId).Single().Status,
+            "DSH 取代 API 时同步终止操作");
+        Assert(nextDsh.SupersededRunIds.Contains(f.Queue.GetStageRecords(batchId: api.BatchId).Single().RunId),
+            "DSH 取代 API 时同步终止阶段");
+
+        foreach (var invalid in new[] { "{", "{\"runId\":\"wrong\",\"items\":[]}" })
+        {
+            var submission = await f.Queue.EnqueueScopedAsync(f.Settings, request);
+            var stage = f.Queue.GetStageRecords(batchId: submission.BatchId).Single();
+            await f.Queue.WriteInboxResultAsync(stage.RunId, invalid);
+            Equal(1, (await f.Queue.PollAndApplyAsync()).FailedThisPoll, "损坏的 inbox 归档失败");
+            Equal(AiTagOperationStatuses.Failed, f.Queue.GetOperation(stage.OperationId)!.Status,
+                "解析失败同步结束操作");
+            Equal(stage.OperationId, f.Queue.GetRetryableOperations().Single().OperationId,
+                "只允许重试最新失败操作");
+        }
+
+        var failed = f.Queue.GetRetryableOperations().Single();
+        var current = await f.Queue.EnqueueScopedAsync(f.Settings, request);
+        Assert(!(await f.Queue.RetryFailedStageAsync(failed.OperationId)).Success,
+            "新任务等待期间拒绝重试同图的旧失败");
+        var ledger = new SqliteCatalogStore(f.Paths.StoreRoot);
+        Equal(1, ledger.LoadAiTagStageRecords(queuedOnly: true).Count, "领取查询只加载等待阶段");
+        var handler = new StubHttpMessageHandler((_, body, _) =>
+            Task.FromResult(ChatResponse(BuildPromptResult(body, f.Library))));
+        using var http = new HttpClient(handler);
+        using var worker = CreateAcceleratedWorker(f, http);
+        await ProcessNextAcceleratedStageAsync(f, worker);
+        Assert(f.Queue.GetRetryableOperations().Count == 0 &&
+               !(await f.Queue.RetryFailedStageAsync(failed.OperationId)).Success,
+            "较新任务成功后不可复活历史失败");
+        Equal<Guid?>(current.BatchId, f.Queue.GetDisplayBatchId(), "显示当前批次");
+        var summary = f.Queue.GetBatchSummary(f.Queue.GetDisplayBatchId());
+        Assert(summary.CompletedCount == 1 && summary.FailedCount == 0 && summary.ImageCount == 1,
+            "历史失败不影响当前批次统计");
+        Assert(ledger.LoadAiTagStageRecords(queuedOnly: true).Count == 0 &&
+               await worker.FindNextQueuedRunAsync() is null, "空队列不领取历史任务");
+    }
+
+    private static async Task TestAiDiskVersionGuards()
+    {
+        using var temp = new TempDirectory("ai-disk-guard");
+        using var f = await CreateAcceleratedFixtureAsync(temp.Path, "disk", 2,
+            AiTaggingStrategies.Quick, bindVisual: true, bindResearch: false);
+        var handler = new StubHttpMessageHandler((_, body, _) =>
+            Task.FromResult(ChatResponse(BuildPromptResult(body, f.Library))));
+        using var http = new HttpClient(handler);
+        using var worker = CreateAcceleratedWorker(f, http);
+        var binding = AiExecutionBinding.ForProfile(f.Visual);
+        foreach (var image in f.Images)
+        {
+            var submitted = await f.Queue.EnqueueScopedAsync(f.Settings, new AiTagOperationRequest(
+                new[] { image.ImageId }, AiTagRunReasons.SingleUpdate, AiTagOperations.VisualRefresh));
+            var run = (await worker.FindNextQueuedRunAsync())!;
+            if (image == f.Images[0])
+            {
+                await File.AppendAllTextAsync(image.FilePath, "changed");
+                Assert(!(await worker.ProcessRunAsync(run)).Success, "领取后原图变更，编码前停止");
+            }
+            else
+            {
+                var prepared = await f.Queue.PrepareStageForSubmissionAsync(run.RunId, binding);
+                Assert(!prepared.Stopped, "图片初始版本有效");
+                await File.AppendAllTextAsync(image.FilePath, "changed");
+                await ExpectThrowsAnyAsync<AiSubmissionStoppedException>(
+                    () => f.Queue.EnsureStageActiveForSubmissionAsync(run.RunId, binding),
+                    "已准备的请求发送前再次核对磁盘");
+                f.Queue.ReleaseClaim(run.RunId);
+            }
+            Equal(AiTagOperationStatuses.Failed, f.Queue.GetOperations(submitted.BatchId).Single().Status,
+                "磁盘版本变化终止操作");
+        }
+        Equal(0, handler.Requests.Count, "变化后的原图没有上传");
+    }
+
+    private static async Task TestAcceleratedTaggingPipeline()
+    {
+        // -------------------------------------------------------------
+        // A. Quick fill: 1024 input, per-image operation, exact cache reuse
+        // -------------------------------------------------------------
+        using (var tempA = new TempDirectory("accel-quick"))
+        {
+            var fixture = await CreateAcceleratedFixtureAsync(tempA.Path, "A", 3,
+                AiTaggingStrategies.Quick, bindVisual: true, bindResearch: false);
+            try
+            {
+                var handler = new StubHttpMessageHandler((_, body, _) =>
+                {
+                    var model = ExtractModel(body);
+                    Assert(model == "vision-model", "快速策略只发送到画面识别连接");
+                    Assert(ExtractPromptTargets(ExtractPromptText(body)).Count > 0, "视觉请求包含实际目标类型");
+                    return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture.Library,
+                        (m, key) => key == "ip"
+                            ? ("Neon Genesis Evangelion", 0.9)
+                            : (fixture.Library.TagLibrary.FindType(key)!.NoneValue.Key, 0.9))));
+                });
+                using var http = new HttpClient(handler);
+                using var worker = CreateAcceleratedWorker(fixture, http);
+
+                var enqueue = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(fixture.Images.Select(i => i.ImageId).ToList(),
+                        AiTagRunReasons.AutoImport, AiTagOperations.FillMissing));
+                Assert(enqueue.Success && enqueue.Operations.Count == 3, "快速补全为每张图建立独立操作");
+                var operations = fixture.Queue.GetOperations(enqueue.BatchId);
+                Assert(operations.All(o => o.Strategy == AiTaggingStrategies.Quick &&
+                                           o.Kind == AiTagOperations.FillMissing), "操作记录策略与范围快照");
+                var stages = fixture.Queue.GetStageRecords(batchId: enqueue.BatchId);
+                Equal(3, stages.Count, "每张图只有独立视觉阶段");
+                Assert(stages.All(s => s.Stage == AiTagStages.Visual), "快速策略无研究阶段");
+
+                await ProcessNextAcceleratedStageAsync(fixture, worker);
+                await ProcessNextAcceleratedStageAsync(fixture, worker);
+                await ProcessNextAcceleratedStageAsync(fixture, worker);
+                Equal(1, handler.Requests.Count, "相同文件与配置的第二/三张图命中精确画面复用，不再请求");
+                var allTouched = fixture.Images.All(i =>
+                    fixture.Library.TagAssignments.Any(a => a.ImageId == i.ImageId && a.IsAi) ||
+                    fixture.Library.OpenTagAssignments.Any(a => a.ImageId == i.ImageId && a.IsAi));
+                Assert(allTouched, "命中缓存仍走 inbox 校验并为每张图写入自身 ID 的标签");
+                var ipFirst = ActiveOpenTags(fixture.Library, fixture.Images[0].ImageId, "ip").Single();
+                Assert(ipFirst.IsAi && ipFirst.Value == "Neon Genesis Evangelion", "视觉开放 IP 正常写入");
+
+                var request = handler.Requests[0];
+                using (var reqDoc = JsonDocument.Parse(request.Body))
+                {
+                    var root = reqDoc.RootElement;
+                    Assert(!root.TryGetProperty("tools", out _) && !root.TryGetProperty("thinking", out _) &&
+                           !root.TryGetProperty("reasoning_effort", out _), "视觉请求省略工具和厂商推理字段");
+                    var imageUrl = root.GetProperty("messages")[0].GetProperty("content").EnumerateArray()
+                        .Single(b => b.GetProperty("type").GetString() == "image_url")
+                        .GetProperty("image_url").GetProperty("url").GetString()!;
+                    var bytes = Convert.FromBase64String(imageUrl["data:image/jpeg;base64,".Length..]);
+                    var frame = DecodeFrame(bytes);
+                    Assert(Math.Max(frame.PixelWidth, frame.PixelHeight) <= 1024,
+                        "视觉请求派生长边不超过 1024");
+                }
+
+                Assert(!request.Body.Contains("image-00.jpg", StringComparison.Ordinal) &&
+                       !request.Body.Contains(tempA.Path, StringComparison.OrdinalIgnoreCase),
+                    "请求不含文件名或本地路径");
+                var summary = fixture.Queue.GetBatchSummary(enqueue.BatchId, now: DateTimeOffset.UtcNow);
+                Equal(3, summary.ImageCount, "按图片统计批次");
+                Equal(3, summary.CompletedCount, "三张图完成");
+                Equal(1, summary.VisualRequestCount, "缓存命中不增加请求数");
+                Equal(1.0, summary.SuccessRate, "成功率按图片计算");
+
+                Assert(await fixture.Queue.ClearVisualCacheAsync() >= 0, "可清理画面复用缓存");
+                Assert(ActiveOpenTags(fixture.Library, fixture.Images[1].ImageId, "ip").Any(a => a.IsAi),
+                    "清理缓存不删除已提交标签");
+                var afterClear = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(new[] { fixture.Images[2].ImageId },
+                        AiTagRunReasons.AutoImport, AiTagOperations.FillMissing));
+                Assert(afterClear.SkippedImageIds.Contains(fixture.Images[2].ImageId),
+                    "已有效的 AI 标签不会被补全再次请求");
+                var forced = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(new[] { fixture.Images[0].ImageId },
+                        AiTagRunReasons.SingleUpdate, AiTagOperations.VisualRefresh));
+                await ProcessNextAcceleratedStageAsync(fixture, worker);
+                Equal(2, handler.Requests.Count, "显式刷新强制请求并绕过缓存");
+                Assert(forced.Success, "显式刷新操作入队");
+            }
+            finally
+            {
+                fixture.Dispose();
+            }
+        }
+
+        // -------------------------------------------------------------
+        // B. Smart: visual commits first, deterministic research follow-up,
+        //    unverified none preserves visual positive, recovery/offline inbox
+        // -------------------------------------------------------------
+        using (var tempB = new TempDirectory("accel-smart"))
+        {
+            var fixture = await CreateAcceleratedFixtureAsync(tempB.Path, "B", 2,
+                AiTaggingStrategies.Smart, bindVisual: true, bindResearch: true, recheckSourceUrl: true);
+            try
+            {
+                var visualValues = new Func<string, string, (string, double)>((model, key) =>
+                {
+                    var type = fixture.Library.TagLibrary.FindType(key)!;
+                    if (model == "vision-model")
+                    {
+                        return key switch
+                        {
+                            "ip" => ("Neon Genesis Evangelion", 0.74),
+                            "character" => ("Rei Ayanami", 0.90),
+                            _ => (type.NoneValue.Key, 0.90)
+                        };
+                    }
+
+                    return key switch
+                    {
+                        "ip" => (type.NoneValue.Key, 0.95),
+                        "source_url" => ("https://example.test/post/123", 0.88),
+                        _ => (type.NoneValue.Key, 0.90)
+                    };
+                });
+                var handler = new StubHttpMessageHandler((_, body, _) =>
+                    Task.FromResult(ChatResponse(BuildPromptResult(body, fixture.Library, visualValues))));
+                using var http = new HttpClient(handler);
+                using var worker = CreateAcceleratedWorker(fixture, http);
+
+                var image = fixture.Images[0];
+                var enqueue = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate,
+                        AiTagOperations.Update));
+                Assert(enqueue.Success, "智能任务入队成功");
+                var operation = fixture.Queue.GetOperations(enqueue.BatchId).Single();
+
+                // Visual stage.
+                var visualOutcome = await ProcessNextAcceleratedStageAsync(fixture, worker);
+                Equal(1, handler.Requests.Count, "智能阶段先只发送视觉请求");
+                var ipAfterVisual = ActiveOpenTags(fixture.Library, image.ImageId, "ip").Single();
+                Assert(ipAfterVisual.IsAi && ipAfterVisual.Value == "Neon Genesis Evangelion" &&
+                       ipAfterVisual.Confidence == 0.74, "视觉结果立即写入可供筛选");
+                var characterAfterVisual = ActiveOpenTags(fixture.Library, image.ImageId, "character").Single();
+                Assert(characterAfterVisual.IsAi && characterAfterVisual.Value == "Rei Ayanami",
+                    "高置信度角色写入视觉标签");
+                var opPending = fixture.Queue.GetOperations().Single(o => o.OperationId == operation.OperationId);
+                Equal(AiTagOperationStatuses.ResearchPending, opPending.Status, "画面已保存并等待研究");
+                var stages = fixture.Queue.GetStageRecords(operation.OperationId);
+                var childStage = stages.SingleOrDefault(s => s.Stage == AiTagStages.Research);
+                Assert(childStage is not null && childStage.ParentRunId == stages.Single(s => s.Stage == AiTagStages.Visual).RunId,
+                    "视觉提交事务生成唯一研究子阶段与原父 run");
+                var childScope = childStage!.RequestedScope.OrderBy(k => k).ToList();
+                Assert(childScope.SequenceEqual(new[] { "ip", "source_url" }),
+                    "研究范围只含 0.74 存疑 IP 与勾选缺失来源链接");
+                var plan = fixture.Queue.GetResearchPlans(operation.OperationId).Single();
+                Assert(plan.ChildRunId == childStage.RunId && plan.Status == AiTagResearchPlanStatuses.Created,
+                    "研究计划保存唯一子 runId 并原子生成 outbox");
+                Assert(File.Exists(fixture.Queue.GetOutboxPath(childStage.RunId)), "子阶段 outbox 已发布");
+                var summaryMid = fixture.Queue.GetBatchSummary(enqueue.BatchId, now: DateTimeOffset.UtcNow);
+                Assert(summaryMid.VisualAvailableCount == 1 && summaryMid.ResearchPendingCount == 1,
+                    "面板区分已可用画面与待研究");
+
+                // Simulate crash/restart between commit and outbox publication, then prefer inbox offline.
+                File.Delete(fixture.Queue.GetOutboxPath(childStage.RunId));
+                var queueRecover = new AiTagQueueService(fixture.Paths, fixture.Library);
+                await queueRecover.InitializeAsync();
+                Assert(File.Exists(queueRecover.GetOutboxPath(childStage.RunId)),
+                    "启动补建缺失的子阶段 outbox");
+                File.Delete(queueRecover.GetOutboxPath(childStage.RunId));
+                var childPrompt = $$"""
+                    Cover EVERY requested type: "ip", "source_url".
+                    {"runId":"{{childStage.RunId:N}}","libraryVersion":"{{fixture.Library.TagLibrary.Version}}"}
+                    """;
+                var childResult = new TaggingResultDocument
+                {
+                    SchemaVersion = 1,
+                    RunId = childStage.RunId.ToString("N"),
+                    LibraryVersion = fixture.Library.TagLibrary.Version,
+                    Items = new List<TaggingResultItem>
+                    {
+                        new()
+                        {
+                            ImageId = image.ImageId.ToString("N"),
+                            Tags = new List<TaggingResultEntry>
+                            {
+                                new() { Type = "ip", Value = fixture.Library.TagLibrary.FindType("ip")!.NoneValue.Key, Confidence = 0.95 },
+                                new() { Type = "source_url", Value = "https://example.test/post/123", Confidence = 0.88 }
+                            }
+                        }
+                    }
+                };
+                await File.WriteAllTextAsync(queueRecover.GetInboxPath(childStage.RunId),
+                    JsonSerializer.Serialize(childResult, TaggingJobCodec.JsonOptions));
+                var queueOffline = new AiTagQueueService(fixture.Paths, fixture.Library);
+                await queueOffline.InitializeAsync();
+                Assert(!File.Exists(queueOffline.GetOutboxPath(childStage.RunId)),
+                    "已有 inbox 时优先处理 inbox，不重复发布 outbox");
+                var offlinePoll = await queueOffline.PollAndApplyAsync();
+                Equal(1, offlinePoll.AppliedThisPoll, "离线轮询无需 Key 或网络即可校验并应用已有研究结果");
+                Equal(1, handler.Requests.Count, "离线应用未发送研究 HTTP 请求");
+                var ipAfterResearch = ActiveOpenTags(fixture.Library, image.ImageId, "ip").Single();
+                Assert(ipAfterResearch.IsAi && ipAfterResearch.Value == "Neon Genesis Evangelion" &&
+                       ipAfterResearch.Confidence == 0.74, "研究返回合法无时保留视觉 IP 正值");
+                Assert(fixture.Library.UnverifiedTags.Any(u =>
+                        u.ImageId == image.ImageId && u.TypeId == fixture.Library.TagLibrary.FindType("ip")!.TypeId),
+                    "被研究无结果覆盖的存疑正值标记为未核实");
+                var urlAfter = ActiveOpenTags(fixture.Library, image.ImageId, "source_url").Single();
+                Assert(urlAfter.IsAi && urlAfter.Value == "https://example.test/post/123",
+                    "研究链接写入 AI 标签");
+                var opDone = fixture.Queue.GetOperations().Single(o => o.OperationId == operation.OperationId);
+                Equal(AiTagOperationStatuses.Applied, opDone.Status, "研究成功完成操作");
+
+                // Smart both identity none -> no research request even with old positives.
+                var image2 = fixture.Images[1];
+                await fixture.Library.ApplyAiTagSuggestionsAsync(new[]
+                {
+                    new TagSuggestion(image2.ImageId, "ip", "OldIP", 0.9),
+                    new TagSuggestion(image2.ImageId, "character", "OldCharacter", 0.9)
+                });
+                var noneVisual = new Func<string, string, (string, double)>((model, key) =>
+                {
+                    var type = fixture.Library.TagLibrary.FindType(key)!;
+                    return model == "vision-model" && key is "ip" or "character"
+                        ? (type.NoneValue.Key, 0.95)
+                        : (type.NoneValue.Key, 0.90);
+                });
+                var noneHandler = new StubHttpMessageHandler((_, body, _) =>
+                    Task.FromResult(ChatResponse(BuildPromptResult(body, fixture.Library, noneVisual))));
+                using var noneHttp = new HttpClient(noneHandler);
+                using var noneWorker = CreateAcceleratedWorker(fixture, noneHttp);
+                fixture.Settings.AiSmartRecheckSourceUrl = false;
+                var noneEnqueue = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(new[] { image2.ImageId }, AiTagRunReasons.SingleUpdate,
+                        AiTagOperations.Update));
+                Assert(noneEnqueue.Success, "双无测试任务入队");
+                await ProcessNextAcceleratedStageAsync(fixture, noneWorker);
+                Equal(1, noneHandler.Requests.Count, "两项身份均为无不触发研究请求");
+                Equal(0, fixture.Queue.GetStageRecords(batchId: noneEnqueue.BatchId)
+                    .Count(s => s.Stage == AiTagStages.Research), "双无操作直接完成无子研究阶段");
+                var noneOp = fixture.Queue.GetOperations(noneEnqueue.BatchId).Single();
+                Equal(AiTagOperationStatuses.Applied, noneOp.Status, "双无操作在视觉写回后完成");
+            }
+            finally
+            {
+                fixture.Dispose();
+            }
+        }
+
+        // -------------------------------------------------------------
+        // C. Deep full research, independent refresh, retry failed stage, supersede
+        // -------------------------------------------------------------
+        using (var tempC = new TempDirectory("accel-deep"))
+        {
+            var fixture = await CreateAcceleratedFixtureAsync(tempC.Path, "C", 3,
+                AiTaggingStrategies.Deep, bindVisual: false, bindResearch: true);
+            try
+            {
+                var handler = new StubHttpMessageHandler((_, body, _) =>
+                {
+                    var model = ExtractModel(body);
+                    Assert(model == "research-model", "深度策略只发送到研究连接");
+                    using var doc = JsonDocument.Parse(body);
+                    Assert(doc.RootElement.TryGetProperty("tools", out _) &&
+                           doc.RootElement.TryGetProperty("thinking", out _), "研究请求带工具与思考字段");
+                    return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture.Library,
+                        (m, key) => (fixture.Library.TagLibrary.FindType(key)!.NoneValue.Key, 0.9))));
+                });
+                using var http = new HttpClient(handler);
+                using var worker = CreateAcceleratedWorker(fixture, http);
+
+                var deepEnqueue = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(new[] { fixture.Images[0].ImageId },
+                        AiTagRunReasons.SingleUpdate, AiTagOperations.Update));
+                Assert(deepEnqueue.Success, "深度任务入队：" + deepEnqueue.Error +
+                    " ops=" + deepEnqueue.Operations.Count + " skipped=" + deepEnqueue.SkippedImageIds.Count);
+                await ProcessNextAcceleratedStageAsync(fixture, worker);
+                Equal(1, handler.Requests.Count, "深度一次完整研究请求");
+                var deepStages = fixture.Queue.GetStageRecords(batchId: deepEnqueue.BatchId);
+                Assert(deepStages.Count == 1 && deepStages[0].Stage == AiTagStages.Research,
+                    "深度不运行独立视觉阶段");
+                Assert(fixture.Queue.GetOperations(deepEnqueue.BatchId).Single().Status ==
+                       AiTagOperationStatuses.Applied, "深度研究完成后操作完成");
+
+                // Deep research-only installation cannot run explicit visual refresh and explains missing profile.
+                var noVisualRefresh = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(new[] { fixture.Images[1].ImageId },
+                        AiTagRunReasons.SingleUpdate, AiTagOperations.VisualRefresh));
+                Assert(!noVisualRefresh.Success && noVisualRefresh.Error!.Contains("画面识别连接"),
+                    "深度配置缺少视觉连接时显式画面刷新明确报错不降级");
+                Equal(1, handler.Requests.Count, "缺失视觉配置的请求不发送任何任务");
+
+                // Quick profile/process: visual refresh does not run research; source research does not rerun visual.
+                var smartFixture = await CreateAcceleratedFixtureAsync(tempC.Path, "E", 1,
+                    AiTaggingStrategies.Smart, bindVisual: true, bindResearch: true);
+                try
+                {
+                    var image = smartFixture.Images[0];
+                    var content = smartFixture.Library.TagLibrary.FindType("content")!;
+                    var source = smartFixture.Library.TagLibrary.FindType("source_url")!;
+                    await smartFixture.Library.SetImageTypeTagsAsync(image.ImageId, content.TypeId,
+                        new[] { content.NoneValue.ValueId });
+                    await smartFixture.Library.ApplyAiTagSuggestionsAsync(new[]
+                    {
+                        new TagSuggestion(image.ImageId, "source_url", "https://old.example/post/1", 0.9),
+                        new TagSuggestion(image.ImageId, "ip", "OldIP", 0.9)
+                    });
+                    var requestsSeen = new List<(string Model, List<string> Keys)>();
+                    var smartHandler = new StubHttpMessageHandler((_, body, _) =>
+                    {
+                        var model = ExtractModel(body);
+                        using var doc = JsonDocument.Parse(body);
+                        var prompt = doc.RootElement.GetProperty("messages")[0].GetProperty("content")[0]
+                            .GetProperty("text").GetString()!;
+                        requestsSeen.Add((model, ExtractPromptTargets(prompt)));
+                        return Task.FromResult(ChatResponse(BuildPromptResult(body, smartFixture.Library,
+                            (m, key) =>
+                            {
+                                var type = smartFixture.Library.TagLibrary.FindType(key)!;
+                                if (m == "vision-model")
+                                {
+                                    return key == "ip"
+                                        ? ("NewIP", 0.74)
+                                        : (type.NoneValue.Key, 0.9);
+                                }
+
+                                return key switch
+                                {
+                                    "coser" => ("微博@coser", 0.9),
+                                    "source_platform" => ("微博", 0.9),
+                                    "source_url" => ("https://new.example/post/2", 0.9),
+                                    _ => (type.NoneValue.Key, 0.9)
+                                };
+                            })));
+                    });
+                    using var smartHttp = new HttpClient(smartHandler);
+                    using var smartWorker = CreateAcceleratedWorker(smartFixture, smartHttp);
+
+                    var visualRefresh = await smartFixture.Queue.EnqueueScopedAsync(smartFixture.Settings,
+                        new AiTagOperationRequest(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate,
+                            AiTagOperations.VisualRefresh));
+                    Assert(visualRefresh.Success, "显式重新识别画面入队");
+                    await ProcessNextAcceleratedStageAsync(smartFixture, smartWorker);
+                    Equal(1, requestsSeen.Count, "显式画面刷新只请求一次画面");
+                    var refreshKeys = requestsSeen[0].Keys;
+                    Assert(refreshKeys.Contains("ip") && refreshKeys.Contains("character") &&
+                           !refreshKeys.Contains("source_url") && !refreshKeys.Contains("coser"),
+                        "画面刷新范围仅封闭类型和 IP/角色");
+                    var ipRefreshed = ActiveOpenTags(smartFixture.Library, image.ImageId, "ip").Single();
+                    Assert(ipRefreshed.IsAi && ipRefreshed.Value == "NewIP", "画面刷新即使低置信度也不触发补查");
+                    Assert(ActiveOpenTags(smartFixture.Library, image.ImageId, "source_url").Single().Value ==
+                           "https://old.example/post/1", "画面刷新不修改来源字段");
+                    Equal(0, smartFixture.Queue.GetStageRecords(batchId: visualRefresh.BatchId)
+                        .Count(s => s.Stage == AiTagStages.Research), "显式画面刷新结束后不补查");
+
+                    var sourceResearch = await smartFixture.Queue.EnqueueScopedAsync(smartFixture.Settings,
+                        new AiTagOperationRequest(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate,
+                            AiTagOperations.ResearchSources));
+                    Assert(sourceResearch.Success, "深度研究来源入队");
+                    await ProcessNextAcceleratedStageAsync(smartFixture, smartWorker);
+                    Equal(2, requestsSeen.Count, "来源研究只请求一次研究阶段");
+                    Assert(requestsSeen[1].Model == "research-model", "来源研究走研究连接");
+                    var sourceKeys = requestsSeen[1].Keys;
+                    Assert(!sourceKeys.Contains("ip") && !sourceKeys.Contains("character") &&
+                           sourceKeys.Contains("coser") && sourceKeys.Contains("source_platform") &&
+                           sourceKeys.Contains("source_url"),
+                        "来源研究仅覆盖 coser/来源平台/原帖链接");
+                    Assert(ActiveOpenTags(smartFixture.Library, image.ImageId, "source_url").Single().Value ==
+                           "https://new.example/post/2", "来源研究显式刷新可替换旧 AI 原帖链接");
+                    Assert(ActiveOpenTags(smartFixture.Library, image.ImageId, "ip").Single().Value == "NewIP",
+                        "来源研究不改动 IP/角色/封闭类型");
+
+                    // Retry failed research only after visual success.
+                    var image2 = smartFixture.Images[0];
+                    // Add a fresh second image by copying through a new fixture is overkill; create operation on another fixture image not present.
+                }
+                finally
+                {
+                    smartFixture.Dispose();
+                }
+
+                // Retry failed research stage with a distinct image and mutable handler.
+                var retryFixture = await CreateAcceleratedFixtureAsync(tempC.Path, "F", 1,
+                    AiTaggingStrategies.Smart, bindVisual: true, bindResearch: true, recheckSourceUrl: true);
+                try
+                {
+                    var image = retryFixture.Images[0];
+                    var researchFails = true;
+                    var requests = new List<(string Model, List<string> Keys)>();
+                    var retryHandler = new StubHttpMessageHandler((_, body, _) =>
+                    {
+                        var model = ExtractModel(body);
+                        using var doc = JsonDocument.Parse(body);
+                        var prompt = doc.RootElement.GetProperty("messages")[0].GetProperty("content")[0]
+                            .GetProperty("text").GetString()!;
+                        requests.Add((model, ExtractPromptTargets(prompt)));
+                        if (model == "vision-model")
+                        {
+                            return Task.FromResult(ChatResponse(BuildPromptResult(body, retryFixture.Library,
+                                (m, key) =>
+                                {
+                                    var type = retryFixture.Library.TagLibrary.FindType(key)!;
+                                    return key switch
+                                    {
+                                        "ip" => ("Neon Genesis Evangelion", 0.74),
+                                        "character" => ("Rei Ayanami", 0.90),
+                                        _ => (type.NoneValue.Key, 0.9)
+                                    };
+                                })));
+                        }
+
+                        if (researchFails)
+                        {
+                            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError)
+                            {
+                                Content = new StringContent("server failure raw secret", Encoding.UTF8, "text/plain")
+                            });
+                        }
+
+                        return Task.FromResult(ChatResponse(BuildPromptResult(body, retryFixture.Library,
+                            (m, key) =>
+                            {
+                                var type = retryFixture.Library.TagLibrary.FindType(key)!;
+                                return key == "ip"
+                                    ? ("Neon Genesis Evangelion TV", 0.95)
+                                    : (type.NoneValue.Key, 0.9);
+                            })));
+                    });
+                    using var retryHttp = new HttpClient(retryHandler);
+                    using var retryWorker = CreateAcceleratedWorker(retryFixture, retryHttp);
+                    var enqueue = await retryFixture.Queue.EnqueueScopedAsync(retryFixture.Settings,
+                        new AiTagOperationRequest(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate,
+                            AiTagOperations.Update));
+                    await ProcessNextAcceleratedStageAsync(retryFixture, retryWorker);
+                    var failedOutcome = await ProcessNextAcceleratedStageAsync(retryFixture, retryWorker,
+                        expectSuccess: false);
+                    Assert(!failedOutcome.Success && !failedOutcome.Paused, "研究 HTTP 失败不标记暂停");
+                    Assert(!failedOutcome.Error!.Contains("raw secret", StringComparison.Ordinal),
+                        "失败诊断已脱敏");
+                    var failedOp = retryFixture.Queue.GetOperations(enqueue.BatchId).Single();
+                    Equal(AiTagOperationStatuses.ResearchFailed, failedOp.Status, "画面成功但研究失败单独标记");
+                    var ipPreserved = ActiveOpenTags(retryFixture.Library, image.ImageId, "ip").Single();
+                    Assert(ipPreserved.IsAi && ipPreserved.Value == "Neon Genesis Evangelion",
+                        "研究失败保留已提交画面标签");
+                    Equal(2, requests.Count, "失败研究已发送视觉与研究各一次");
+
+                    // Manual target added before retry must be excluded; no visual request repeats.
+                    var source = retryFixture.Library.TagLibrary.FindType("source_url")!;
+                    await retryFixture.Library.SetImageOpenTagsAsync(image.ImageId, source.TypeId,
+                        new[] { "https://manual.example/post" });
+                    researchFails = false;
+                    var retry = await retryFixture.Queue.RetryFailedStageAsync(failedOp.OperationId);
+                    Assert(retry.Success && retry.Operations.Count == 1, "失败研究阶段可单独重试");
+                    await ProcessNextAcceleratedStageAsync(retryFixture, retryWorker);
+                    Equal(3, requests.Count, "重试仅新增研究请求，不重复视觉阶段");
+                    var retryKeys = requests[^1].Keys;
+                    Assert(retryKeys.SequenceEqual(new[] { "ip" }),
+                        "重试重新核对当前可写目标并排除人工来源");
+                    var ipAfterRetry = ActiveOpenTags(retryFixture.Library, image.ImageId, "ip").Single();
+                    Assert(ipAfterRetry.IsAi && ipAfterRetry.Value == "Neon Genesis Evangelion TV",
+                        "研究重试成功替换画面存疑值");
+                    Assert(ActiveOpenTags(retryFixture.Library, image.ImageId, "source_url").Single().IsManual,
+                        "重试不覆盖人工来源值");
+                    var retryOp = retryFixture.Queue.GetOperations().Single(o => o.OperationId == failedOp.OperationId);
+                    Equal(AiTagOperationStatuses.Applied, retryOp.Status, "重试成功后操作完成");
+                }
+                finally
+                {
+                    retryFixture.Dispose();
+                }
+
+                // Supersede, manual-in-flight protection and delete invalidation on a fresh fixture.
+                var supersedeFixture = await CreateAcceleratedFixtureAsync(tempC.Path, "G", 2,
+                    AiTaggingStrategies.Quick, bindVisual: true, bindResearch: false);
+                try
+                {
+                    var image = supersedeFixture.Images[0];
+                    var manualDuring = true;
+                    var supHandler = new StubHttpMessageHandler((_, body, _) =>
+                    {
+                        if (manualDuring)
+                        {
+                            manualDuring = false;
+                            supersedeFixture.Library.SetImageOpenTagsAsync(image.ImageId,
+                                supersedeFixture.Library.TagLibrary.FindType("character")!.TypeId,
+                                new[] { "手工角色" }).GetAwaiter().GetResult();
+                        }
+
+                        return Task.FromResult(ChatResponse(BuildPromptResult(body, supersedeFixture.Library,
+                            (m, key) =>
+                            {
+                                var type = supersedeFixture.Library.TagLibrary.FindType(key)!;
+                                return key == "character"
+                                    ? ("AI角色", 0.9)
+                                    : (type.NoneValue.Key, 0.9);
+                            })));
+                    });
+                    using var supHttp = new HttpClient(supHandler);
+                    using var supWorker = CreateAcceleratedWorker(supersedeFixture, supHttp);
+                    var op1 = await supersedeFixture.Queue.EnqueueScopedAsync(supersedeFixture.Settings,
+                        new AiTagOperationRequest(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate,
+                            AiTagOperations.Update));
+                    var op2 = await supersedeFixture.Queue.EnqueueScopedAsync(supersedeFixture.Settings,
+                        new AiTagOperationRequest(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate,
+                            AiTagOperations.Update));
+                    Assert(op1.Operations.Count == 1 && op2.Operations.Count == 1, "同图两次操作均建立");
+                    var oldOp = supersedeFixture.Queue.GetOperations()
+                        .Single(o => o.OperationId == op1.Operations[0].OperationId);
+                    Equal(AiTagOperationStatuses.Superseded, oldOp.Status, "有工作的新操作取代旧操作");
+                    Assert(op2.SupersededRunIds.Contains(supersedeFixture.Queue.GetStageRecords()
+                        .Single(s => s.OperationId == oldOp.OperationId).RunId), "旧任务文件与 run 标记被取代");
+                    var next = await supWorker.FindNextQueuedRunAsync();
+                    Assert(next is not null, "只剩新操作可领取");
+                    var outcome = await supWorker.ProcessRunAsync(next!);
+                    Assert(outcome.Success, "新操作请求成功");
+                    var poll = await supersedeFixture.Queue.PollAndApplyAsync();
+                    Equal(1, poll.AppliedThisPoll, "新操作结果应用");
+                    var manualCharacter = ActiveOpenTags(supersedeFixture.Library, image.ImageId, "character").Single();
+                    Assert(manualCharacter.IsManual && manualCharacter.Value == "手工角色",
+                        "请求期间新增人工值在写回时跳过");
+                    Assert(ActiveOpenTags(supersedeFixture.Library, image.ImageId, "ip").Single().IsAi,
+                        "其他有效目标仍正常写回");
+
+                    // Deleting an image cancels its queued stage before any request.
+                    var image2 = supersedeFixture.Images[1];
+                    var queued = await supersedeFixture.Queue.EnqueueScopedAsync(supersedeFixture.Settings,
+                        new AiTagOperationRequest(new[] { image2.ImageId }, AiTagRunReasons.SingleUpdate,
+                            AiTagOperations.Update));
+                    Assert(queued.Success, "删除测试任务入队");
+                    var queuedRunId = supersedeFixture.Queue.GetStageRecords(batchId: queued.BatchId).Single().RunId;
+                    var beforeRequests = supHandler.Requests.Count;
+                    await supersedeFixture.Library.RemoveImagesAsync(new[] { image2.ImageId });
+                    var runStatus = new SqliteCatalogStore(supersedeFixture.Paths.StoreRoot).LoadAiTagRuns()
+                        .Single(r => r.RunId == queuedRunId).Status;
+                    Equal(AiTagRunStatuses.Cancelled, runStatus, "删除图片使排队阶段取消且迟到结果不能写回");
+                    Assert(await supWorker.FindNextQueuedRunAsync() is null, "删除后的旧任务不再发给 worker");
+                    Equal(beforeRequests, supHandler.Requests.Count, "删除后无新增请求");
+                }
+                finally
+                {
+                    supersedeFixture.Dispose();
+                }
+            }
+            finally
+            {
+                fixture.Dispose();
+            }
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, string what, int timeoutMs = 10000)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition())
+            {
+                return;
+            }
+
+            await Task.Delay(25);
+        }
+
+        throw new TestFailureException("等待超时：" + what);
+    }
+
+    private static async Task TestAcceleratedConcurrencyAndBackoff()
+    {
+        // -------------------------------------------------------------
+        // A. Bounded concurrency: configured 4 vs serial 1
+        // -------------------------------------------------------------
+        using (var temp = new TempDirectory("accel-concurrency"))
+        {
+            var parallelFixture = await CreateAcceleratedFixtureAsync(temp.Path, "P", 8,
+                AiTaggingStrategies.Quick, bindVisual: true, bindResearch: false, concurrency: 4);
+            try
+            {
+                var sync = new object();
+                var active = 0;
+                var maxActive = 0;
+                var parallelHandler = new StubHttpMessageHandler(async (_, body, ct) =>
+                {
+                    lock (sync)
+                    {
+                        active++;
+                        maxActive = Math.Max(maxActive, active);
+                    }
+
+                    await Task.Delay(80, ct);
+                    lock (sync)
+                    {
+                        active--;
+                    }
+
+                    return ChatResponse(BuildPromptResult(body, parallelFixture.Library));
+                });
+                using var http = new HttpClient(parallelHandler);
+                var host = new AiWorkerHost();
+                try
+                {
+                    var enqueue = await parallelFixture.Queue.EnqueueScopedAsync(parallelFixture.Settings,
+                        new AiTagOperationRequest(parallelFixture.Images.Select(i => i.ImageId).ToList(),
+                            AiTagRunReasons.BatchUpdate, AiTagOperations.Update));
+                    Assert(enqueue.Success, "并发测试任务入队");
+                    await host.StartAsync(parallelFixture.Queue,
+                        q => new BuiltinApiTagWorker(q, parallelFixture.Library, parallelFixture.Settings,
+                            http, parallelFixture.Credentials, parallelFixture.LocalState,
+                            delay: (_, _) => Task.CompletedTask),
+                        CancellationToken.None);
+                    await WaitUntilAsync(() => parallelFixture.Queue.GetOperations(enqueue.BatchId)
+                        .All(o => o.Status == AiTagOperationStatuses.Applied), "并发 4 全部完成", 15000);
+                    await host.StopAsync();
+                    Assert(maxActive <= 4 && maxActive >= 3, "并发上限 4 生效且实际并行：" + maxActive);
+                    Equal(8, parallelHandler.Requests.Count, "每图一次视觉请求");
+                    var summary = parallelFixture.Queue.GetBatchSummary(enqueue.BatchId,
+                        now: DateTimeOffset.UtcNow, concurrency: 4);
+                    Equal(8, summary.CompletedCount, "批次统计完成图片数");
+                    Assert(summary.ImagesPerMinute is > 0, "有样本时报告吞吐速度");
+                }
+                finally
+                {
+                    await host.DisposeAsync();
+                }
+            }
+            finally
+            {
+                parallelFixture.Dispose();
+            }
+
+            var serialFixture = await CreateAcceleratedFixtureAsync(temp.Path, "S", 3,
+                AiTaggingStrategies.Quick, bindVisual: true, bindResearch: false, concurrency: 1);
+            try
+            {
+                var sync = new object();
+                var active = 0;
+                var maxActive = 0;
+                var serialHandler = new StubHttpMessageHandler(async (_, body, ct) =>
+                {
+                    lock (sync)
+                    {
+                        active++;
+                        maxActive = Math.Max(maxActive, active);
+                    }
+
+                    await Task.Delay(50, ct);
+                    lock (sync)
+                    {
+                        active--;
+                    }
+
+                    return ChatResponse(BuildPromptResult(body, serialFixture.Library));
+                });
+                using var http = new HttpClient(serialHandler);
+                var host = new AiWorkerHost();
+                try
+                {
+                    var enqueue = await serialFixture.Queue.EnqueueScopedAsync(serialFixture.Settings,
+                        new AiTagOperationRequest(serialFixture.Images.Select(i => i.ImageId).ToList(),
+                            AiTagRunReasons.BatchUpdate, AiTagOperations.Update));
+                    await host.StartAsync(serialFixture.Queue,
+                        q => new BuiltinApiTagWorker(q, serialFixture.Library, serialFixture.Settings,
+                            http, serialFixture.Credentials, serialFixture.LocalState,
+                            delay: (_, _) => Task.CompletedTask),
+                        CancellationToken.None);
+                    await WaitUntilAsync(() => serialFixture.Queue.GetOperations(enqueue.BatchId)
+                        .All(o => o.Status == AiTagOperationStatuses.Applied), "并发 1 全部完成", 10000);
+                    await host.StopAsync();
+                    Equal(1, maxActive, "并发 1 串行调度");
+                }
+                finally
+                {
+                    await host.DisposeAsync();
+                }
+            }
+            finally
+            {
+                serialFixture.Dispose();
+            }
+        }
+
+        // -------------------------------------------------------------
+        // B. Research cap min(2,N) while visuals keep progressing
+        // -------------------------------------------------------------
+        using (var temp = new TempDirectory("accel-research-cap"))
+        {
+            var fixture = await CreateAcceleratedFixtureAsync(temp.Path, "R", 8,
+                AiTaggingStrategies.Deep, bindVisual: true, bindResearch: true, concurrency: 4);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sync = new object();
+            var researchActive = 0;
+            var maxResearch = 0;
+            var researchRequests = 0;
+            var visualRequests = 0;
+            var handler = new StubHttpMessageHandler(async (_, body, ct) =>
+            {
+                if (ExtractModel(body) == "research-model")
+                {
+                    lock (sync)
+                    {
+                        researchActive++;
+                        maxResearch = Math.Max(maxResearch, researchActive);
+                        researchRequests++;
+                    }
+
+                    try
+                    {
+                        await release.Task.WaitAsync(ct);
+                    }
+                    finally
+                    {
+                        lock (sync)
+                        {
+                            researchActive--;
+                        }
+                    }
+
+                    return ChatResponse(BuildPromptResult(body, fixture.Library));
+                }
+
+                lock (sync)
+                {
+                    visualRequests++;
+                }
+
+                return ChatResponse(BuildPromptResult(body, fixture.Library));
+            });
+            var host = new AiWorkerHost();
+            try
+            {
+                using var http = new HttpClient(handler);
+                var researchBatch = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(fixture.Images.Take(4).Select(i => i.ImageId).ToList(),
+                        AiTagRunReasons.BatchUpdate, AiTagOperations.Update));
+                var visualBatch = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(fixture.Images.Skip(4).Take(4).Select(i => i.ImageId).ToList(),
+                        AiTagRunReasons.BatchUpdate, AiTagOperations.VisualRefresh));
+                Assert(researchBatch.Success && visualBatch.Success, "混合批次入队");
+                await host.StartAsync(fixture.Queue,
+                    q => new BuiltinApiTagWorker(q, fixture.Library, fixture.Settings, http,
+                        fixture.Credentials, fixture.LocalState, delay: (_, _) => Task.CompletedTask),
+                    CancellationToken.None);
+                await WaitUntilAsync(() =>
+                    fixture.Queue.GetOperations(visualBatch.BatchId)
+                        .All(o => o.Status == AiTagOperationStatuses.Applied) &&
+                    researchRequests == 2, "阻塞研究时画面全部写回", 8000);
+                Equal(2, researchRequests, "研究并发上限为 2，不启动第三个研究请求");
+                Equal(4, visualRequests, "两个研究槽位阻塞时其余槽位完成全部画面请求");
+                Equal(2, maxResearch, "同时最多两个研究请求");
+                release.TrySetResult();
+                await WaitUntilAsync(() => fixture.Queue.GetOperations(researchBatch.BatchId)
+                    .All(o => o.Status == AiTagOperationStatuses.Applied), "释放后全部研究完成", 10000);
+                Equal(4, researchRequests, "全部研究请求完成");
+                Assert(maxResearch <= 2, "研究并发始终不超过 2：" + maxResearch);
+                await host.StopAsync();
+            }
+            finally
+            {
+                release.TrySetResult();
+                await host.DisposeAsync();
+                fixture.Dispose();
+            }
+        }
+
+        // -------------------------------------------------------------
+        // C. HTTP 429 halves connection limit, retries at most twice, recovers one slot after 5 successes
+        // -------------------------------------------------------------
+        using (var temp = new TempDirectory("accel-429"))
+        {
+            var fixture = await CreateAcceleratedFixtureAsync(temp.Path, "T", 5,
+                AiTaggingStrategies.Quick, bindVisual: true, bindResearch: false, concurrency: 4);
+            try
+            {
+                var requestCount = 0;
+                var handler = new StubHttpMessageHandler(async (_, body, ct) =>
+                {
+                    var n = Interlocked.Increment(ref requestCount);
+                    if (n == 1)
+                    {
+                        var tooMany = new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests)
+                        {
+                            Content = new StringContent("rate limited raw server text", Encoding.UTF8, "text/plain")
+                        };
+                        tooMany.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.Zero);
+                        return tooMany;
+                    }
+
+                    await Task.Delay(40, ct);
+                    return ChatResponse(BuildPromptResult(body, fixture.Library));
+                });
+                using var http = new HttpClient(handler);
+                BuiltinApiTagWorker? workerInstance = null;
+                var host = new AiWorkerHost();
+                try
+                {
+                    var enqueue = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                        new AiTagOperationRequest(fixture.Images.Select(i => i.ImageId).ToList(),
+                            AiTagRunReasons.BatchUpdate, AiTagOperations.Update));
+                    await host.StartAsync(fixture.Queue, q =>
+                    {
+                        workerInstance = new BuiltinApiTagWorker(q, fixture.Library, fixture.Settings, http,
+                            fixture.Credentials, fixture.LocalState, delay: (_, _) => Task.CompletedTask);
+                        return workerInstance;
+                    }, CancellationToken.None);
+                    await WaitUntilAsync(() => fixture.Queue.GetOperations(enqueue.BatchId)
+                        .All(o => o.Status == AiTagOperationStatuses.Applied), "429 后全部完成", 12000);
+                    await host.StopAsync();
+                    Equal(6, requestCount, "首次 429 重试一次并完成 5 张图，共 6 次请求");
+                    var binding = AiExecutionBinding.ForProfile(fixture.Visual);
+                    Equal(3, workerInstance!.GetEffectiveConnectionLimit(binding),
+                        "429 后并发减半到 2，冷却后连续 5 次成功恢复 1 个名额到 3");
+                    var summary = fixture.Queue.GetBatchSummary(enqueue.BatchId, now: DateTimeOffset.UtcNow);
+                    Equal(1, summary.RetryCount, "统计记录一次 429 重试");
+                }
+                finally
+                {
+                    await host.DisposeAsync();
+                }
+
+                // Exhausted retries: initial + two retries = 3 requests, then terminal failure, sanitized error.
+                var exhaustFixture = await CreateAcceleratedFixtureAsync(temp.Path, "X", 1,
+                    AiTaggingStrategies.Quick, bindVisual: true, bindResearch: false, concurrency: 4);
+                try
+                {
+                    var attempts = 0;
+                    var exhaustHandler = new StubHttpMessageHandler((_, _, _) =>
+                    {
+                        Interlocked.Increment(ref attempts);
+                        var tooMany = new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests)
+                        {
+                            Content = new StringContent("rate limited raw secret", Encoding.UTF8, "text/plain")
+                        };
+                        tooMany.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.Zero);
+                        return Task.FromResult(tooMany);
+                    });
+                    using var exhaustHttp = new HttpClient(exhaustHandler);
+                    var exhaustHost = new AiWorkerHost();
+                    try
+                    {
+                        var enqueue = await exhaustFixture.Queue.EnqueueScopedAsync(exhaustFixture.Settings,
+                            new AiTagOperationRequest(new[] { exhaustFixture.Images[0].ImageId },
+                                AiTagRunReasons.SingleUpdate, AiTagOperations.Update));
+                        await exhaustHost.StartAsync(exhaustFixture.Queue,
+                            q => new BuiltinApiTagWorker(q, exhaustFixture.Library, exhaustFixture.Settings,
+                                exhaustHttp, exhaustFixture.Credentials, exhaustFixture.LocalState,
+                                delay: (_, _) => Task.CompletedTask),
+                            CancellationToken.None);
+                        await WaitUntilAsync(() => exhaustFixture.Queue.GetOperations(enqueue.BatchId)
+                            .Single().Status == AiTagOperationStatuses.Failed, "429 重试耗尽失败", 8000);
+                        await exhaustHost.StopAsync();
+                        Equal(3, attempts, "同一 run 429 最多重试两次，共三次请求");
+                        await Task.Delay(200);
+                        Equal(3, attempts, "耗尽后不自动发起第四次请求");
+                        var failed = exhaustFixture.Queue.GetOperations(enqueue.BatchId).Single();
+                        Assert(failed.Error is not null && !failed.Error.Contains("raw secret", StringComparison.Ordinal) &&
+                               failed.Error.Contains("429", StringComparison.Ordinal), "429 失败诊断脱敏且含状态");
+                    }
+                    finally
+                    {
+                        await exhaustHost.DisposeAsync();
+                    }
+                }
+                finally
+                {
+                    exhaustFixture.Dispose();
+                }
+            }
+            finally
+            {
+                fixture.Dispose();
+            }
+        }
+
+        // -------------------------------------------------------------
+        // D. 401 pauses only the affected connection; other connection keeps working
+        // -------------------------------------------------------------
+        using (var temp = new TempDirectory("accel-auth-pause"))
+        {
+            var fixture = await CreateAcceleratedFixtureAsync(temp.Path, "U", 2,
+                AiTaggingStrategies.Smart, bindVisual: true, bindResearch: true,
+                recheckSourceUrl: false, concurrency: 2);
+            try
+            {
+                var visualRequests = 0;
+                var researchRequests = 0;
+                var handler = new StubHttpMessageHandler((_, body, _) =>
+                {
+                    if (ExtractModel(body) == "research-model")
+                    {
+                        Interlocked.Increment(ref researchRequests);
+                        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized)
+                        {
+                            Content = new StringContent("unauthorized raw server text", Encoding.UTF8, "text/plain")
+                        });
+                    }
+
+                    Interlocked.Increment(ref visualRequests);
+                    return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture.Library,
+                        (m, key) =>
+                        {
+                            var type = fixture.Library.TagLibrary.FindType(key)!;
+                            return key switch
+                            {
+                                "ip" => ("Neon Genesis Evangelion", 0.74),
+                                "character" => ("Rei Ayanami", 0.90),
+                                _ => (type.NoneValue.Key, 0.9)
+                            };
+                        })));
+                });
+                using var http = new HttpClient(handler);
+                using var worker = CreateAcceleratedWorker(fixture, http);
+                var first = fixture.Images[0];
+                var op0 = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(new[] { first.ImageId }, AiTagRunReasons.SingleUpdate,
+                        AiTagOperations.Update));
+                await ProcessNextAcceleratedStageAsync(fixture, worker);
+                var authOutcome = await ProcessNextAcceleratedStageAsync(fixture, worker, expectSuccess: false);
+                Assert(!authOutcome.Success && authOutcome.Paused && authOutcome.PausedForAuthentication,
+                    "HTTP 401 暂停对应连接并保留任务");
+                var researchPauseKey = fixture.Research.Id + "/" + AiEndpoint.GetEndpointHash(fixture.Research);
+                Equal(AiPauseReasons.Authentication,
+                    new AiLocalStateStore(fixture.LocalState.StatePath).GetPauseReason(researchPauseKey),
+                    "鉴权暂停仅保存到受影响连接的本机状态");
+                var op0Now = fixture.Queue.GetOperations().Single(o => o.OperationId == op0.Operations[0].OperationId);
+                Equal(AiTagOperationStatuses.ResearchPending, op0Now.Status, "被暂停的研究阶段保留等待状态");
+                var queuedResearchRun = fixture.Queue.GetStageRecords(op0.Operations[0].OperationId)
+                    .Single(s => s.Stage == AiTagStages.Research);
+                var queuedRunStatus = new SqliteCatalogStore(fixture.Paths.StoreRoot).LoadAiTagRuns()
+                    .Single(r => r.RunId == queuedResearchRun.RunId).Status;
+                Equal(AiTagRunStatuses.Queued, queuedRunStatus, "401 后研究任务保持 queued");
+                Equal(1, researchRequests, "401 不重复发送");
+
+                var second = fixture.Images[1];
+                var op1 = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(new[] { second.ImageId }, AiTagRunReasons.SingleUpdate,
+                        AiTagOperations.Update));
+                await ProcessNextAcceleratedStageAsync(fixture, worker);
+                Assert(visualRequests == 2, "研究连接暂停时已授权的画面连接仍可处理新图片");
+                Assert(ActiveOpenTags(fixture.Library, second.ImageId, "ip").Single().IsAi,
+                    "新图片的画面标签成功写回");
+                Assert(await worker.FindNextQueuedRunAsync() is null, "暂停连接的研究任务不被领取");
+                Equal(1, researchRequests, "暂停期间无研究请求");
+                Equal(AiTagOperationStatuses.ResearchPending,
+                    fixture.Queue.GetOperations().Single(o => o.OperationId == op1.Operations[0].OperationId).Status,
+                    "新图片画面已保存并等待暂停连接的研究补查");
+            }
+            finally
+            {
+                fixture.Dispose();
+            }
+        }
+    }
+
+    private static BitmapSource CreateSolidBitmap(int width, int height)
+    {
+        var stride = width * 4;
+        var pixels = new byte[height * stride];
+        for (var i = 0; i < pixels.Length; i += 4)
+        {
+            pixels[i] = 40;
+            pixels[i + 1] = 120;
+            pixels[i + 2] = 200;
+            pixels[i + 3] = 255;
+        }
+
+        var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, stride);
+        bitmap.Freeze();
+        return bitmap;
+    }
+
+    private static BitmapSource DecodeFrame(byte[] jpeg)
+    {
+        using var stream = new MemoryStream(jpeg);
+        var frame = BitmapDecoder.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames[0];
+        frame.Freeze();
+        return frame;
     }
 
     private static void AssertBefore(IReadOnlyList<ImageRecord> records, string first, string second)

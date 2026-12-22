@@ -52,6 +52,7 @@ public sealed partial class LibraryService : IDisposable
     private TagLibrary _tagLibrary = TagLibrary.Empty;
     private List<ImageTagAssignment> _tagAssignments = new();
     private List<ImageOpenTagAssignment> _openTagAssignments = new();
+    private List<AiUnverifiedTag> _unverifiedTags = new();
     private volatile ImmutableList<PhotoAlbum> _albums = ImmutableList<PhotoAlbum>.Empty;
     private volatile ImmutableList<AlbumCandidate> _albumCandidates = ImmutableList<AlbumCandidate>.Empty;
     private long _lastProgressTimestamp;
@@ -78,6 +79,7 @@ public sealed partial class LibraryService : IDisposable
     public TagLibrary TagLibrary => _tagLibrary;
     public IReadOnlyList<ImageTagAssignment> TagAssignments => _tagAssignments;
     public IReadOnlyList<ImageOpenTagAssignment> OpenTagAssignments => _openTagAssignments;
+    public IReadOnlyList<AiUnverifiedTag> UnverifiedTags => _unverifiedTags;
     public IReadOnlyList<PhotoAlbum> Albums => _albums;
     public IReadOnlyList<AlbumCandidate> AlbumCandidates => _albumCandidates;
     internal SqliteCatalogStore Store => _store;
@@ -141,6 +143,7 @@ public sealed partial class LibraryService : IDisposable
             _tagLibrary = await Task.Run(_store.LoadTagLibrary, cancellationToken).ConfigureAwait(false);
             _tagAssignments = (await Task.Run(_store.LoadTagAssignments, cancellationToken).ConfigureAwait(false)).ToList();
             _openTagAssignments = (await Task.Run(_store.LoadOpenTagAssignments, cancellationToken).ConfigureAwait(false)).ToList();
+            _unverifiedTags = (await Task.Run(() => _store.LoadAiUnverifiedTags(), cancellationToken).ConfigureAwait(false)).ToList();
             _albums = (await Task.Run(_store.LoadAlbums, cancellationToken).ConfigureAwait(false)).ToImmutableList();
             _albumCandidates = (await Task.Run(_store.LoadAlbumCandidates, cancellationToken).ConfigureAwait(false)).ToImmutableList();
             if (BuiltInTagLibrary.IsPristineLegacyV1(_tagLibrary) ||

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net.Http;
 using System.Text.Json;
@@ -11,20 +12,42 @@ namespace PicViewer.Core;
 /// </summary>
 public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
 {
+    private sealed class ConnectionRuntime
+    {
+        public required AiConnectionProfile Profile { get; init; }
+        public required AiExecutionBinding Binding { get; init; }
+        public required string PauseKey { get; init; }
+        public string? PauseReason { get; set; }
+        public AiCredentialResolution? Credential { get; set; }
+        public string? AvailabilityError { get; set; }
+        public string? LastStatus { get; set; }
+        public bool IsUsable => PauseReason is null && AvailabilityError is null &&
+                                Credential is { HasKey: true };
+    }
+
+    private sealed class ThrottleState
+    {
+        public int EffectiveLimit { get; set; }
+        public DateTimeOffset? CooldownUntil { get; set; }
+        public int SuccessStreak { get; set; }
+    }
+
     private readonly AiTagQueueService _queue;
     private readonly LibraryService _library;
     private readonly IAiCredentialStore _credentialStore;
     private readonly AiLocalStateStore _localState;
-    private readonly AiConnectionProfile? _profile;
-    private readonly AiExecutionBinding? _binding;
     private readonly TaggingHarness _harness;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly string _engineSelection;
-    private readonly string _pauseKey;
-    private readonly string? _configurationError;
-    private string? _pauseReason;
-    private AiCredentialResolution? _credential;
-    private string? _availabilityError;
-    private string? _lastStatus;
+    private readonly int _configuredConcurrency;
+    private readonly bool _deepStrategy;
+    private readonly Dictionary<string, ConnectionRuntime> _runtimes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ThrottleState> _throttles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _throttleSync = new();
+    private readonly ConcurrentDictionary<Guid, AiClaimedStageRun> _claimedStages = new();
+    private ConnectionRuntime? _active;
+    private string? _configurationError;
+    private bool _deferredRateLimits;
 
     public BuiltinApiTagWorker(
         AiTagQueueService queue,
@@ -40,45 +63,77 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
         _library = library;
         _credentialStore = credentialStore ?? new WindowsCredentialStore();
         _localState = localStateStore ?? new AiLocalStateStore();
+        _delay = delay ?? Task.Delay;
         _engineSelection = (settings.AiTaggingEngine ?? string.Empty).Trim();
         _harness = new TaggingHarness(library, httpClient, delay, maxRateLimitRetries);
+        _configuredConcurrency = Math.Clamp(settings.AiMaxConcurrency <= 0 ? 4 : settings.AiMaxConcurrency, 1, 8);
 
         if (settings.AiMigrationPending)
         {
             _configurationError = settings.AiMigrationError ?? "旧版 AI 凭据迁移尚未完成，请先处理迁移提示。";
-            _pauseKey = "migration/" + (settings.ActiveAiProfileId ?? string.Empty);
+            return;
         }
-        else if (!string.Equals(_engineSelection, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase))
+
+        if (!string.Equals(_engineSelection, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase))
         {
             _configurationError = "当前 AI 引擎不是内置 API：" + _engineSelection;
-            _pauseKey = "engine/" + _engineSelection;
+            return;
         }
-        else
+
+        AiTaggingStrategyRules.NormalizeSettings(settings);
+        var selectedBindings = AiTaggingStrategyRules.ResolveBindings(settings);
+        _deepStrategy = selectedBindings.Strategy == AiTaggingStrategies.Deep;
+        _configurationError = AiTaggingStrategyRules.ValidateSettings(settings);
+        if (_configurationError is not null)
         {
-            var active = settings.GetActiveAiProfile();
-            _profile = active?.Clone();
-            var errors = AiProfileRules.Validate(_profile);
-            if (errors.Count > 0)
+            return;
+        }
+
+        // ActiveAiProfileId also serves unrelated features. Only explicit strategy bindings
+        // authorize tags, with the optional Deep visual binding restricted to visual refresh.
+        var primaryId = _deepStrategy ? selectedBindings.ResearchProfileId : selectedBindings.VisualProfileId;
+        foreach (var candidate in settings.AiProfiles)
+        {
+            var visual = selectedBindings.Visual?.ProfileId == candidate.Id;
+            var research = selectedBindings.Research?.ProfileId == candidate.Id &&
+                           selectedBindings.Strategy != AiTaggingStrategies.Quick;
+            if (!visual && !research)
             {
-                _configurationError = string.Join(" ", errors);
-                _pauseKey = "profile/" + (settings.ActiveAiProfileId ?? string.Empty);
+                continue;
             }
-            else
+
+            var profile = candidate.Clone();
+            AiProfileRules.Normalize(profile);
+            if (AiProfileRules.Validate(profile).Count != 0)
             {
-                _binding = AiExecutionBinding.ForProfile(_profile!);
-                _pauseKey = GetPauseKey(_profile!);
+                continue;
+            }
+
+            var runtime = new ConnectionRuntime
+            {
+                Profile = profile,
+                Binding = AiExecutionBinding.ForProfile(profile),
+                PauseKey = profile.Id + "/" + AiEndpoint.GetEndpointHash(profile)
+            };
+            runtime.PauseReason = _localState.GetPauseReason(runtime.PauseKey);
+            _runtimes[runtime.PauseKey] = runtime;
+            if (string.Equals(profile.Id, primaryId, StringComparison.OrdinalIgnoreCase))
+            {
+                _active = runtime;
             }
         }
 
-        if (_configurationError is null && _binding is not null)
+        if (_active is null && _runtimes.Count > 0)
         {
-            _pauseReason = _localState.GetPauseReason(_pauseKey);
-            RefreshCredentialAndAvailability();
+            _active = _runtimes.Values.First();
         }
-        else
+
+        if (_active is null && _configurationError is null)
         {
-            _lastStatus = _configurationError ?? "未配置模型连接。";
+            _configurationError = "未配置有效的模型连接。";
         }
+
+        RefreshAllConnections();
     }
 
     public BuiltinApiTagWorker(
@@ -90,14 +145,22 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
     {
     }
 
-    public AiConnectionProfile? Profile => _profile?.Clone();
-    public bool IsAvailable => _configurationError is null && _availabilityError is null &&
-                               _pauseReason is null && _credential is { HasKey: true };
-    public string? ConfigurationError => _configurationError ?? _availabilityError;
-    public string? PauseReason => _pauseReason;
-    public AiCredentialSource CredentialSource => _credential?.Source ?? AiCredentialSource.None;
-    public string? CredentialError => _credential?.Error;
-    public string PauseKey => _pauseKey;
+    internal void EnableDeferredRateLimits() => _deferredRateLimits = true;
+
+    public AiConnectionProfile? Profile => _active?.Profile.Clone();
+    public bool IsAvailable => _configurationError is null && _runtimes.Values.Any(r => r.IsUsable);
+    public string? ConfigurationError => _configurationError ?? _active?.AvailabilityError;
+    public string? PauseReason => _active?.PauseReason;
+    public AiCredentialSource CredentialSource => _active?.Credential?.Source ?? AiCredentialSource.None;
+    public string? CredentialError => _active?.Credential?.Error;
+    public string PauseKey => _active?.PauseKey ?? string.Empty;
+    public int MaxConcurrency => _configuredConcurrency;
+
+    public IReadOnlyDictionary<string, string> PausedConnectionReasons
+        => _runtimes.Values
+            .Where(r => r.PauseReason is not null)
+            .ToDictionary(r => r.Profile.Id, r => r.PauseReason!,
+                StringComparer.OrdinalIgnoreCase);
 
     public string DisplayStatus
     {
@@ -108,77 +171,622 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
                 return "内置 API：不可用 · " + _configurationError;
             }
 
-            if (_lastStatus is not null && !IsAvailable)
+            var usable = _runtimes.Values.Where(r => r.IsUsable).ToList();
+            if (usable.Count == 0)
             {
-                return _lastStatus;
+                var active = _active;
+                if (active is null)
+                {
+                    return "内置 API：等待可用配置或凭据";
+                }
+
+                if (active.LastStatus is not null)
+                {
+                    return active.LastStatus;
+                }
+
+                if (active.PauseReason is not null)
+                {
+                    return "内置 API：" + (active.PauseReason == AiPauseReasons.MissingCredential
+                        ? "等待凭据"
+                        : "已暂停");
+                }
+
+                return "内置 API：等待可用配置或凭据";
             }
 
-            if (!IsAvailable)
-            {
-                return "内置 API：" + (_lastStatus ?? "等待可用配置或凭据");
-            }
-
-            var profile = _profile!;
-            var credential = _credential!.Source == AiCredentialSource.EnvironmentFallback
+            var shown = usable.FirstOrDefault(r => ReferenceEquals(r, _active)) ?? usable[0];
+            var profile = shown.Profile;
+            var credential = shown.Credential!.Source == AiCredentialSource.EnvironmentFallback
                 ? "Key 来自环境变量 DEEPSEEK_API_KEY"
                 : "本机凭据已保存";
+            var paused = _runtimes.Values.Where(r => r.PauseReason is not null).ToList();
+            var suffix = usable.Count > 1 ? $" · 已配置 {usable.Count} 个连接" : string.Empty;
+            if (paused.Count > 0)
+            {
+                suffix += " · 暂停：" + string.Join("、", paused.Select(r =>
+                    $"{r.Profile.Name}（{(r.PauseReason == AiPauseReasons.Authentication ? "鉴权失败" : "等待凭据/恢复")}）"));
+            }
+
             return $"内置 API：可用 · {profile.Name} · {AiProfileRules.AdapterDisplayName(profile.Adapter)} · " +
-                   $"{profile.Model} · {credential} · {AiTagScope.BuildUploadDescription(profile)}";
+                   $"{profile.Model} · {credential} · {AiTagScope.BuildUploadDescription(profile)}{suffix}";
         }
     }
 
     public void Resume()
     {
-        if (_binding is null)
+        if (_configurationError is not null)
         {
             return;
         }
 
-        _localState.ClearPaused(_pauseKey);
-        _pauseReason = null;
-        RefreshCredentialAndAvailability();
+        foreach (var runtime in _runtimes.Values)
+        {
+            _localState.ClearPaused(runtime.PauseKey);
+            runtime.PauseReason = null;
+            runtime.AvailabilityError = null;
+            runtime.LastStatus = null;
+        }
+
+        RefreshAllConnections();
     }
+
+    private void RefreshAllConnections()
+    {
+        if (_configurationError is not null)
+        {
+            return;
+        }
+
+        foreach (var runtime in _runtimes.Values)
+        {
+            RefreshRuntime(runtime);
+        }
+    }
+
+    private void RefreshRuntime(ConnectionRuntime runtime)
+    {
+        if (runtime.PauseReason == AiPauseReasons.StateUnavailable)
+        {
+            runtime.AvailabilityError = "无法读取本机暂停状态，已停止发送。请检查权限或文件后重试。";
+            runtime.LastStatus = runtime.AvailabilityError;
+            return;
+        }
+
+        if (string.Equals(runtime.PauseReason, AiPauseReasons.UserKeepPaused, StringComparison.Ordinal))
+        {
+            runtime.AvailabilityError = "连接已暂停，待处理任务已保留；点击「恢复待处理任务」后继续。";
+            runtime.LastStatus = "内置 API：已暂停 · " + runtime.AvailabilityError;
+            return;
+        }
+
+        var credential = AiCredentialService.Resolve(_credentialStore, runtime.Profile);
+        runtime.Credential = credential;
+        if (credential.StorageUnavailable)
+        {
+            runtime.PauseReason = AiPauseReasons.CredentialStoreUnavailable;
+            runtime.AvailabilityError = "本机 Windows 凭据库不可用：" + credential.Error +
+                                         "。未回退为明文保存，请修复凭据库后重试。";
+            runtime.LastStatus = "内置 API：不可用 · " + runtime.AvailabilityError;
+            return;
+        }
+
+        if (!credential.HasKey)
+        {
+            if (runtime.PauseReason is not (AiPauseReasons.Authentication or AiPauseReasons.UserKeepPaused))
+            {
+                runtime.PauseReason = AiPauseReasons.MissingCredential;
+            }
+
+            runtime.AvailabilityError = runtime.Profile.Adapter == AiAdapters.DeepSeekResearch &&
+                                        AiEndpoint.IsOfficialDeepSeek(runtime.Profile)
+                ? "未配置本机 API Key（官方 DeepSeek 默认端点也支持环境变量 DEEPSEEK_API_KEY）；待处理任务保持等待。"
+                : "未配置本机 API Key；自定义端点只使用本机保存的凭据，待处理任务保持等待。";
+            runtime.LastStatus = "内置 API：等待凭据 · " + runtime.AvailabilityError;
+            return;
+        }
+
+        if (runtime.PauseReason == AiPauseReasons.Authentication)
+        {
+            runtime.AvailabilityError = "鉴权失败（HTTP 401/403），连接已暂停并保留待处理任务；请替换本机 Key 后恢复。";
+            runtime.LastStatus = "内置 API：鉴权失败 · " + runtime.AvailabilityError;
+            return;
+        }
+
+        if (runtime.PauseReason is AiPauseReasons.MissingCredential or AiPauseReasons.CredentialStoreUnavailable)
+        {
+            runtime.PauseReason = null;
+        }
+
+        runtime.AvailabilityError = null;
+        runtime.LastStatus = null;
+    }
+
+    private IReadOnlyList<AiConnectionClaimPolicy> BuildPolicies()
+    {
+        if (_configurationError is not null)
+        {
+            return Array.Empty<AiConnectionClaimPolicy>();
+        }
+
+        var policies = new List<AiConnectionClaimPolicy>();
+        foreach (var runtime in _runtimes.Values)
+        {
+            if (!runtime.IsUsable)
+            {
+                continue;
+            }
+
+            var key = DestinationKey(runtime.Binding);
+            ThrottleState throttle;
+            lock (_throttleSync)
+            {
+                if (!_throttles.TryGetValue(key, out throttle!))
+                {
+                    throttle = new ThrottleState { EffectiveLimit = _configuredConcurrency };
+                    _throttles[key] = throttle;
+                }
+            }
+
+            policies.Add(new AiConnectionClaimPolicy(
+                runtime.Binding,
+                Math.Max(1, throttle.EffectiveLimit),
+                throttle.CooldownUntil,
+                Paused: false,
+                GlobalLimit: _configuredConcurrency,
+                ResearchLimit: Math.Min(2, _configuredConcurrency),
+                VisualRefreshOnly: _deepStrategy && runtime.Binding.Mode == AiTagModes.Visual));
+        }
+
+        return policies;
+    }
+
+    private static string DestinationKey(AiExecutionBinding binding)
+        => binding.EndpointHash + "|" + (binding.ProfileId ?? string.Empty);
 
     public async Task<AiTagRun?> FindNextQueuedRunAsync(CancellationToken cancellationToken = default)
     {
-        if (_binding is null)
+        if (_configurationError is not null)
         {
             return null;
         }
 
-        // A settings edit restarts the worker. Until then, only an explicit resume can
-        // release a paused connection, even if a key appears while settings are saved.
-        if (_pauseReason is not null)
+        RefreshAllConnections();
+        var policies = BuildPolicies();
+        if (policies.Count == 0)
         {
             return null;
         }
 
-        RefreshCredentialAndAvailability();
-        if (!IsAvailable)
-        {
-            return null;
-        }
-
-        return await _queue.FindNextRunnableRunAsync(_binding, requireBound: true, cancellationToken)
+        var claimed = await _queue.ClaimNextStageAsync(policies, requireBound: true, cancellationToken)
             .ConfigureAwait(false);
+        if (claimed is null)
+        {
+            return null;
+        }
+
+        _claimedStages[claimed.Run.RunId] = claimed;
+        return claimed.Run;
     }
 
     public async Task<AiTagWorkerOutcome> ProcessRunAsync(AiTagRun run, CancellationToken cancellationToken = default)
     {
-        if (_binding is null || _profile is null || !IsAvailable || _credential is not { HasKey: true })
+        AiClaimedStageRun? claim = null;
+        if (_claimedStages.TryRemove(run.RunId, out var existing))
         {
-            var message = _configurationError ?? _availabilityError ?? BuildPauseMessage();
+            claim = existing;
+        }
+
+        if (claim?.Stage is not null)
+        {
+            try
+            {
+                return await ProcessStageAsync(claim, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                await _queue.ReleaseStageToWaitingAsync(run.RunId).ConfigureAwait(false);
+                throw;
+            }
+            finally
+            {
+                _queue.ReleaseClaim(run.RunId);
+            }
+        }
+
+        var stage = _queue.GetStageRecord(run.RunId);
+        if (stage is not null)
+        {
+            var operation = _queue.GetOperation(stage.OperationId);
+            var runtime = _runtimes.Values.FirstOrDefault(r =>
+                string.Equals(r.Profile.Id, stage.DestinationProfileId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(r.Binding.EndpointHash, stage.DestinationEndpointHash, StringComparison.OrdinalIgnoreCase));
+            if (operation is not null && runtime is not null)
+            {
+                try
+                {
+                    return await ProcessStageAsync(new AiClaimedStageRun(run, stage, operation, runtime.Binding),
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    await _queue.ReleaseStageToWaitingAsync(run.RunId).ConfigureAwait(false);
+                    throw;
+                }
+                finally
+                {
+                    _queue.ReleaseClaim(run.RunId);
+                }
+            }
+        }
+
+        try
+        {
+            return await ProcessLegacyRunAsync(run, claim?.Binding, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _queue.ReleaseClaim(run.RunId);
+        }
+    }
+
+    private async Task<AiTagWorkerOutcome> ProcessStageAsync(
+        AiClaimedStageRun claim,
+        CancellationToken cancellationToken)
+    {
+        var run = claim.Run;
+        var stage = claim.Stage!;
+        var runtime = _runtimes.Values.FirstOrDefault(r =>
+            string.Equals(r.Profile.Id, stage.DestinationProfileId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(r.Binding.EndpointHash, stage.DestinationEndpointHash, StringComparison.OrdinalIgnoreCase));
+        if (runtime is null || (_deepStrategy && stage.Stage == AiTagStages.Visual &&
+                                stage.OperationKind != AiTagOperations.VisualRefresh))
+        {
+            return new AiTagWorkerOutcome(run.RunId, false, "目标连接未配置或无效，任务保持 queued。", Paused: true);
+        }
+
+        RefreshRuntime(runtime);
+        if (!runtime.IsUsable || runtime.Credential is not { HasKey: true })
+        {
+            var message = runtime.LastStatus ?? runtime.AvailabilityError ?? "AI 模型连接暂不可用，任务保持 queued。";
             return new AiTagWorkerOutcome(run.RunId, false, message, Paused: true)
             {
-                PausedForAuthentication = _pauseReason == AiPauseReasons.Authentication,
-                PausedForMissingCredential = _pauseReason is AiPauseReasons.MissingCredential
+                PausedForAuthentication = runtime.PauseReason == AiPauseReasons.Authentication,
+                PausedForMissingCredential = runtime.PauseReason is AiPauseReasons.MissingCredential
                     or AiPauseReasons.CredentialStoreUnavailable
             };
         }
 
-        var apiKey = _credential.ApiKey!;
-        var binding = _binding;
-        var profile = _profile;
+        var binding = runtime.Binding;
+        var apiKey = runtime.Credential.ApiKey!;
+
+        var latestStage = _queue.GetStageRecord(run.RunId) ?? stage;
+        long totalEncode = latestStage.EncodeMilliseconds;
+        long totalHttp = latestStage.HttpMilliseconds;
+        long totalBackoff = latestStage.BackoffMilliseconds;
+        long totalValidation = latestStage.ValidationMilliseconds;
+        var attempts = latestStage.HttpAttempts;
+        var retries = latestStage.RetryCount;
+        var stageClock = System.Diagnostics.Stopwatch.StartNew();
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var submission = await _queue.PrepareStageForSubmissionAsync(run.RunId, binding, cancellationToken)
+                .ConfigureAwait(false);
+            if (submission.Stopped || submission.Job is null || submission.Stage is null ||
+                submission.Image is null)
+            {
+                return new AiTagWorkerOutcome(run.RunId, false, submission.Error ?? "任务已停止。");
+            }
+
+            stage = submission.Stage;
+            retries = Math.Max(retries, stage.RetryCount);
+            if (stage.Stage == AiTagStages.Visual && stage.HttpAttempts == 0 && stage.RetryCount == 0)
+            {
+                // Exact visual reuse after narrowing the target scope; manual values changed at
+                // write-back time are still protected by the inbox apply path.
+                var cache = await _queue.TryBuildVisualCacheHitAsync(run.RunId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (cache.Hit && cache.DocumentJson is not null)
+                {
+                    var deliveredCache = await _queue.WriteInboxResultAsync(run.RunId, cache.DocumentJson,
+                        cancellationToken).ConfigureAwait(false);
+                    await _queue.UpdateStageMetricsAsync(run.RunId, new AiTagStageMetricsUpdate(
+                        totalEncode, totalHttp, totalBackoff, totalValidation, 0, retries, 0, null),
+                        cancellationToken).ConfigureAwait(false);
+                    return deliveredCache
+                        ? new AiTagWorkerOutcome(run.RunId, true, null) { Delivered = true }
+                        : new AiTagWorkerOutcome(run.RunId, false, "任务已被取消或取代，AI 结果未提交。");
+                }
+            }
+
+            attempts = Math.Max(attempts, stage.HttpAttempts) + 1;
+            var queueMs = Math.Max(0, (DateTimeOffset.UtcNow.UtcTicks - stage.CreatedUtcTicks) /
+                TimeSpan.TicksPerMillisecond);
+            await _queue.UpdateStageSubmissionAsync(run.RunId, attempts, retries, attempts,
+                DateTimeOffset.UtcNow.UtcTicks, queueMs, cancellationToken).ConfigureAwait(false);
+
+            long attemptEncode = 0;
+            long attemptHttp = 0;
+            long attemptValidation = 0;
+            var attemptWatch = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                var result = await _harness.TagImageAsync(
+                        runtime.Profile,
+                        apiKey,
+                        submission.Job,
+                        submission.Image,
+                        stage.RequestedScope,
+                        cancellationToken,
+                        token => _queue.EnsureStageActiveForSubmissionAsync(run.RunId, binding, token),
+                        timing =>
+                        {
+                            attemptEncode = timing.EncodeMilliseconds;
+                            attemptHttp = timing.HttpMilliseconds;
+                            attemptValidation = timing.ValidationMilliseconds;
+                        },
+                        allowRateLimitRetries: false)
+                    .ConfigureAwait(false);
+                attemptWatch.Stop();
+                if (attemptHttp == 0)
+                {
+                    attemptHttp = Math.Max(0, attemptWatch.ElapsedMilliseconds - attemptEncode - attemptValidation);
+                }
+
+                totalEncode += attemptEncode;
+                totalHttp += attemptHttp;
+                totalValidation += attemptValidation;
+
+                if (result.Items is null || result.Items.Count != 1)
+                {
+                    throw new AiRequestException(AiErrorCategory.InvalidResult, "AI 结果未返回恰好一个图片项。");
+                }
+
+                var combined = new TaggingResultDocument
+                {
+                    SchemaVersion = 1,
+                    RunId = submission.Job.RunId,
+                    LibraryVersion = submission.Job.LibraryVersion,
+                    Items = result.Items
+                };
+                var normalized = JsonSerializer.Serialize(combined, TaggingJobCodec.JsonOptions);
+                var delivered = await _queue.WriteInboxResultAsync(run.RunId, normalized, cancellationToken)
+                    .ConfigureAwait(false);
+                await _queue.UpdateStageMetricsAsync(run.RunId, new AiTagStageMetricsUpdate(
+                    totalEncode, totalHttp, totalBackoff, totalValidation, 0, retries, attempts, null),
+                    cancellationToken).ConfigureAwait(false);
+                if (!delivered)
+                {
+                    return new AiTagWorkerOutcome(run.RunId, false, "任务已被取消或取代，AI 结果未提交。");
+                }
+
+                RecordConnectionSuccess(binding);
+                return new AiTagWorkerOutcome(run.RunId, true, null) { Delivered = true };
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (AiSubmissionStoppedException ex)
+            {
+                await _queue.UpdateStageMetricsAsync(run.RunId, new AiTagStageMetricsUpdate(
+                    totalEncode, totalHttp, totalBackoff, totalValidation, 0, retries, attempts, "stopped"),
+                    CancellationToken.None).ConfigureAwait(false);
+                return new AiTagWorkerOutcome(run.RunId, false, ex.Message);
+            }
+            catch (AiRequestException ex) when (ex.Category == AiErrorCategory.Authentication)
+            {
+                attemptWatch.Stop();
+                totalHttp += Math.Max(0, attemptWatch.ElapsedMilliseconds - attemptEncode - attemptValidation);
+                PauseForAuthentication(runtime);
+                await _queue.ReleaseStageToWaitingAsync(run.RunId).ConfigureAwait(false);
+                await _queue.UpdateStageMetricsAsync(run.RunId, new AiTagStageMetricsUpdate(
+                    totalEncode, totalHttp, totalBackoff, totalValidation, 0, retries, attempts,
+                    AiErrorCategory.Authentication.ToString()),
+                    CancellationToken.None).ConfigureAwait(false);
+                var message = runtime.PauseReason == AiPauseReasons.StateUnavailable
+                    ? runtime.AvailabilityError!
+                    : FormatFailure(ex);
+                return new AiTagWorkerOutcome(run.RunId, false, message, Paused: true)
+                {
+                    PausedForAuthentication = true
+                };
+            }
+            catch (AiRequestException ex) when (ex.Category == AiErrorCategory.RateLimited)
+            {
+                attemptWatch.Stop();
+                totalHttp += Math.Max(0, attemptWatch.ElapsedMilliseconds - attemptEncode - attemptValidation);
+                retries++;
+                var retryDelay = ex.RetryAfter is { } ra && ex.RetryAfterIsExplicit
+                    ? (ra < TimeSpan.Zero ? TimeSpan.Zero
+                        : ra > TimeSpan.FromSeconds(120) ? TimeSpan.FromSeconds(120) : ra)
+                    : TimeSpan.FromSeconds(Math.Min(120, Math.Pow(2, retries)));
+                RecordRateLimit(binding, retryDelay);
+                if (retries <= 2)
+                {
+                    if (_deferredRateLimits)
+                    {
+                        totalBackoff += (long)retryDelay.TotalMilliseconds;
+                        await _queue.UpdateStageSubmissionAsync(run.RunId, attempts, retries, attempts,
+                            null, queueMs, CancellationToken.None).ConfigureAwait(false);
+                        await _queue.UpdateStageMetricsAsync(run.RunId, new AiTagStageMetricsUpdate(
+                            totalEncode, totalHttp, totalBackoff, totalValidation, 0, retries, attempts,
+                            AiErrorCategory.RateLimited.ToString()),
+                            CancellationToken.None).ConfigureAwait(false);
+                        await _queue.ReleaseStageToWaitingAsync(run.RunId).ConfigureAwait(false);
+                        return new AiTagWorkerOutcome(run.RunId, false, "限流冷却后重试。")
+                        {
+                            Deferred = true,
+                            RetryAfter = retryDelay
+                        };
+                    }
+
+                    totalBackoff += (long)retryDelay.TotalMilliseconds;
+                    await _delay(retryDelay, cancellationToken).ConfigureAwait(false);
+                    await _queue.UpdateStageSubmissionAsync(run.RunId, attempts, retries, attempts,
+                        null, queueMs, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                var message = FormatFailure(ex);
+                await _queue.MarkStageFailedAsync(run.RunId, message, AiErrorCategory.RateLimited.ToString(),
+                    CancellationToken.None).ConfigureAwait(false);
+                await _queue.UpdateStageMetricsAsync(run.RunId, new AiTagStageMetricsUpdate(
+                    totalEncode, totalHttp, totalBackoff, totalValidation, 0, retries, attempts,
+                    AiErrorCategory.RateLimited.ToString()), CancellationToken.None).ConfigureAwait(false);
+                return new AiTagWorkerOutcome(run.RunId, false, message);
+            }
+            catch (AiRequestException ex)
+            {
+                attemptWatch.Stop();
+                totalHttp += Math.Max(0, attemptWatch.ElapsedMilliseconds - attemptEncode - attemptValidation);
+                var message = FormatFailure(ex);
+                await _queue.MarkStageFailedAsync(run.RunId, message, ex.Category.ToString(),
+                    CancellationToken.None).ConfigureAwait(false);
+                await _queue.UpdateStageMetricsAsync(run.RunId, new AiTagStageMetricsUpdate(
+                    totalEncode, totalHttp, totalBackoff, totalValidation, 0, retries, attempts,
+                    ex.Category.ToString()), CancellationToken.None).ConfigureAwait(false);
+                return new AiTagWorkerOutcome(run.RunId, false, message);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
+                                          InvalidOperationException or JsonException)
+            {
+                var message = ex is InvalidDataException
+                    ? "AI 标签处理失败：任务数据或图片无法处理。"
+                    : "AI 标签处理失败：本地状态读写失败。";
+                await _queue.MarkStageFailedAsync(run.RunId, message, "local", CancellationToken.None)
+                    .ConfigureAwait(false);
+                return new AiTagWorkerOutcome(run.RunId, false, message);
+            }
+            catch (Exception ex)
+            {
+                var message = "AI 标签处理失败：" + ex.GetType().Name;
+                await _queue.MarkStageFailedAsync(run.RunId, message, "internal", CancellationToken.None)
+                    .ConfigureAwait(false);
+                return new AiTagWorkerOutcome(run.RunId, false, message);
+            }
+        }
+    }
+
+    private void PauseForAuthentication(ConnectionRuntime runtime)
+    {
+        runtime.PauseReason = AiPauseReasons.Authentication;
+        try
+        {
+            _localState.SetPaused(runtime.PauseKey, runtime.PauseReason);
+        }
+        catch (InvalidOperationException)
+        {
+            runtime.PauseReason = AiPauseReasons.StateUnavailable;
+            runtime.AvailabilityError = "鉴权失败。暂停状态保存失败，本次已停止发送，请检查本机权限后重试。";
+            runtime.LastStatus = runtime.AvailabilityError;
+            return;
+        }
+
+        runtime.AvailabilityError = "鉴权失败（HTTP 401/403），连接已暂停并保留待处理任务；请替换本机 Key 后恢复。";
+        runtime.LastStatus = "内置 API：鉴权失败 · " + runtime.AvailabilityError;
+    }
+
+    private void RecordConnectionSuccess(AiExecutionBinding binding)
+    {
+        var key = DestinationKey(binding);
+        lock (_throttleSync)
+        {
+            if (!_throttles.TryGetValue(key, out var throttle))
+            {
+                throttle = new ThrottleState { EffectiveLimit = _configuredConcurrency };
+                _throttles[key] = throttle;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            if (throttle.CooldownUntil is { } cooldown && now < cooldown)
+            {
+                return;
+            }
+
+            throttle.CooldownUntil = null;
+            if (throttle.EffectiveLimit < _configuredConcurrency)
+            {
+                throttle.SuccessStreak++;
+                if (throttle.SuccessStreak >= 5)
+                {
+                    throttle.EffectiveLimit = Math.Min(_configuredConcurrency, throttle.EffectiveLimit + 1);
+                    throttle.SuccessStreak = 0;
+                }
+            }
+            else
+            {
+                throttle.SuccessStreak = 0;
+            }
+        }
+    }
+
+    private void RecordRateLimit(AiExecutionBinding binding, TimeSpan delay)
+    {
+        var key = DestinationKey(binding);
+        lock (_throttleSync)
+        {
+            if (!_throttles.TryGetValue(key, out var throttle))
+            {
+                throttle = new ThrottleState { EffectiveLimit = _configuredConcurrency };
+                _throttles[key] = throttle;
+            }
+
+            throttle.EffectiveLimit = Math.Max(1, throttle.EffectiveLimit / 2);
+            throttle.SuccessStreak = 0;
+            var until = DateTimeOffset.UtcNow + delay;
+            if (throttle.CooldownUntil is null || until > throttle.CooldownUntil)
+            {
+                throttle.CooldownUntil = until;
+            }
+        }
+    }
+
+    public int GetEffectiveConnectionLimit(AiExecutionBinding binding)
+    {
+        var key = DestinationKey(binding);
+        lock (_throttleSync)
+        {
+            return _throttles.TryGetValue(key, out var throttle)
+                ? throttle.EffectiveLimit
+                : _configuredConcurrency;
+        }
+    }
+
+    private async Task<AiTagWorkerOutcome> ProcessLegacyRunAsync(
+        AiTagRun run,
+        AiExecutionBinding? claimedBinding,
+        CancellationToken cancellationToken)
+    {
+        var runtime = claimedBinding is null
+            ? _active
+            : _runtimes.Values.FirstOrDefault(r =>
+                  string.Equals(r.Binding.ProfileId, claimedBinding.ProfileId, StringComparison.OrdinalIgnoreCase) &&
+                  string.Equals(r.Binding.EndpointHash, claimedBinding.EndpointHash, StringComparison.OrdinalIgnoreCase))
+              ?? _active;
+        if (_configurationError is not null || runtime is null)
+        {
+            var message = _configurationError ?? "AI 模型连接暂不可用，任务保持 queued。";
+            return new AiTagWorkerOutcome(run.RunId, false, message, Paused: true);
+        }
+
+        RefreshRuntime(runtime);
+        if (!runtime.IsUsable || runtime.Credential is not { HasKey: true })
+        {
+            var message = runtime.LastStatus ?? runtime.AvailabilityError ?? "AI 模型连接暂不可用，任务保持 queued。";
+            return new AiTagWorkerOutcome(run.RunId, false, message, Paused: true)
+            {
+                PausedForAuthentication = runtime.PauseReason == AiPauseReasons.Authentication,
+                PausedForMissingCredential = runtime.PauseReason is AiPauseReasons.MissingCredential
+                    or AiPauseReasons.CredentialStoreUnavailable
+            };
+        }
+
+        var apiKey = runtime.Credential.ApiKey!;
+        var binding = runtime.Binding;
+        var profile = runtime.Profile;
         try
         {
             var preparation = await _queue.PrepareRunForSubmissionAsync(run.RunId, binding, cancellationToken)
@@ -206,13 +814,13 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
                 try
                 {
                     result = await _harness.TagImageAsync(
-                        profile,
-                        apiKey,
-                        job,
-                        image,
-                        targetKeys,
-                        cancellationToken,
-                        token => _queue.EnsureRunActiveForSubmissionAsync(run.RunId, binding, token))
+                            profile,
+                            apiKey,
+                            job,
+                            image,
+                            targetKeys,
+                            cancellationToken,
+                            token => _queue.EnsureRunActiveForSubmissionAsync(run.RunId, binding, token))
                         .ConfigureAwait(false);
                 }
                 catch (AiSubmissionStoppedException ex)
@@ -254,9 +862,9 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
         }
         catch (AiRequestException ex) when (ex.Category == AiErrorCategory.Authentication)
         {
-            PauseForAuthentication();
-            var message = _pauseReason == AiPauseReasons.StateUnavailable
-                ? _availabilityError!
+            PauseForAuthentication(runtime);
+            var message = runtime.PauseReason == AiPauseReasons.StateUnavailable
+                ? runtime.AvailabilityError!
                 : FormatFailure(ex);
             return new AiTagWorkerOutcome(run.RunId, false, message, Paused: true)
             {
@@ -294,100 +902,6 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
         }
     }
 
-    private void PauseForAuthentication()
-    {
-        _pauseReason = AiPauseReasons.Authentication;
-        try
-        {
-            _localState.SetPaused(_pauseKey, _pauseReason);
-        }
-        catch (InvalidOperationException)
-        {
-            _pauseReason = AiPauseReasons.StateUnavailable;
-            _availabilityError = "鉴权失败。暂停状态保存失败，本次已停止发送，请检查本机权限后重试。";
-            _lastStatus = _availabilityError;
-            return;
-        }
-        _availabilityError = "鉴权失败（HTTP 401/403），连接已暂停并保留待处理任务；请替换本机 Key 后恢复。";
-        _lastStatus = "内置 API：鉴权失败 · " + _availabilityError;
-    }
-
-    private void RefreshCredentialAndAvailability()
-    {
-        if (_configurationError is not null || _profile is null || _binding is null)
-        {
-            return;
-        }
-
-        if (_pauseReason == AiPauseReasons.StateUnavailable)
-        {
-            _availabilityError = "无法读取本机暂停状态，已停止发送。请检查权限或文件后重试。";
-            _lastStatus = _availabilityError;
-            return;
-        }
-
-        if (string.Equals(_pauseReason, AiPauseReasons.UserKeepPaused, StringComparison.Ordinal))
-        {
-            _availabilityError = "连接已暂停，待处理任务已保留；点击「恢复待处理任务」后继续。";
-            _lastStatus = "内置 API：已暂停 · " + _availabilityError;
-            return;
-        }
-
-        var credential = AiCredentialService.Resolve(_credentialStore, _profile);
-        _credential = credential;
-        if (credential.StorageUnavailable)
-        {
-            _pauseReason = AiPauseReasons.CredentialStoreUnavailable;
-            _availabilityError = "本机 Windows 凭据库不可用：" + credential.Error +
-                                 "。未回退为明文保存，请修复凭据库后重试。";
-            _lastStatus = "内置 API：不可用 · " + _availabilityError;
-            return;
-        }
-
-        if (!credential.HasKey)
-        {
-            _pauseReason = AiPauseReasons.MissingCredential;
-            _availabilityError = _profile.Adapter == AiAdapters.DeepSeekResearch && AiEndpoint.IsOfficialDeepSeek(_profile)
-                ? "未配置本机 API Key（官方 DeepSeek 默认端点也支持环境变量 DEEPSEEK_API_KEY）；待处理任务保持等待。"
-                : "未配置本机 API Key；自定义端点只使用本机保存的凭据，待处理任务保持等待。";
-            _lastStatus = "内置 API：等待凭据 · " + _availabilityError;
-            return;
-        }
-
-        if (_pauseReason is AiPauseReasons.MissingCredential or AiPauseReasons.CredentialStoreUnavailable
-            or AiPauseReasons.Authentication)
-        {
-            // A key became available (or is still present after auth failure). Auth failure must
-            // remain paused until explicit resume/replacement; missing/store markers clear once usable.
-            if (_pauseReason == AiPauseReasons.Authentication)
-            {
-                _availabilityError = "鉴权失败（HTTP 401/403），连接已暂停并保留待处理任务；请替换本机 Key 后恢复。";
-                _lastStatus = "内置 API：鉴权失败 · " + _availabilityError;
-                return;
-            }
-
-            _pauseReason = null;
-        }
-
-        _availabilityError = null;
-        _lastStatus = null;
-    }
-
-    private string BuildPauseMessage()
-    {
-        if (_pauseReason == AiPauseReasons.Authentication)
-        {
-            return "AI 服务鉴权失败，连接已暂停，任务保持 queued。";
-        }
-
-        if (_pauseReason == AiPauseReasons.UserKeepPaused)
-        {
-            return "连接已暂停，任务保持 queued。";
-        }
-
-        return _availabilityError ?? "AI 模型连接暂不可用，任务保持 queued。";
-    }
-
     private static string FormatFailure(AiRequestException ex)
     {
         var label = ex.Category switch
@@ -417,9 +931,6 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
         {
         }
     }
-
-    private static string GetPauseKey(AiConnectionProfile profile)
-        => profile.Id + "/" + AiEndpoint.GetEndpointHash(profile);
 
     public void Dispose() => _harness.Dispose();
 }

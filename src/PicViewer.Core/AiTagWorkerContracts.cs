@@ -11,6 +11,8 @@ public sealed record AiTagWorkerOutcome(
     public bool PausedForAuthentication { get; init; }
     public bool PausedForMissingCredential { get; init; }
     public bool Delivered { get; init; }
+    public bool Deferred { get; init; }
+    public TimeSpan? RetryAfter { get; init; }
 }
 
 public sealed record AiRunPreparation(

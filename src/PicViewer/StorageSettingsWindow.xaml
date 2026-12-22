@@ -169,6 +169,8 @@
                                                Foreground="{StaticResource InkBrush}" TextWrapping="Wrap" />
                                     <TextBlock Text="{Binding AiQueueStatusText}" FontSize="12" FontWeight="SemiBold"
                                                Foreground="{StaticResource InkBrush}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding AiQueuePerformanceText}" FontSize="11.5" Foreground="{StaticResource InkSoftBrush}"
+                                               TextWrapping="Wrap" Margin="0,4,0,0" />
                                     <TextBlock FontSize="11.5" Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap"
                                                LineHeight="18" Margin="0,5,0,0">
                                         内置 API 完全在 Meow Gallery 进程中调度，无需安装或登录 DSH；密钥只保存在当前 Windows 用户凭据管理器。

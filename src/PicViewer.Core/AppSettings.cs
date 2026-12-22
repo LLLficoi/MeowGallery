@@ -38,6 +38,19 @@ public sealed class AppSettings
     public string? ActiveAiProfileId { get; set; }
     public List<AiConnectionProfile> AiProfiles { get; set; } = new();
 
+    /// <summary>Tagging strategy: quick (visual only), smart (visual + conditional research), deep (full research).</summary>
+    public string AiTaggingStrategy { get; set; } = string.Empty;
+    /// <summary>Visual recognition connection bound by quick/smart (and explicit visual refresh).</summary>
+    public string? AiVisualProfileId { get; set; }
+    /// <summary>Research connection bound by deep/smart (and explicit source research).</summary>
+    public string? AiResearchProfileId { get; set; }
+    /// <summary>Smart follow-up source fields; all default off.</summary>
+    public bool AiSmartRecheckCoser { get; set; }
+    public bool AiSmartRecheckSourcePlatform { get; set; }
+    public bool AiSmartRecheckSourceUrl { get; set; }
+    /// <summary>Built-in API global concurrency ceiling (1..8, default 4).</summary>
+    public int AiMaxConcurrency { get; set; } = 4;
+
     /// <summary>Optional override: DeepSeek Harness.exe / Electron executable or dsh launcher.</summary>
     public string AiDshExecutable { get; set; } = string.Empty;
     /// <summary>Optional override: directory containing lib/bin.js (may point inside app.asar).</summary>
@@ -113,6 +126,50 @@ public sealed class AppSettings
 
         return AiProfiles.FirstOrDefault();
     }
+
+    public string GetEffectiveTaggingStrategy()
+    {
+        var explicitStrategy = AiTaggingStrategies.Normalize(AiTaggingStrategy);
+        if (explicitStrategy.Length > 0)
+        {
+            return explicitStrategy;
+        }
+
+        var active = GetActiveAiProfile();
+        if (active is null)
+        {
+            return AiTaggingStrategies.Deep;
+        }
+
+        return string.Equals(active.Mode, AiTagModes.Visual, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(active.Adapter, AiAdapters.ChatVision, StringComparison.OrdinalIgnoreCase)
+            ? AiTaggingStrategies.Quick
+            : AiTaggingStrategies.Deep;
+    }
+
+    public AiConnectionProfile? GetVisualAiProfile()
+    {
+        return string.IsNullOrWhiteSpace(AiVisualProfileId)
+            ? null
+            : FindAiProfile(AiVisualProfileId);
+    }
+
+    public AiConnectionProfile? GetResearchAiProfile()
+    {
+        return string.IsNullOrWhiteSpace(AiResearchProfileId)
+            ? null
+            : FindAiProfile(AiResearchProfileId);
+    }
+
+    private static bool IsVisualProfile(AiConnectionProfile? profile)
+        => profile is not null &&
+           (string.Equals(profile.Mode, AiTagModes.Visual, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(profile.Adapter, AiAdapters.ChatVision, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsResearchProfile(AiConnectionProfile? profile)
+        => profile is not null &&
+           (string.Equals(profile.Mode, AiTagModes.Research, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(profile.Adapter, AiAdapters.DeepSeekResearch, StringComparison.OrdinalIgnoreCase));
 }
 
 public enum StartupCheckMode
@@ -238,7 +295,73 @@ public sealed partial class SettingsStore
         }
 
         NormalizeProfiles(settings);
+        var strategyError = AiTaggingStrategyRules.ValidateSettings(settings);
+        if (strategyError is not null)
+        {
+            throw new InvalidOperationException(strategyError);
+        }
+
         WriteAtomic(settings);
+    }
+
+    /// <summary>
+    /// Save strategy/profile references after stopping the worker. Roll back in-memory values when
+    /// the settings file cannot be written.
+    /// </summary>
+    public AiOperationResult ApplyAiTaggingStrategyChange(
+        AppSettings settings,
+        string strategy,
+        string? visualProfileId,
+        string? researchProfileId,
+        bool recheckCoser,
+        bool recheckSourcePlatform,
+        bool recheckSourceUrl,
+        int maxConcurrency)
+    {
+        var previous = (
+            Strategy: settings.AiTaggingStrategy,
+            Visual: settings.AiVisualProfileId,
+            Research: settings.AiResearchProfileId,
+            Coser: settings.AiSmartRecheckCoser,
+            Platform: settings.AiSmartRecheckSourcePlatform,
+            Url: settings.AiSmartRecheckSourceUrl,
+            Concurrency: settings.AiMaxConcurrency);
+        settings.AiTaggingStrategy = AiTaggingStrategies.Normalize(strategy);
+        settings.AiVisualProfileId = string.IsNullOrWhiteSpace(visualProfileId) ? null : visualProfileId.Trim();
+        settings.AiResearchProfileId = string.IsNullOrWhiteSpace(researchProfileId) ? null : researchProfileId.Trim();
+        settings.AiSmartRecheckCoser = recheckCoser;
+        settings.AiSmartRecheckSourcePlatform = recheckSourcePlatform;
+        settings.AiSmartRecheckSourceUrl = recheckSourceUrl;
+        settings.AiMaxConcurrency = Math.Clamp(maxConcurrency, 1, 8);
+        AiTaggingStrategyRules.NormalizeSettings(settings);
+        var error = AiTaggingStrategyRules.ValidateSettings(settings);
+        if (error is not null)
+        {
+            Restore();
+            return new AiOperationResult(false, error);
+        }
+
+        try
+        {
+            Save(settings);
+            return new AiOperationResult(true, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            Restore();
+            return new AiOperationResult(false, "无法保存 AI 策略设置：" + ex.Message);
+        }
+
+        void Restore()
+        {
+            settings.AiTaggingStrategy = previous.Strategy;
+            settings.AiVisualProfileId = previous.Visual;
+            settings.AiResearchProfileId = previous.Research;
+            settings.AiSmartRecheckCoser = previous.Coser;
+            settings.AiSmartRecheckSourcePlatform = previous.Platform;
+            settings.AiSmartRecheckSourceUrl = previous.Url;
+            settings.AiMaxConcurrency = previous.Concurrency;
+        }
     }
 
     private void NormalizeProfiles(AppSettings settings)
@@ -256,6 +379,8 @@ public sealed partial class SettingsStore
         {
             settings.ActiveAiProfileId = settings.AiProfiles.FirstOrDefault()?.Id;
         }
+
+        AiTaggingStrategyRules.NormalizeSettings(settings);
     }
 
     private void TrySaveInitial(AppSettings settings)
@@ -349,6 +474,8 @@ public sealed partial class SettingsStore
             settings.AiProfiles.Add(defaultProfile);
             settings.ActiveAiProfileId = defaultProfile.Id;
         }
+
+        NormalizeProfiles(settings);
 
         // Legacy plaintext key: migrate it before any normal save or worker startup.
         if (!string.IsNullOrWhiteSpace(settings.AiDeepSeekApiKey))

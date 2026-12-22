@@ -64,6 +64,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private bool _isAiQueuePolling;
     private HashSet<Guid> _aiQueuedImageIds = new();
     private string _aiQueueStatusText = "AI 标签队列：空闲";
+    private string _aiQueuePerformanceText = "速度：等待估算 · 成功率：— · 预计剩余：等待估算";
     private string _dshCliStatusText = "AI worker：未检测";
     private string _aiCredentialStatusText = "本机 Key：未检测";
     private readonly HashSet<Guid> _batchSelectedIds = new();
@@ -145,7 +146,19 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         new BatchActionViewModel(
             "update-ai-tags", "更新 AI 标签", "\uE72C", false,
-            "更新选中的 {0} 张图片的 AI 标签（人工 · Override 保持不变）。"),
+            "按当前策略刷新选中的 {0} 张图片的可写 AI 标签（人工 · Override 保持不变）。"),
+        new BatchActionViewModel(
+            "fill-ai-tags", "补全缺失标签", "\uE710", false,
+            "仅补全选中的 {0} 张图片中缺失或过期的 AI 标签（有效 AI“无”视为已填，人工 · Override 保持不变）。"),
+        new BatchActionViewModel(
+            "refresh-ai-visual", "重新识别画面", "\uE72C", false,
+            "强制重新识别选中的 {0} 张图片的画面标签（封闭类型与 IP/角色，不补查来源）。"),
+        new BatchActionViewModel(
+            "research-ai-sources", "深度研究来源", "\uE721", false,
+            "仅对选中的 {0} 张图片联网研究 Coser、来源平台与原帖链接。"),
+        new BatchActionViewModel(
+            "retry-ai-failed", "重试失败阶段", "\uE72B", false,
+            "仅重试选中的 {0} 张图片中失败的 AI 阶段，不重复已成功阶段。"),
         new BatchActionViewModel(
             "delete-from-library", "从图库删除", "\uE74D", true,
             "仅从图库删除这 {0} 张图片，不会删除或修改原文件。\n\n来自文件夹来源的图片之后 F5 校对不会恢复（写入排除记录）；单文件来源会一并移除。\n\n继续？")
@@ -205,16 +218,16 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 return $"未知 AI 引擎“{_settings.AiTaggingEngine}”，等待在模型连接中选择；队列保持等待，不会自动发送。";
             }
 
-            var profile = _settings.GetActiveAiProfile();
-            if (profile is null)
-            {
-                return "内置 API：尚未选择模型连接。请点击「管理模型连接…」新建连接。";
-            }
-
-            return $"当前引擎：内置 API · {profile.Name} · {AiProfileRules.AdapterDisplayName(profile.Adapter)} · " +
-                   $"{AiTagScope.BuildUploadDescription(profile)}";
+            return "当前引擎：内置 API · " + AiStrategyDisclosure;
         }
     }
+
+    private AiConnectionProfile? PrimaryTaggingProfile => UseDshCliWorker ? null :
+        _settings.GetEffectiveTaggingStrategy() == AiTaggingStrategies.Deep
+            ? _settings.GetResearchAiProfile()
+            : _settings.GetVisualAiProfile();
+
+    public string AiStrategyDisclosure => AiTaggingStrategyRules.BuildDisclosure(_settings);
 
     public string AiMigrationWarning
     {
@@ -239,40 +252,32 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         : string.Empty;
 
     public string AiAutoTagHint =>
-        "开启后只对首次进入图库的新图片生成 AI 任务；已有图片不会自动重跑，可用右侧“批量选择”或单张右键“更新 AI 标签”。" +
-        "当前方式：" + (string.Equals(_settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase)
-            ? (ActiveAiProfileSnapshot is { } p
-                ? AiProfileRules.AdapterDisplayName(p.Adapter) + "（" + AiProfileRules.ModeDisplayName(p.Mode) +
-                  "，发送到 " + (Uri.TryCreate(p.BaseUrl, UriKind.Absolute, out var u) ? u.Authority : p.BaseUrl) + "）"
-                : "内置 API（未选择连接）")
-            : AiEngineSummaryText) +
-        "。人工 · Override 的类型永远不被覆盖；关闭开关会取消尚未处理的自动导入任务。";
+        "开启后只对首次进入图库的新图片生成 AI 任务，具体上传目标见下方引擎说明。" +
+        "已有图片可通过批量选择或右键更新。人工值不会被覆盖，关闭开关会取消待处理的自动导入任务。";
 
     public string BuildAiSubmissionConfirmation(int imageCount, string fileName)
-    {
-        var target = string.Equals(_settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase)
-            ? "本机 DSH CLI 兼容 worker（使用当前 DSH 登录的模型）"
-            : ActiveAiProfileSnapshot is { } p
-                ? $"内置 API「{p.Name}」（{AiProfileRules.ModeDisplayName(p.Mode)}，" +
-                  $"{AiTagScope.BuildUploadDescription(p)}）"
-                : "内置 API（尚未选择模型连接）";
-        return $"提交“{fileName}”给 AI 更新标签（共 1 张）。\n\n" +
-               "只有未被人工 Override 的目标类型会被更新；人工 · Override 的类型不会改变（包括人工选择的“无”）。\n" +
-               $"任务目标：{target}。\n" +
-               "仅发送缩放后的 JPEG、任务标识与所需类型定义；原图不会被修改。\n\n继续？";
-    }
+        => BuildAiOperationConfirmation(imageCount, fileName, AiTagOperations.Update);
 
     public string BuildAiBatchConfirmation(int imageCount)
+        => BuildAiOperationConfirmation(imageCount, null, AiTagOperations.Update);
+
+    public string BuildAiOperationConfirmation(int imageCount, string? fileName, string operationKind)
     {
+        var actionName = AiTagOperations.DisplayName(operationKind);
         var target = string.Equals(_settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase)
-            ? "本机 DSH CLI（兼容模式，每任务最多 4 张）"
-            : ActiveAiProfileSnapshot is { } p
-                ? $"内置 API「{p.Name}」（{AiProfileRules.ModeDisplayName(p.Mode)}，每图一次请求，" +
-                  $"{AiTagScope.BuildUploadDescription(p)}）"
-                : "内置 API（尚未选择模型连接）";
-        return $"提交选中的 {imageCount} 张图片给 AI 更新标签。\n\n" +
-               "只有未被人工 Override 的目标类型会被更新；人工 · Override 的类型不会改变。\n" +
-               $"任务目标：{target}。\n继续？";
+            ? "本机 DSH CLI 兼容模式（仅支持按策略更新，每任务最多 4 张）"
+            : AiTaggingStrategyRules.BuildDisclosure(_settings, operationKind);
+        var scope = operationKind switch
+        {
+            AiTagOperations.FillMissing => "只填写缺失或过期的标签；有效 AI“无”与人工值保持不变。",
+            AiTagOperations.VisualRefresh => "只重新识别封闭类型与公开的 IP/角色，不补查来源。",
+            AiTagOperations.ResearchSources => "只联网研究 Coser、来源平台与原帖链接，不重跑画面识别。",
+            _ => "按当前策略刷新可写标签；人工值保持不变。"
+        };
+        var subject = string.IsNullOrWhiteSpace(fileName)
+            ? $"选中的 {imageCount} 张图片"
+            : $"“{fileName}”";
+        return $"对{subject}执行“{actionName}”。\n\n{scope}\n人工值（包括“无”）和原图保持不变。\n\n目标与状态：\n{target}\n\n继续？";
     }
 
     private AppSettings CreateAiSettingsSnapshot()
@@ -291,6 +296,13 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             AiDshReasoningEffort = _settings.AiDshReasoningEffort,
             AiDshTimeoutSeconds = _settings.AiDshTimeoutSeconds,
             AiDshUseStoredAuth = _settings.AiDshUseStoredAuth,
+            AiTaggingStrategy = _settings.AiTaggingStrategy,
+            AiVisualProfileId = _settings.AiVisualProfileId,
+            AiResearchProfileId = _settings.AiResearchProfileId,
+            AiSmartRecheckCoser = _settings.AiSmartRecheckCoser,
+            AiSmartRecheckSourcePlatform = _settings.AiSmartRecheckSourcePlatform,
+            AiSmartRecheckSourceUrl = _settings.AiSmartRecheckSourceUrl,
+            AiMaxConcurrency = _settings.AiMaxConcurrency,
             AiMigrationPending = _settings.AiMigrationPending,
             AiMigrationNeedsCustomEndpointConfirmation = _settings.AiMigrationNeedsCustomEndpointConfirmation,
             AiMigrationConflict = _settings.AiMigrationConflict,
@@ -316,6 +328,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(AiAutoTagHint));
         OnPropertyChanged(nameof(DshCliStatusText));
         OnPropertyChanged(nameof(AiQueueStatusText));
+        OnPropertyChanged(nameof(AiQueuePerformanceText));
+        OnPropertyChanged(nameof(AiStrategyDisclosure));
         OnPropertyChanged(nameof(SelectedPhotoAiPending));
     }
 
@@ -391,6 +405,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         get => _aiQueueStatusText;
         private set => SetProperty(ref _aiQueueStatusText, value);
+    }
+
+    public string AiQueuePerformanceText
+    {
+        get => _aiQueuePerformanceText;
+        private set => SetProperty(ref _aiQueuePerformanceText, value);
     }
 
     public string AiBridgeDirectoryDisplay => Path.Combine(_paths.StoreRoot, "ai-bridge");
@@ -2254,7 +2274,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             var preferredPath = _selectedPhoto?.Record.FilePath;
             RefreshFromLibrary(preferredPath);
             NotifyEmptyState();
-            ShowToast($"AI 标签已更新 · {result.AppliedThisPoll} 个任务已应用（人工 Override 保持不变）");
+            ShowToast($"AI 标签已更新 · {result.AppliedThisPoll} 个阶段已应用（画面标签立即可筛选，人工 Override 保持不变）");
         }
         else if (result.FailedThisPoll > 0)
         {
@@ -2285,7 +2305,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         _aiQueuedImageIds.Clear();
         AiQueueStatusText = "AI 标签队列：空闲";
         DshCliStatusText = "AI worker：未检测";
-        _aiCredentialStatusText = ComputeAiCredentialStatus(_settings.GetActiveAiProfile());
+        _aiCredentialStatusText = ComputeAiCredentialStatus(PrimaryTaggingProfile);
         OnPropertyChanged(nameof(SelectedPhotoAiPending));
     }
 
@@ -2312,7 +2332,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         _aiQueuedImageIds.Clear();
         AiQueueStatusText = "AI 标签队列：空闲";
         DshCliStatusText = "AI worker：未检测";
-        _aiCredentialStatusText = ComputeAiCredentialStatus(_settings.GetActiveAiProfile());
+        _aiCredentialStatusText = ComputeAiCredentialStatus(PrimaryTaggingProfile);
         OnPropertyChanged(nameof(SelectedPhotoAiPending));
     }
 
@@ -2349,7 +2369,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                            (string.Equals(_settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase)
                                ? "内置 API：未就绪"
                                : "AI worker：未检测");
-        AiCredentialStatusText = ComputeAiCredentialStatus(_settings.GetActiveAiProfile(), worker);
+        AiCredentialStatusText = ComputeAiCredentialStatus(PrimaryTaggingProfile, worker);
     }
 
     public string ComputeAiCredentialStatus(AiConnectionProfile? profile, IAiTaggingWorker? worker = null)
@@ -2410,24 +2430,53 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         {
             _aiQueuedImageIds.Clear();
             AiQueueStatusText = "AI 标签队列：空闲";
+            AiQueuePerformanceText = "速度：等待估算 · 成功率：— · 预计剩余：等待估算";
             OnPropertyChanged(nameof(SelectedPhotoAiPending));
             return;
         }
 
         try
         {
-            var summary = queue.GetSummary();
             _aiQueuedImageIds = new HashSet<Guid>(queue.GetQueuedImageIds());
-            var status = summary.QueuedCount == 0 && summary.AppliedCount == 0 && summary.FailedCount == 0
-                ? "AI 标签队列：空闲"
-                : $"AI 标签：等待 {summary.QueuedCount} 个任务 · 已应用 {summary.AppliedCount} · 失败 {summary.FailedCount}";
-            if (_aiWorkerHost?.Worker is BuiltinApiTagWorker builtin && builtin.PauseReason is not null)
+            var builtin = _aiWorkerHost?.Worker as BuiltinApiTagWorker;
+            var pausedIds = builtin?.PausedConnectionReasons;
+            var dsh = string.Equals(_settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase);
+            var batchId = dsh ? null : queue.GetDisplayBatchId();
+            if (batchId is null)
             {
-                status += builtin.PauseReason == AiPauseReasons.Authentication
-                    ? " · 鉴权失败已暂停"
-                    : builtin.PauseReason == AiPauseReasons.UserKeepPaused
-                        ? " · 已暂停（待恢复）"
-                        : " · 等待凭据";
+                var legacy = queue.GetSummary(legacyOnly: true);
+                var engine = dsh ? "DSH CLI" : "兼容任务";
+                AiQueueStatusText = $"{engine}：等待 {legacy.QueuedCount} · 已应用 {legacy.AppliedCount} · 失败 {legacy.FailedCount}" +
+                                    (_aiWorkerHost?.IsProcessing == true ? " · 处理中" : "");
+                AiQueuePerformanceText = "";
+                OnPropertyChanged(nameof(SelectedPhotoAiPending));
+                return;
+            }
+
+            var summary = queue.GetBatchSummary(
+                batchId: batchId,
+                pausedProfiles: pausedIds?.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
+                concurrency: Math.Clamp(_settings.AiMaxConcurrency <= 0 ? 4 : _settings.AiMaxConcurrency, 1, 8));
+            var pausedCount = summary.PausedCount;
+            string status;
+            if (summary.ImageCount == 0)
+            {
+                status = "AI 标签队列：空闲";
+            }
+            else
+            {
+                status =
+                    $"AI 标签（当前批次）：等待 {summary.QueuedCount} · 画面已可用 {summary.VisualAvailableCount} · 待研究 {summary.ResearchPendingCount} · " +
+                    $"运行中 {summary.RunningCount} · 暂停 {summary.PausedCount} · 失败 {summary.FailedCount}" +
+                    (summary.ResearchFailedCount > 0 ? $"（画面已保存/研究失败 {summary.ResearchFailedCount}）" : string.Empty) +
+                    $" · 完成 {summary.CompletedCount}";
+                status += $" · 画面请求 {summary.VisualRequestCount} · 研究请求 {summary.ResearchRequestCount} · 重试 {summary.RetryCount}";
+            }
+
+            if (pausedCount > 0 && builtin is not null)
+            {
+                status += " · 暂停连接：" + string.Join("、", builtin.PausedConnectionReasons.Keys
+                    .Select(id => _settings.FindAiProfile(id)?.Name ?? "模型连接"));
             }
             else if (_aiWorkerHost?.IsProcessing == true)
             {
@@ -2435,15 +2484,207 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             }
 
             AiQueueStatusText = status;
+            var throughput = summary.ImagesPerMinute is { } perMinute
+                ? $"{perMinute:0.0} 张/分"
+                : "等待估算";
+            var successRate = summary.SuccessRate is { } rate
+                ? $"{rate * 100:0}%"
+                : "—";
+            var eta = summary.EstimateUnavailable || summary.EstimatedRemaining is null
+                ? "等待估算"
+                : summary.EstimatedRemaining.Value <= TimeSpan.Zero
+                    ? "已完成"
+                    : summary.EstimatedRemaining.Value.TotalHours >= 1
+                        ? $"{summary.EstimatedRemaining.Value.TotalHours:0.0} 小时"
+                        : summary.EstimatedRemaining.Value.TotalMinutes >= 1
+                            ? $"{summary.EstimatedRemaining.Value.TotalMinutes:0.0} 分钟"
+                            : $"{Math.Ceiling(summary.EstimatedRemaining.Value.TotalSeconds):0} 秒";
+            var stageText = string.Join("；", summary.StageDurations
+                .Where(kv => kv.Value.HttpAttempts > 0 || kv.Value.WritebackMilliseconds > 0)
+                .Select(kv =>
+                    $"{(kv.Key == AiTagStages.Visual ? "画面" : "研究")} 排队 {kv.Value.QueueMilliseconds}ms / " +
+                    $"编码 {kv.Value.EncodeMilliseconds}ms / HTTP {kv.Value.HttpMilliseconds}ms / " +
+                    $"退避 {kv.Value.BackoffMilliseconds}ms / 校验 {kv.Value.ValidationMilliseconds}ms / " +
+                    $"写回 {kv.Value.WritebackMilliseconds}ms"));
+            AiQueuePerformanceText =
+                $"速度：{throughput} · 成功率：{successRate} · 预计剩余：{eta}（{summary.EstimateNote}）" +
+                (stageText.Length > 0 ? "\n阶段平均耗时：" + stageText : string.Empty);
             OnPropertyChanged(nameof(SelectedPhotoAiPending));
         }
         catch (Exception)
         {
             AiQueueStatusText = "AI 标签队列：读取失败（错误已脱敏）";
+            AiQueuePerformanceText = "速度：等待估算 · 成功率：— · 预计剩余：等待估算";
         }
     }
 
     public async Task<AiTagEnqueueResult?> EnqueueAiTagUpdateAsync(IReadOnlyList<Guid> imageIds, string reason)
+    {
+        if (string.Equals(_settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase))
+        {
+            return await EnqueueLegacyDshAsync(imageIds, reason).ConfigureAwait(true);
+        }
+
+        var operationKind = reason == AiTagRunReasons.AutoImport
+            ? AiTagOperations.FillMissing
+            : AiTagOperations.Update;
+        var result = await EnqueueAiTagOperationAsync(imageIds, operationKind, reason).ConfigureAwait(true);
+        if (result is null)
+        {
+            return null;
+        }
+
+        return new AiTagEnqueueResult(
+            null,
+            result.SupersededRunIds,
+            result.SkippedImageIds);
+    }
+
+    public async Task<AiTagScopedEnqueueResult?> EnqueueAiTagOperationAsync(
+        IReadOnlyList<Guid> imageIds,
+        string operationKind,
+        string reason)
+    {
+        if (_disposed || !_isStorageReady || _aiQueue is null)
+        {
+            ShowToast("AI 标签队列尚未就绪。");
+            return null;
+        }
+
+        if (IsRelocating)
+        {
+            ShowToast("正在迁移数据位置，请稍候…");
+            return null;
+        }
+
+        if (!string.Equals(_settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.Equals(_settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase))
+            {
+                if (operationKind == AiTagOperations.Update && reason != AiTagRunReasons.AutoImport)
+                {
+                    await EnqueueLegacyDshAsync(imageIds, reason).ConfigureAwait(true);
+                    return new AiTagScopedEnqueueResult(Guid.NewGuid(), Array.Empty<AiTagOperation>(),
+                        Array.Empty<Guid>(), Array.Empty<Guid>(), Array.Empty<Guid>(), null);
+                }
+
+                ShowToast("DSH CLI 兼容模式仅支持“更新 AI 标签”，不支持分阶段操作。");
+                return null;
+            }
+
+            ShowToast("当前 AI 引擎未知，请先在模型连接中选择内置 API 或 DSH CLI。");
+            return null;
+        }
+
+        try
+        {
+            var distinct = imageIds.Distinct().ToList();
+            if (distinct.Count == 0)
+            {
+                ShowToast("没有可提交的图片。");
+                return null;
+            }
+
+            var snapshot = CreateAiSettingsSnapshot();
+            var result = await _aiQueue.EnqueueScopedAsync(
+                snapshot,
+                new AiTagOperationRequest(distinct, reason, operationKind),
+                _lifetimeCts.Token).ConfigureAwait(true);
+            RefreshAiQueueVisualState();
+            if (!string.IsNullOrWhiteSpace(result.Error))
+            {
+                ShowToast(result.Error);
+                return result;
+            }
+
+            if (result.Operations.Count == 0)
+            {
+                ShowToast(result.SkippedImageIds.Count > 0
+                    ? "没有可执行的 AI 目标：类型已被人工 Override、已有有效 AI 值或不在图库中。"
+                    : "所选图片已不在图库中。");
+                return result;
+            }
+
+            var skippedText = result.SkippedImageIds.Count > 0
+                ? $" · 跳过 {result.SkippedImageIds.Count} 张（无可执行目标）"
+                : string.Empty;
+            ShowToast($"已提交“{AiTagOperations.DisplayName(operationKind)}”（{result.Operations.Count} 张）{skippedText}，按当前策略分阶段处理…");
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+                                      or ArgumentException or LibraryStorageException or SqliteException)
+        {
+            ShowToast($"提交 AI 标签任务失败：{ex.Message}");
+            return null;
+        }
+    }
+
+    public async Task<bool> RetryFailedAiStagesAsync(IReadOnlyList<Guid> imageIds)
+    {
+        if (_disposed || !_isStorageReady || _aiQueue is null)
+        {
+            ShowToast("AI 标签队列尚未就绪。");
+            return false;
+        }
+
+        if (!string.Equals(_settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowToast("仅内置 API 支持按阶段重试失败任务。");
+            return false;
+        }
+
+        try
+        {
+            var targetIds = imageIds.ToHashSet();
+            var candidates = _aiQueue.GetRetryableOperations()
+                .Where(o => targetIds.Contains(o.ImageId)).ToList();
+            if (candidates.Count == 0)
+            {
+                ShowToast("所选图片没有可重试的失败 AI 阶段。");
+                return false;
+            }
+
+            var retried = 0;
+            string? lastError = null;
+            foreach (var operation in candidates)
+            {
+                var result = await _aiQueue.RetryFailedStageAsync(operation.OperationId, _lifetimeCts.Token)
+                    .ConfigureAwait(true);
+                if (!string.IsNullOrWhiteSpace(result.Error))
+                {
+                    lastError = result.Error;
+                    continue;
+                }
+
+                if (result.Operations.Count > 0)
+                {
+                    retried++;
+                }
+            }
+
+            RefreshAiQueueVisualState();
+            if (retried == 0)
+            {
+                ShowToast(lastError ?? "失败阶段重试时目标已无效，未发送请求。");
+                return false;
+            }
+
+            ShowToast($"已按原目标重试 {retried} 个失败阶段，不重复已成功阶段。");
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+                                      or ArgumentException or LibraryStorageException or SqliteException)
+        {
+            ShowToast("重试失败阶段失败：" + ex.Message);
+            return false;
+        }
+    }
+
+    private async Task<AiTagEnqueueResult?> EnqueueLegacyDshAsync(IReadOnlyList<Guid> imageIds, string reason)
     {
         if (_disposed || !_isStorageReady || _aiQueue is null)
         {
@@ -2473,7 +2714,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 return null;
             }
 
-            var maxImagesPerRun = binding.Engine == AiEngines.DshCli ? 4 : 1;
+            const int maxImagesPerRun = 4;
             var results = new List<AiTagEnqueueResult>();
             for (var offset = 0; offset < distinct.Count; offset += maxImagesPerRun)
             {
@@ -2495,10 +2736,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             var submittedImages = submittedRuns.Sum(r => r.ImageCount);
             var skippedText = skipped > 0 ? $" · 跳过 {skipped} 张（无可更新目标类型）" : string.Empty;
             var runCount = submittedRuns.Count > 1 ? $"（{submittedRuns.Count} 个任务）" : string.Empty;
-            var engineText = binding.Engine == AiEngines.DshCli
-                ? "DSH CLI 兼容 worker"
-                : "内置 API";
-            ShowToast($"已提交 AI 标签任务（{submittedImages} 张）{runCount}{skippedText}，{engineText} 将按当前连接处理…");
+            ShowToast($"已提交 AI 标签任务（{submittedImages} 张）{runCount}{skippedText}，DSH CLI 兼容 worker 将按当前连接处理…");
             return new AiTagEnqueueResult(
                 submittedRuns[0],
                 results.SelectMany(r => r.SupersededRunIds).ToList(),
@@ -2513,6 +2751,70 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         {
             ShowToast($"提交 AI 标签任务失败：{ex.Message}");
             return null;
+        }
+    }
+
+    public AiTaggingStrategyDraft GetAiTaggingStrategyDraft()
+    {
+        AiTaggingStrategyRules.NormalizeSettings(_settings);
+        return new AiTaggingStrategyDraft(
+            _settings.GetEffectiveTaggingStrategy(),
+            _settings.AiVisualProfileId ?? _settings.GetVisualAiProfile()?.Id,
+            _settings.AiResearchProfileId ?? _settings.GetResearchAiProfile()?.Id,
+            _settings.AiSmartRecheckCoser,
+            _settings.AiSmartRecheckSourcePlatform,
+            _settings.AiSmartRecheckSourceUrl,
+            Math.Clamp(_settings.AiMaxConcurrency <= 0 ? 4 : _settings.AiMaxConcurrency, 1, 8),
+            AiTaggingStrategyRules.BuildDisclosure(_settings));
+    }
+
+    public async Task<AiOperationResult> SaveAiTaggingStrategyAsync(
+        string strategy,
+        string? visualProfileId,
+        string? researchProfileId,
+        bool recheckCoser,
+        bool recheckSourcePlatform,
+        bool recheckSourceUrl,
+        int maxConcurrency)
+    {
+        await _aiLifecycleGate.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            if (_aiWorkerHost is { } host)
+            {
+                await host.StopAsync().ConfigureAwait(true);
+            }
+
+            var result = _settingsStore.ApplyAiTaggingStrategyChange(_settings, strategy, visualProfileId,
+                researchProfileId, recheckCoser, recheckSourcePlatform, recheckSourceUrl, maxConcurrency);
+            await StopAiQueueCoreAsync().ConfigureAwait(true);
+            await StartAiQueueCoreAsync().ConfigureAwait(true);
+            NotifyAiProperties();
+            return result;
+        }
+        finally
+        {
+            _aiLifecycleGate.Release();
+        }
+    }
+
+    public async Task<int> ClearAiVisualCacheAsync()
+    {
+        if (_aiQueue is null)
+        {
+            return 0;
+        }
+
+        try
+        {
+            await _aiQueue.ClearVisualCacheAsync(_lifetimeCts.Token).ConfigureAwait(true);
+            ShowToast("已清理画面结果复用缓存；已提交标签、研究计划与图库数据保持不变。");
+            return 1;
+        }
+        catch (Exception)
+        {
+            ShowToast("清理画面结果缓存失败。");
+            return 0;
         }
     }
 
@@ -2637,7 +2939,9 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     private bool UseBuiltinApiForProfile(AiConnectionProfile profile)
         => string.Equals(_settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase) &&
-           string.Equals(_settings.ActiveAiProfileId, profile.Id, StringComparison.OrdinalIgnoreCase);
+           (string.Equals(_settings.ActiveAiProfileId, profile.Id, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(_settings.AiVisualProfileId, profile.Id, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(_settings.AiResearchProfileId, profile.Id, StringComparison.OrdinalIgnoreCase));
 
     public Task<AiOperationResult> ClearAiLocalKeyAsync(AiConnectionProfile profile)
         => ChangeAiProfileAsync(profile, AiProfileAction.Save, clearKey: true);
@@ -2940,6 +3244,22 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         {
             case "update-ai-tags":
                 await EnqueueAiTagUpdateAsync(ids, AiTagRunReasons.BatchUpdate);
+                ExitBatchMode();
+                break;
+            case "fill-ai-tags":
+                await EnqueueAiTagOperationAsync(ids, AiTagOperations.FillMissing, AiTagRunReasons.BatchUpdate);
+                ExitBatchMode();
+                break;
+            case "refresh-ai-visual":
+                await EnqueueAiTagOperationAsync(ids, AiTagOperations.VisualRefresh, AiTagRunReasons.BatchUpdate);
+                ExitBatchMode();
+                break;
+            case "research-ai-sources":
+                await EnqueueAiTagOperationAsync(ids, AiTagOperations.ResearchSources, AiTagRunReasons.BatchUpdate);
+                ExitBatchMode();
+                break;
+            case "retry-ai-failed":
+                await RetryFailedAiStagesAsync(ids);
                 ExitBatchMode();
                 break;
             case "delete-from-library":

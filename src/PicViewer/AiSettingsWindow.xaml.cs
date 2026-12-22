@@ -11,6 +11,15 @@ public partial class AiSettingsWindow : Window
 {
     private sealed record ProfileRow(string Id, string Display);
     private sealed record AdapterChoice(string Value, string Label);
+    private sealed record StrategyChoice(string Value, string Label);
+    private sealed record ProfileChoice(string Id, string Display);
+
+    private static readonly IReadOnlyList<StrategyChoice> StrategyChoices = new[]
+    {
+        new StrategyChoice(AiTaggingStrategies.Quick, "快速 · 仅画面识别（推荐）"),
+        new StrategyChoice(AiTaggingStrategies.Smart, "智能 · 画面 + 条件补查"),
+        new StrategyChoice(AiTaggingStrategies.Deep, "深度 · 完整联网研究")
+    };
 
     private static readonly IReadOnlyList<AdapterChoice> AdapterChoices = new[]
     {
@@ -20,6 +29,7 @@ public partial class AiSettingsWindow : Window
 
     private readonly AppViewModel _vm;
     private bool _loading = true;
+    private bool _loadingStrategy = true;
     private int _draftRevision;
     private bool _isNew;
     private string _currentId = string.Empty;
@@ -32,6 +42,10 @@ public partial class AiSettingsWindow : Window
         AdapterCombo.ItemsSource = AdapterChoices;
         AdapterCombo.DisplayMemberPath = nameof(AdapterChoice.Label);
         AdapterCombo.SelectedValuePath = nameof(AdapterChoice.Value);
+        StrategyCombo.ItemsSource = StrategyChoices;
+        StrategyCombo.DisplayMemberPath = nameof(StrategyChoice.Label);
+        StrategyCombo.SelectedValuePath = nameof(StrategyChoice.Value);
+        LoadStrategyEditor();
         ReloadProfiles(null);
         if (viewModel.ActiveAiProfileSnapshot is { } profile &&
             profile.Adapter == AiAdapters.DeepSeekResearch && AiEndpoint.IsOfficialDeepSeek(profile))
@@ -205,6 +219,154 @@ public partial class AiSettingsWindow : Window
         {
             CapabilityText.Text += $"\n接收方：{uri.Host} · 发送内容：缩放后的 JPEG、任务标识、所需类型定义与规则。";
         }
+    }
+
+    private void LoadStrategyEditor()
+    {
+        _loadingStrategy = true;
+        try
+        {
+            var draft = _vm.GetAiTaggingStrategyDraft();
+            var choices = new List<ProfileChoice> { new(string.Empty, "（未选择）") };
+            choices.AddRange(_vm.GetAiProfilesForEditing().Select(p => new ProfileChoice(
+                p.Id,
+                (string.IsNullOrWhiteSpace(p.Name) ? "未命名连接" : p.Name) + " · " +
+                AiProfileRules.AdapterDisplayName(p.Adapter) + " · " + p.Model)));
+            VisualProfileCombo.ItemsSource = choices.ToList();
+            VisualProfileCombo.DisplayMemberPath = nameof(ProfileChoice.Display);
+            VisualProfileCombo.SelectedValuePath = nameof(ProfileChoice.Id);
+            ResearchProfileCombo.ItemsSource = choices.ToList();
+            ResearchProfileCombo.DisplayMemberPath = nameof(ProfileChoice.Display);
+            ResearchProfileCombo.SelectedValuePath = nameof(ProfileChoice.Id);
+            StrategyCombo.SelectedValue = draft.Strategy;
+            VisualProfileCombo.SelectedValue = draft.VisualProfileId ?? string.Empty;
+            ResearchProfileCombo.SelectedValue = draft.ResearchProfileId ?? string.Empty;
+            RecheckCoserCheck.IsChecked = draft.RecheckCoser;
+            RecheckPlatformCheck.IsChecked = draft.RecheckSourcePlatform;
+            RecheckUrlCheck.IsChecked = draft.RecheckSourceUrl;
+            ConcurrencyBox.Text = draft.MaxConcurrency.ToString();
+            StrategyDisclosureText.Text = draft.Disclosure;
+        }
+        finally
+        {
+            _loadingStrategy = false;
+        }
+    }
+
+    private AiTaggingStrategyDraft ReadStrategyDraft()
+        => new(
+            StrategyCombo.SelectedValue as string ?? AiTaggingStrategies.Quick,
+            NullIfEmpty(VisualProfileCombo.SelectedValue as string),
+            NullIfEmpty(ResearchProfileCombo.SelectedValue as string),
+            RecheckCoserCheck.IsChecked == true,
+            RecheckPlatformCheck.IsChecked == true,
+            RecheckUrlCheck.IsChecked == true,
+            int.TryParse(ConcurrencyBox.Text.Trim(), out var concurrency) ? concurrency : 4,
+            StrategyDisclosureText.Text);
+
+    private static string? NullIfEmpty(string? value)
+        => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private void Strategy_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingStrategy)
+        {
+            return;
+        }
+
+        UpdateStrategyDisclosure();
+    }
+
+    private void StrategyEditor_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingStrategy)
+        {
+            return;
+        }
+
+        UpdateStrategyDisclosure();
+    }
+
+    private void StrategyEditor_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_loadingStrategy)
+        {
+            return;
+        }
+
+        UpdateStrategyDisclosure();
+    }
+
+    private void StrategyEditor_Checked(object sender, RoutedEventArgs e) => UpdateStrategyDisclosure();
+
+    private void UpdateStrategyDisclosure()
+    {
+        var draft = ReadStrategyDraft();
+        var preview = new AppSettings
+        {
+            AiTaggingEngine = AiEngines.BuiltinApi,
+            AiTaggingStrategy = draft.Strategy,
+            AiVisualProfileId = draft.VisualProfileId,
+            AiResearchProfileId = draft.ResearchProfileId,
+            AiSmartRecheckCoser = draft.RecheckCoser,
+            AiSmartRecheckSourcePlatform = draft.RecheckSourcePlatform,
+            AiSmartRecheckSourceUrl = draft.RecheckSourceUrl,
+            AiMaxConcurrency = Math.Clamp(draft.MaxConcurrency <= 0 ? 4 : draft.MaxConcurrency, 1, 8)
+        };
+        preview.AiProfiles = _vm.GetAiProfilesForEditing().ToList();
+        AiTaggingStrategyRules.NormalizeSettings(preview);
+        var disclosure = AiTaggingStrategyRules.BuildDisclosure(preview);
+        var validation = AiTaggingStrategyRules.ValidateSettings(preview);
+        StrategyDisclosureText.Text = validation is null
+            ? disclosure
+            : disclosure + "\n配置提示：" + validation;
+    }
+
+    private async void SaveStrategy_Click(object sender, RoutedEventArgs e)
+    {
+        var draft = ReadStrategyDraft();
+        if (draft.Strategy == AiTaggingStrategies.Smart)
+        {
+            var confirm = MessageBox.Show(this,
+                "智能策略会先上传画面识别，并可能对存疑的身份字段或勾选的缺失来源字段再次上传联网研究，产生第二次计费。\n\n" +
+                "请确认以下目标与费用说明：\n\n" + StrategyDisclosureText.Text + "\n\n继续启用智能策略？",
+                "启用智能策略", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.OK)
+            {
+                return;
+            }
+        }
+
+        var result = await _vm.SaveAiTaggingStrategyAsync(
+            draft.Strategy, draft.VisualProfileId, draft.ResearchProfileId,
+            draft.RecheckCoser, draft.RecheckSourcePlatform, draft.RecheckSourceUrl,
+            draft.MaxConcurrency);
+        if (!result.Success)
+        {
+            MessageBox.Show(this, result.Error ?? "保存策略设置失败。", "任务策略",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        LoadStrategyEditor();
+        ReloadProfiles(_currentId);
+        MessageBox.Show(this, "AI 任务策略设置已保存，worker 已按新配置重启。\n\n" + _vm.AiStrategyDisclosure,
+            "任务策略", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private async void ClearVisualCache_Click(object sender, RoutedEventArgs e)
+    {
+        var confirm = MessageBox.Show(this,
+            "清理画面结果复用缓存？\n\n仅删除可再生的视觉结果复用记录；已写入的标签、研究计划、历史和相册不受影响。",
+            "清理画面复用缓存", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.OK)
+        {
+            return;
+        }
+
+        await _vm.ClearAiVisualCacheAsync();
+        MessageBox.Show(this, "已清理画面结果复用缓存。", "清理缓存",
+            MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     private void RefreshKeyStatus()
@@ -493,6 +655,7 @@ public partial class AiSettingsWindow : Window
         KeyBox.Password = string.Empty;
         ClearTestResult();
         ReloadProfiles(draft.Id);
+        LoadStrategyEditor();
         var message = activate ? "模型连接已保存并启用。" : "连接配置已保存。";
         if (pending > 0 && !resumeConfirmed)
         {
@@ -544,6 +707,8 @@ public partial class AiSettingsWindow : Window
         {
             ReloadProfiles(_vm.ActiveAiProfileSnapshot?.Id ?? remaining[0].Id);
         }
+
+        LoadStrategyEditor();
     }
 
     private async void CompleteMigration_Click(object sender, RoutedEventArgs e)
