@@ -989,15 +989,6 @@
                             </StackPanel>
                         </Grid>
 
-                        <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="11" Padding="11,9" Margin="0,1,0,0">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="&#xE72E;" FontFamily="{StaticResource IconFont}" FontSize="12"
-                                           Foreground="{StaticResource AccentInkBrush}" VerticalAlignment="Top" Margin="0,2,8,0" />
-                                <TextBlock Text="仅引用原文件，不复制、不改写。所有内嵌元数据保持原样。" FontSize="11.5"
-                                           Foreground="{StaticResource AccentInkBrush}" TextWrapping="Wrap" LineHeight="19"
-                                           Width="258" />
-                            </StackPanel>
-                        </Border>
                     </StackPanel>
                 </ScrollViewer>
 
