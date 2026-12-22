@@ -86,6 +86,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     private bool _isBackgroundCheckPending;
     private bool _hasStorageError;
     private bool _isEnglishTagDisplay;
+    private bool _isTagEditorExpanded;
     private string _storageErrorTitle = string.Empty;
     private string _storageErrorDetails = string.Empty;
     private string _storageOperationMessage = string.Empty;
@@ -115,6 +116,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     public ObservableCollection<SourceFilterViewModel> Sources { get; } = new();
     public ObservableCollection<TagFilterTypeViewModel> TagFilters { get; } = new();
     public ObservableCollection<TagTypeViewModel> SelectedPhotoTags { get; } = new();
+    public ObservableCollection<TagTypeViewModel> AppliedPhotoTags { get; } = new();
     public bool HasActiveTagFilters => _tagFilters.Count > 0 || _openTagFilters.Count > 0;
 
     public IReadOnlyList<BatchActionViewModel> BatchActions { get; } = new[]
@@ -196,9 +198,8 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(TagFilterHeader));
             OnPropertyChanged(nameof(ClearTagFiltersText));
             OnPropertyChanged(nameof(TagPanelTitle));
-            OnPropertyChanged(nameof(TagOverrideHint));
+            OnPropertyChanged(nameof(TagDetailsButtonText));
             OnPropertyChanged(nameof(AiTagPendingLabel));
-            OnPropertyChanged(nameof(TagLanguageToggleLabel));
             var selectedPath = _selectedPhoto?.Record.FilePath;
             RebuildTagFilters();
             RefreshSelectedPhotoTags();
@@ -216,9 +217,25 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     public string TagFilterHeader => _isEnglishTagDisplay ? "Tag filters" : "标签筛选";
     public string ClearTagFiltersText => _isEnglishTagDisplay ? "Clear" : "清除";
     public string TagPanelTitle => _isEnglishTagDisplay ? "Tags" : "标签";
-    public string TagOverrideHint => _isEnglishTagDisplay ? "Manual choice = Override" : "人工选择即 Override";
+    public bool IsTagEditorExpanded
+    {
+        get => _isTagEditorExpanded;
+        set
+        {
+            if (SetProperty(ref _isTagEditorExpanded, value))
+            {
+                OnPropertyChanged(nameof(TagDetailsButtonText));
+            }
+        }
+    }
+
+    public string TagDetailsButtonText => _isTagEditorExpanded
+        ? (_isEnglishTagDisplay ? "Hide tag details" : "收起标签详情")
+        : (_isEnglishTagDisplay ? "View tag details" : "查看标签详情");
+
+    public void ToggleTagDetails() => IsTagEditorExpanded = !IsTagEditorExpanded;
+
     public string AiTagPendingLabel => _isEnglishTagDisplay ? "AI tagging is queued for this photo…" : "AI 标签任务等待中…";
-    public string TagLanguageToggleLabel => _isEnglishTagDisplay ? "Tag labels" : "标签显示";
 
     private string TypeDisplayName(TagTypeDefinition type)
         => _isEnglishTagDisplay ? type.NameEnOrKey : (string.IsNullOrWhiteSpace(type.Name) ? type.Key : type.Name);
@@ -1135,6 +1152,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     private void RefreshSelectedPhotoTags()
     {
         SelectedPhotoTags.Clear();
+        AppliedPhotoTags.Clear();
         OnPropertyChanged(nameof(SelectedPhotoAiPending));
         var photo = _selectedPhoto;
         if (photo is null)
@@ -1144,8 +1162,10 @@ public sealed class AppViewModel : ObservableObject, IDisposable
 
         _tagAssignmentsByImage.TryGetValue(photo.Record.ImageId, out var byType);
         _openTagAssignmentsByImage.TryGetValue(photo.Record.ImageId, out var openByType);
+        var paletteIndex = 0;
         foreach (var type in _library.TagLibrary.Types.OrderBy(t => t.DisplayOrder).ThenBy(t => t.TypeId))
         {
+            var typePaletteIndex = paletteIndex++;
             if (type.IsOpen)
             {
                 List<ImageOpenTagAssignment>? typeOpen = null;
@@ -1178,7 +1198,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                 var sourceLabelOpen = isExpiredOpen
                     ? (_isEnglishTagDisplay ? "Expired · Pending update" : "过期 · 待更新")
                     : activeOpen.Count == 0
-                        ? (_isEnglishTagDisplay ? "Unlabeled" : "未标注")
+                        ? string.Empty
                         : isManualOpen
                             ? (_isEnglishTagDisplay ? "Manual · Override" : "人工 · Override")
                             : "AI";
@@ -1197,12 +1217,18 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                             : (_isEnglishTagDisplay
                                 ? "Not set; add a value below or let AI research this open type."
                                 : "尚未设置；可在下方输入添加，或在更新 AI 标签时由模型研究");
-                SelectedPhotoTags.Add(new TagTypeViewModel(
+                var openTypeViewModel = new TagTypeViewModel(
                     type.TypeId, TypeDisplayName(type), openOptions, sourceLabelOpen,
                     isManual: isManualOpen && !isExpiredOpen,
                     isAi: isAiOpen && !isExpiredOpen,
                     isExpired: isExpiredOpen, sourceToolTip: sourceTooltipOpen,
-                    isMultiSelect: type.MultiSelect, isOpen: true));
+                    isMultiSelect: type.MultiSelect, isOpen: true,
+                    paletteIndex: typePaletteIndex);
+                SelectedPhotoTags.Add(openTypeViewModel);
+                if (openTypeViewModel.HasAppliedTags)
+                {
+                    AppliedPhotoTags.Add(openTypeViewModel);
+                }
                 continue;
             }
 
@@ -1242,7 +1268,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             var sourceLabel = isExpired
                 ? (_isEnglishTagDisplay ? "Expired · Pending update" : "过期 · 待更新")
                 : !hasActiveAssignment
-                    ? (_isEnglishTagDisplay ? "Unlabeled" : "未标注")
+                    ? string.Empty
                     : isManual
                         ? (_isEnglishTagDisplay ? "Manual · Override" : "人工 · Override")
                         : "AI";
@@ -1265,11 +1291,17 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                         : (_isEnglishTagDisplay
                             ? "Not set; displays this type's None value by default."
                             : "尚未设置，默认显示该类型的“无”属性");
-            SelectedPhotoTags.Add(new TagTypeViewModel(
+            var typeViewModel = new TagTypeViewModel(
                 type.TypeId, TypeDisplayName(type), options, sourceLabel,
                 isManual: isManual && !isExpired,
                 isAi: isAi && !isExpired,
-                isExpired: isExpired, sourceToolTip: sourceTooltip, isMultiSelect: type.MultiSelect));
+                isExpired: isExpired, sourceToolTip: sourceTooltip,
+                isMultiSelect: type.MultiSelect, paletteIndex: typePaletteIndex);
+            SelectedPhotoTags.Add(typeViewModel);
+            if (typeViewModel.HasAppliedTags)
+            {
+                AppliedPhotoTags.Add(typeViewModel);
+            }
         }
     }
 

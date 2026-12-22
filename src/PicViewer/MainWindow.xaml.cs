@@ -558,6 +558,28 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ToggleTagDetails_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ToggleTagDetails();
+    }
+
+    private void OpenTagInputToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagTypeViewModel type })
+        {
+            type.IsOpenTagInputVisible = true;
+        }
+    }
+
+    private void OpenTagInputCancel_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagTypeViewModel type })
+        {
+            type.NewOpenValue = string.Empty;
+            type.IsOpenTagInputVisible = false;
+        }
+    }
+
     private async void OpenTagAdd_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: TagTypeViewModel type } && type.IsOpen)
@@ -751,20 +773,6 @@ public partial class MainWindow : Window
     private void ToggleSortOrder_Click(object sender, RoutedEventArgs e)
     {
         _vm.ToggleSortOrder();
-    }
-
-    private async void ClearCache_Click(object sender, RoutedEventArgs e)
-    {
-        var result = MessageBox.Show(
-            this,
-            "仅清理喵喵图库生成的缩略图缓存，不会删除或修改任何原图。\n下次浏览时会按需重新生成。",
-            "清理缩略图缓存",
-            MessageBoxButton.OKCancel,
-            MessageBoxImage.Question);
-        if (result == MessageBoxResult.OK)
-        {
-            await _vm.ClearCacheAsync();
-        }
     }
 
     private void OpenStorageSettings_Click(object sender, RoutedEventArgs e)

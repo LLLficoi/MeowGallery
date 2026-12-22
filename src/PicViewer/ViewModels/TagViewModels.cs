@@ -1,6 +1,41 @@
+using System.Windows.Media;
 using PicViewer.Core.Models;
 
 namespace PicViewer.ViewModels;
+
+internal static class TagChipPalette
+{
+    private static readonly (Brush Background, Brush Foreground, Brush Border)[] Swatches =
+    {
+        Create("#F5E4DA", "#9A442A", "#E8C9B8"),
+        Create("#E3EEF5", "#2F5D7C", "#C4DAE8"),
+        Create("#E6F1E4", "#3F6B45", "#C8DFC5"),
+        Create("#F4ECDC", "#8A6428", "#E5D3AE"),
+        Create("#EFE6F4", "#6D4A86", "#D8C5E4"),
+        Create("#F7E4E8", "#8E4456", "#E8C3CC"),
+        Create("#E2F1EF", "#2D6B63", "#BEDDD8"),
+        Create("#EEEAE0", "#6B604B", "#D9D0BF"),
+        Create("#E9ECF8", "#48558F", "#C9D0EC"),
+        Create("#F6E9DB", "#8B5A2B", "#E8CFB3")
+    };
+
+    private static (Brush Background, Brush Foreground, Brush Border) Create(
+        string background, string foreground, string border)
+        => (Parse(background), Parse(foreground), Parse(border));
+
+    private static Brush Parse(string hex)
+    {
+        var brush = (SolidColorBrush)new BrushConverter().ConvertFromString(hex)!;
+        brush.Freeze();
+        return brush;
+    }
+
+    public static (Brush Background, Brush Foreground, Brush Border) Get(int index)
+    {
+        var count = Swatches.Length;
+        return Swatches[((index % count) + count) % count];
+    }
+}
 
 public sealed class TagOptionViewModel : ObservableObject
 {
@@ -27,6 +62,7 @@ public sealed class TagOptionViewModel : ObservableObject
 public sealed class TagTypeViewModel : ObservableObject
 {
     private string _newOpenValue = string.Empty;
+    private bool _isOpenTagInputVisible;
 
     public TagTypeViewModel(
         int typeId,
@@ -38,7 +74,8 @@ public sealed class TagTypeViewModel : ObservableObject
         bool isExpired = false,
         string? sourceToolTip = null,
         bool isMultiSelect = false,
-        bool isOpen = false)
+        bool isOpen = false,
+        int paletteIndex = 0)
     {
         TypeId = typeId;
         TypeName = typeName;
@@ -56,6 +93,12 @@ public sealed class TagTypeViewModel : ObservableObject
                     : "尚未设置，默认显示该类型的“无”属性");
         IsMultiSelect = isMultiSelect;
         IsOpen = isOpen;
+
+        AppliedOptions = options.Where(o => o.IsSelected && !o.IsNone).ToList();
+        var colors = TagChipPalette.Get(paletteIndex);
+        TagChipBackground = colors.Background;
+        TagChipForeground = colors.Foreground;
+        TagChipBorderBrush = colors.Border;
     }
 
     public int TypeId { get; }
@@ -68,6 +111,20 @@ public sealed class TagTypeViewModel : ObservableObject
     public string SourceToolTip { get; }
     public bool IsMultiSelect { get; }
     public bool IsOpen { get; }
+    public bool HasSourceBadge => !string.IsNullOrWhiteSpace(SourceLabel);
+    public IReadOnlyList<TagOptionViewModel> AppliedOptions { get; }
+    public bool HasAppliedTags => AppliedOptions.Count > 0;
+    public string AppliedSummaryText => string.Join(" / ", AppliedOptions.Select(o => o.Name));
+    public string AppliedSummaryToolTip => $"{TypeName}: {AppliedSummaryText}";
+    public Brush TagChipBackground { get; }
+    public Brush TagChipForeground { get; }
+    public Brush TagChipBorderBrush { get; }
+    public bool IsOpenTagInputVisible
+    {
+        get => _isOpenTagInputVisible;
+        set => SetProperty(ref _isOpenTagInputVisible, value);
+    }
+
     public string NewOpenValue
     {
         get => _newOpenValue;
