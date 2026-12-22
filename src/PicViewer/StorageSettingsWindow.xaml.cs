@@ -23,6 +23,16 @@ public partial class StorageSettingsWindow : Window
         Close();
     }
 
+    private void ChineseTagDisplay_Checked(object sender, RoutedEventArgs e)
+    {
+        _vm.IsChineseTagDisplay = true;
+    }
+
+    private void EnglishTagDisplay_Checked(object sender, RoutedEventArgs e)
+    {
+        _vm.IsEnglishTagDisplay = true;
+    }
+
     private void EditTagLibrary_Click(object sender, RoutedEventArgs e)
     {
         var window = new TagLibrarySettingsWindow(_vm) { Owner = this };

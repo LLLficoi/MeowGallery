@@ -103,11 +103,13 @@
                             <TextBlock Text="标签显示语言" FontSize="12.5" FontWeight="SemiBold" />
                             <WrapPanel Margin="0,7,0,0">
                                 <RadioButton GroupName="TagDisplayLanguage" Style="{StaticResource SegmentedRadioStyle}"
-                                             Content="中文" IsChecked="{Binding IsChineseTagDisplay, Mode=TwoWay}"
+                                             Content="中文" IsChecked="{Binding IsChineseTagDisplay, Mode=OneWay}"
+                                             Checked="ChineseTagDisplay_Checked"
                                              FontSize="12" Padding="12,5" MinHeight="30" Margin="0,0,6,0"
                                              AutomationProperties.Name="标签显示中文" />
                                 <RadioButton GroupName="TagDisplayLanguage" Style="{StaticResource SegmentedRadioStyle}"
-                                             Content="English" IsChecked="{Binding IsEnglishTagDisplay, Mode=TwoWay}"
+                                             Content="English" IsChecked="{Binding IsEnglishTagDisplay, Mode=OneWay}"
+                                             Checked="EnglishTagDisplay_Checked"
                                              FontSize="12" Padding="12,5" MinHeight="30"
                                              AutomationProperties.Name="标签显示英文" />
                             </WrapPanel>
