@@ -287,29 +287,54 @@
                         <TextBlock Text="{Binding ScopeSubtitle}" FontSize="12.5" Foreground="{StaticResource MutedBrush}"
                                    Margin="1,7,0,0" />
                     </StackPanel>
-                    <Border Background="#EEE7DD" CornerRadius="11" Padding="3" VerticalAlignment="Top"
-                            HorizontalAlignment="Right">
-                        <StackPanel Orientation="Horizontal">
-                            <RadioButton GroupName="ViewMode" Style="{StaticResource SegmentedRadioStyle}"
-                                         IsChecked="{Binding IsGridView, Mode=TwoWay}" MinWidth="86" Padding="10,6"
-                                         AutomationProperties.Name="缩略图视图">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="&#xE8A9;" FontFamily="{StaticResource IconFont}" FontSize="12"
-                                               Margin="0,0,6,0" VerticalAlignment="Center" />
-                                    <TextBlock Text="缩略图" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </RadioButton>
-                            <RadioButton GroupName="ViewMode" Style="{StaticResource SegmentedRadioStyle}"
-                                         IsChecked="{Binding IsListView, Mode=TwoWay}" MinWidth="76" Padding="10,6"
-                                         AutomationProperties.Name="列表视图">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="&#xE8FD;" FontFamily="{StaticResource IconFont}" FontSize="12"
-                                               Margin="0,0,6,0" VerticalAlignment="Center" />
-                                    <TextBlock Text="列表" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </RadioButton>
-                        </StackPanel>
-                    </Border>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+                        <Border Background="#EEE7DD" CornerRadius="11" Padding="3" Margin="0,0,8,0">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton GroupName="ContentMode" Style="{StaticResource SegmentedRadioStyle}"
+                                             IsChecked="{Binding IsGalleryContent, Mode=TwoWay}" MinWidth="70" Padding="10,6"
+                                             Click="GalleryContentTab_Click"
+                                             AutomationProperties.Name="图库内容">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE91B;" FontFamily="{StaticResource IconFont}" FontSize="12"
+                                                   Margin="0,0,6,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="图库" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton GroupName="ContentMode" Style="{StaticResource SegmentedRadioStyle}"
+                                             IsChecked="{Binding IsAlbumsContent, Mode=TwoWay}" MinWidth="78" Padding="10,6"
+                                             Click="AlbumsContentTab_Click"
+                                             AutomationProperties.Name="相册集内容">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE8B7;" FontFamily="{StaticResource IconFont}" FontSize="12"
+                                                   Margin="0,0,6,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="相册集" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="#EEE7DD" CornerRadius="11" Padding="3" VerticalAlignment="Top">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton GroupName="ViewMode" Style="{StaticResource SegmentedRadioStyle}"
+                                             IsChecked="{Binding IsGridView, Mode=TwoWay}" MinWidth="86" Padding="10,6"
+                                             AutomationProperties.Name="缩略图视图">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE8A9;" FontFamily="{StaticResource IconFont}" FontSize="12"
+                                                   Margin="0,0,6,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="缩略图" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton GroupName="ViewMode" Style="{StaticResource SegmentedRadioStyle}"
+                                             IsChecked="{Binding IsListView, Mode=TwoWay}" MinWidth="76" Padding="10,6"
+                                             AutomationProperties.Name="列表视图">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE8FD;" FontFamily="{StaticResource IconFont}" FontSize="12"
+                                                   Margin="0,0,6,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="列表" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
                 </Grid>
 
                 <Grid Margin="0,19,0,0">
@@ -330,8 +355,19 @@
                         </Button>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="{Binding PendingCandidatesButtonText}"
+                                Click="ShowPendingCandidates_Click" Height="30" Padding="10,4" FontSize="11.5"
+                                Margin="0,0,6,0" ToolTip="查看待确认套图建议"
+                                Visibility="{Binding HasPendingCandidates, Converter={StaticResource BoolToVisibility}}"
+                                AutomationProperties.Name="打开待确认套图列表" />
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="识别套图"
+                                Click="DiscoverAll_Click" Height="30" Padding="10,4" FontSize="11.5"
+                                Margin="0,0,6,0" ToolTip="本机初筛后，经确认上传对比页识别套图"
+                                Visibility="{Binding IsAlbumsHomeView, Converter={StaticResource BoolToVisibility}}"
+                                AutomationProperties.Name="识别全部已导入图片的套图" />
                         <Button Style="{StaticResource BatchModeToggleButtonStyle}" Click="ToggleBatchMode_Click"
                                 Content="{Binding BatchModeButtonText}" Height="30"
+                                Visibility="{Binding CanUseBatchMode, Converter={StaticResource BoolToVisibility}}"
                                 AutomationProperties.Name="切换批量选择模式" />
                     </StackPanel>
                 </Grid>
@@ -340,32 +376,117 @@
             <Grid Grid.Row="1" Margin="28,0,28,18">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
-                <Border Grid.Row="0" Background="#F2ECE3" CornerRadius="10" Padding="12,8"
-                        Margin="0,0,0,11"
-                        Visibility="{Binding IsScanning, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel Grid.Row="0">
+                    <Border Background="#F2ECE3" CornerRadius="10" Padding="12,8"
+                            Margin="0,0,0,11"
+                            Visibility="{Binding IsScanning, Converter={StaticResource BoolToVisibility}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="170" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="&#xE72C;" FontFamily="{StaticResource IconFont}" FontSize="12"
+                                       Foreground="{StaticResource AccentInkBrush}" VerticalAlignment="Center" Margin="0,0,9,0" />
+                            <TextBlock Grid.Column="1" Text="{Binding ScanStatus}" FontSize="12"
+                                       Foreground="{StaticResource InkSoftBrush}" VerticalAlignment="Center" />
+                            <ProgressBar Grid.Column="2" Style="{StaticResource SlimProgressStyle}"
+                                         Value="{Binding ScanProgressValue, Mode=OneWay}" VerticalAlignment="Center"
+                                         Visibility="{Binding HasScanProgress, Converter={StaticResource BoolToVisibility}}" />
+                        </Grid>
+                    </Border>
+
+                    <Border Background="#F2ECE3" CornerRadius="10" Padding="12,8"
+                            Margin="0,0,0,11"
+                            Visibility="{Binding IsDiscoveryRunning, Converter={StaticResource BoolToVisibility}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="150" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="&#xE8B7;" FontFamily="{StaticResource IconFont}" FontSize="13"
+                                       Foreground="{StaticResource AccentInkBrush}" VerticalAlignment="Center" Margin="0,0,9,0" />
+                            <TextBlock Grid.Column="1" Text="{Binding DiscoveryStatusText}" FontSize="12"
+                                       Foreground="{StaticResource InkSoftBrush}" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding DiscoveryStatusText}" />
+                            <ProgressBar Grid.Column="2" Style="{StaticResource SlimProgressStyle}"
+                                         Value="{Binding DiscoveryProgressValue, Mode=OneWay}"
+                                         IsIndeterminate="{Binding IsDiscoveryIndeterminate, Mode=OneWay}"
+                                         VerticalAlignment="Center" Margin="8,0" />
+                            <Button Grid.Column="3" Style="{StaticResource SubtleButtonStyle}" Content="取消"
+                                    Click="CancelDiscovery_Click" Height="28" Padding="10,2" FontSize="11"
+                                    AutomationProperties.Name="取消套图识别任务" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+
+                <Border Grid.Row="1" Background="#F7F2EA" BorderBrush="{StaticResource HairlineBrush}"
+                        BorderThickness="1" CornerRadius="10" Padding="10,7" Margin="0,0,0,10"
+                        Visibility="{Binding IsAlbumOpen, Converter={StaticResource BoolToVisibility}}">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="170" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="&#xE72C;" FontFamily="{StaticResource IconFont}" FontSize="12"
-                                   Foreground="{StaticResource AccentInkBrush}" VerticalAlignment="Center" Margin="0,0,9,0" />
-                        <TextBlock Grid.Column="1" Text="{Binding ScanStatus}" FontSize="12"
-                                   Foreground="{StaticResource InkSoftBrush}" VerticalAlignment="Center" />
-                        <ProgressBar Grid.Column="2" Style="{StaticResource SlimProgressStyle}"
-                                     Value="{Binding ScanProgressValue, Mode=OneWay}" VerticalAlignment="Center"
-                                     Visibility="{Binding HasScanProgress, Converter={StaticResource BoolToVisibility}}" />
+                        <Button Grid.Column="0" Style="{StaticResource SubtleButtonStyle}" Content="‹ 返回相册集"
+                                Click="CloseAlbum_Click" Height="28" Padding="10,2" FontSize="11.5"
+                                AutomationProperties.Name="返回相册集列表" />
+                        <TextBox Grid.Column="1" Text="{Binding AlbumRenameDraft, UpdateSourceTrigger=PropertyChanged}"
+                                 Height="28" MinWidth="140" MaxWidth="360" Margin="10,0,6,0"
+                                 VerticalContentAlignment="Center" FontSize="12"
+                                 ToolTip="编辑相册集名称" AutomationProperties.Name="相册集名称" />
+                        <Button Grid.Column="2" Style="{StaticResource SecondaryButtonStyle}" Content="保存名称"
+                                Click="RenameAlbum_Click" Height="28" Padding="9,2" FontSize="11"
+                                AutomationProperties.Name="保存相册集名称" />
+                        <Button Grid.Column="3" Style="{StaticResource SecondaryButtonStyle}" Content="管理成员"
+                                Click="ManageAlbumMembers_Click" Height="28" Padding="9,2" FontSize="11" Margin="6,0,0,0"
+                                ToolTip="进入套内批量选择，可批量移出成员或逐个调整"
+                                AutomationProperties.Name="管理相册集成员" />
+                        <Button Grid.Column="4" Style="{StaticResource SecondaryButtonStyle}" Content="恢复 AI 选封…"
+                                Click="RestoreAiAlbumCover_Click" Height="28" Padding="9,2" FontSize="11" Margin="6,0,0,0"
+                                ToolTip="显式请求 AI 重新选封；失败或取消时当前封面保持不变"
+                                AutomationProperties.Name="恢复 AI 选封" />
+                        <Button Grid.Column="5" Style="{StaticResource SecondaryButtonStyle}" Content="解散相册集…"
+                                Click="DissolveAlbum_Click" Height="28" Padding="9,2" FontSize="11" Margin="6,0,0,0"
+                                AutomationProperties.Name="解散当前相册集" />
                     </Grid>
                 </Border>
 
-                <Grid Grid.Row="1">
+                <Border Grid.Row="1" Background="#F7F2EA" BorderBrush="{StaticResource HairlineBrush}"
+                        BorderThickness="1" CornerRadius="10" Padding="10,7" Margin="0,0,0,10"
+                        Visibility="{Binding IsCandidateReviewOpen, Converter={StaticResource BoolToVisibility}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" Style="{StaticResource SubtleButtonStyle}" Content="‹ 返回相册集"
+                                Click="CloseAlbum_Click" Height="28" Padding="10,2" FontSize="11.5"
+                                AutomationProperties.Name="返回相册集并保留待确认建议" />
+                        <TextBlock Grid.Column="1" Text="待确认建议：可剔除误入图片、调整顺序或改封，确认后才会创建相册集"
+                                   FontSize="11.5" Foreground="{StaticResource InkSoftBrush}" VerticalAlignment="Center"
+                                   Margin="12,0,8,0" TextTrimming="CharacterEllipsis" />
+                        <Button Grid.Column="2" Style="{StaticResource SecondaryButtonStyle}" Content="忽略此建议"
+                                Click="IgnoreCandidate_Click" Height="28" Padding="9,2" FontSize="11"
+                                AutomationProperties.Name="忽略当前待确认套图" />
+                    </Grid>
+                </Border>
+
+                <Grid Grid.Row="2">
                     <!-- Virtualized thumbnail grid: each row is one virtualized item. -->
                     <ListBox x:Name="GridListBox" ItemsSource="{Binding Rows}"
-                             Visibility="{Binding IsGridView, Converter={StaticResource BoolToVisibility}}"
+                             Visibility="{Binding ShowPhotoGrid, Converter={StaticResource BoolToVisibility}}"
                              Background="Transparent" BorderThickness="0" Padding="0" Margin="0"
                              SelectionMode="Single" ItemContainerStyle="{StaticResource PhotoGridItemStyle}"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
@@ -377,6 +498,7 @@
                              VirtualizingPanel.CacheLength="1,2"
                              VirtualizingPanel.CacheLengthUnit="Item"
                              SizeChanged="GridListBox_SizeChanged"
+                             ScrollViewer.ScrollChanged="GridListBox_ScrollChanged"
                              AutomationProperties.Name="照片缩略图列表">
                         <ListBox.ItemsPanel>
                             <ItemsPanelTemplate>
@@ -450,7 +572,7 @@
                     </ListBox>
 
                     <!-- Virtualized detail list -->
-                    <Grid Visibility="{Binding IsListView, Converter={StaticResource BoolToVisibility}}">
+                    <Grid Visibility="{Binding ShowPhotoList, Converter={StaticResource BoolToVisibility}}">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
@@ -530,6 +652,173 @@
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
+                    </Grid>
+
+                    <!-- Albums home: pending suggestions + album cards -->
+                    <Grid Visibility="{Binding IsAlbumsHomeView, Converter={StaticResource BoolToVisibility}}">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel>
+                                <StackPanel Margin="0,0,0,12"
+                                            Visibility="{Binding HasPendingCandidates, Converter={StaticResource BoolToVisibility}}">
+                                    <TextBlock Text="待确认套图建议" Style="{StaticResource SectionLabelStyle}" Margin="2,0,0,8" />
+                                    <ItemsControl ItemsSource="{Binding PendingCandidates}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Width="352" Background="{StaticResource CardBrush}"
+                                                        BorderBrush="{StaticResource HairlineBrush}" BorderThickness="1"
+                                                        CornerRadius="11" Padding="12,10" Margin="0,0,12,10">
+                                                    <StackPanel>
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto" />
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <Border Grid.Column="0" Width="66" Height="48" CornerRadius="7"
+                                                                    Background="{StaticResource TileBrush}" ClipToBounds="True"
+                                                                    Margin="0,0,10,0">
+                                                                <controls:RoundedImage Source="{Binding CoverPhoto.Thumbnail}" Radius="6" />
+                                                            </Border>
+                                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                                <TextBlock Text="待确认套图" FontSize="13" FontWeight="SemiBold"
+                                                                           Foreground="{StaticResource InkBrush}" />
+                                                                <TextBlock Text="{Binding CoverStatus}" FontSize="10.5"
+                                                                           Foreground="{StaticResource AccentInkBrush}" Margin="0,3,0,0" />
+                                                            </StackPanel>
+                                                            <TextBlock Grid.Column="2" Text="{Binding CountText}"
+                                                                       VerticalAlignment="Center" FontSize="11.5"
+                                                                       Foreground="{StaticResource MutedBrush}" />
+                                                        </Grid>
+                                                        <TextBlock Text="{Binding EvidenceText}" FontSize="11.5"
+                                                                   Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap"
+                                                                   Margin="0,6,0,0" />
+                                                        <TextBlock Text="{Binding OverlapText}" FontSize="10.5"
+                                                                   Foreground="#B06B45" TextWrapping="Wrap" Margin="0,4,0,0"
+                                                                   Visibility="{Binding HasOverlap, Converter={StaticResource BoolToVisibility}}" />
+                                                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                                            <Button Style="{StaticResource SecondaryButtonStyle}" Content="审阅"
+                                                                    Click="ReviewCandidate_Click" Height="28" Padding="10,2" FontSize="11"
+                                                                    AutomationProperties.Name="审阅待确认套图建议" />
+                                                            <Button Style="{StaticResource SubtleButtonStyle}" Content="忽略"
+                                                                    Click="IgnoreCandidateCard_Click" Height="28" Padding="10,2"
+                                                                    FontSize="11" Margin="6,0,0,0"
+                                                                    AutomationProperties.Name="忽略待确认套图建议" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+
+                                <!-- Album card grid -->
+                                <ItemsControl ItemsSource="{Binding AlbumCards}"
+                                              Visibility="{Binding ShowAlbumGrid, Converter={StaticResource BoolToVisibility}}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <WrapPanel />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Style="{StaticResource PhotoCardStyle}"
+                                                    Click="AlbumCard_Click"
+                                                    MouseDoubleClick="AlbumCard_MouseDoubleClick"
+                                                    ToolTip="{Binding Name}"
+                                                    AutomationProperties.Name="{Binding AccessibleName}">
+                                                <StackPanel>
+                                                    <Border Height="142" CornerRadius="9"
+                                                            Background="{StaticResource TileBrush}" ClipToBounds="True">
+                                                        <Grid>
+                                                            <Viewbox Width="48" Height="38" Opacity="0.45"
+                                                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                                <Canvas Width="48" Height="38">
+                                                                    <Ellipse Canvas.Left="30" Canvas.Top="5" Width="9" Height="9" Fill="#B6AA99" />
+                                                                    <Polygon Points="3,32 18,13 26,23 32,17 45,32" Fill="#B6AA99" />
+                                                                    <Polygon Points="12,32 25,21 37,32" Fill="#C8BCAC" />
+                                                                </Canvas>
+                                                            </Viewbox>
+                                                            <controls:RoundedImage Source="{Binding CoverPhoto.Thumbnail}" Radius="8" />
+                                                            <Border Background="#D91A211F" CornerRadius="7" Padding="7,3"
+                                                                    HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="6">
+                                                                <TextBlock Text="{Binding CountText}" Foreground="#F7F3EB" FontSize="10.5" />
+                                                            </Border>
+                                                        </Grid>
+                                                    </Border>
+                                                    <TextBlock Text="{Binding Name}" Margin="4,9,4,0" FontSize="13"
+                                                               FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{Binding CoverSourceLabel}" Margin="4,4,4,0" FontSize="11"
+                                                               Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <!-- Album row list -->
+                                <ItemsControl ItemsSource="{Binding AlbumCards}"
+                                              Visibility="{Binding ShowAlbumList, Converter={StaticResource BoolToVisibility}}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Style="{StaticResource SubtleButtonStyle}"
+                                                    Click="AlbumCard_Click"
+                                                    MouseDoubleClick="AlbumCard_MouseDoubleClick"
+                                                    Height="62" HorizontalContentAlignment="Stretch" Padding="10,6"
+                                                    Margin="0,0,0,6" ToolTip="{Binding Name}"
+                                                    AutomationProperties.Name="{Binding AccessibleName}">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="80" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Width="72" Height="50" CornerRadius="7"
+                                                            Background="{StaticResource TileBrush}" ClipToBounds="True">
+                                                        <controls:RoundedImage Source="{Binding CoverPhoto.Thumbnail}" Radius="6" />
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0,0,0">
+                                                        <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource InkBrush}" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{Binding CoverSourceLabel}" FontSize="11"
+                                                                   Foreground="{StaticResource MutedBrush}" Margin="0,3,0,0" />
+                                                    </StackPanel>
+                                                    <TextBlock Grid.Column="2" Text="{Binding CountText}" FontSize="12"
+                                                               Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"
+                                                               Margin="10,0,4,0" />
+                                                </Grid>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </ScrollViewer>
+
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="590"
+                                    Visibility="{Binding IsAlbumsEmptyVisible, Converter={StaticResource BoolToVisibility}}">
+                            <Border Width="72" Height="72" CornerRadius="21" Background="#F0E9DF" HorizontalAlignment="Center">
+                                <TextBlock Text="&#xE8B7;" FontFamily="{StaticResource IconFont}" FontSize="28"
+                                           Foreground="#A79883" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <TextBlock Text="还没有相册集" FontSize="25" FontWeight="Bold" Foreground="{StaticResource InkBrush}"
+                                       HorizontalAlignment="Center" Margin="0,15,0,0" />
+                            <TextBlock Text="切回「图库」批量勾选至少两张照片后新建相册集，或使用「识别套图」在本机初筛后经确认上传比较。导入、扫描和更新标签不会自动启动识别。"
+                                       FontSize="12.5" Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap"
+                                       TextAlignment="Center" LineHeight="22" Margin="0,12,0,0" />
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,18,0,0">
+                                <Button Style="{StaticResource SecondaryButtonStyle}" Content="切回图库批量手建"
+                                        Click="GalleryContentTab_Click" Height="36" FontSize="12"
+                                        AutomationProperties.Name="切回图库手工创建相册集" />
+                                <Button Style="{StaticResource PrimaryButtonStyle}" Content="识别套图"
+                                        Click="DiscoverAll_Click" Height="36" FontSize="12" Margin="10,0,0,0"
+                                        AutomationProperties.Name="识别全部已导入图片的套图" />
+                            </StackPanel>
+                        </StackPanel>
                     </Grid>
 
                     <!-- First-run / empty state -->
@@ -617,12 +906,36 @@
                 <Border.Effect>
                     <DropShadowEffect BlurRadius="22" ShadowDepth="4" Opacity="0.18" Color="#000000" />
                 </Border.Effect>
-                <StackPanel Orientation="Horizontal">
+                <WrapPanel HorizontalAlignment="Center">
                     <TextBlock Text="{Binding BatchSelectionCountText}" FontSize="12.5" FontWeight="SemiBold"
                                Foreground="{StaticResource InkBrush}" VerticalAlignment="Center" Margin="2,0,12,0" />
                     <Button Style="{StaticResource SecondaryButtonStyle}" Content="全选当前"
                             Click="SelectAllVisibleBatch_Click" Height="30" Padding="10,4" FontSize="11.5"
                             AutomationProperties.Name="全选当前筛选结果" />
+                    <Button Style="{StaticResource SecondaryButtonStyle}" Content="新建相册集"
+                            Click="CreateAlbumFromBatch_Click" Height="30" Padding="10,4" FontSize="11.5"
+                            Margin="6,0,0,0" IsEnabled="{Binding CanCreateAlbumFromSelection}"
+                            Visibility="{Binding IsGalleryContent, Converter={StaticResource BoolToVisibility}}"
+                            ToolTip="用当前勾选的照片按图库排序新建相册集（至少两张）"
+                            AutomationProperties.Name="用所选照片新建相册集" />
+                    <Button Style="{StaticResource SecondaryButtonStyle}" Content="加入相册集"
+                            Click="AddBatchToAlbum_Click" Height="30" Padding="10,4" FontSize="11.5"
+                            Margin="6,0,0,0" IsEnabled="{Binding CanAddSelectionToAlbum}"
+                            Visibility="{Binding IsGalleryContent, Converter={StaticResource BoolToVisibility}}"
+                            ToolTip="将勾选照片追加到已有相册集"
+                            AutomationProperties.Name="将所选照片加入已有相册集" />
+                    <Button Style="{StaticResource SecondaryButtonStyle}" Content="识别所选套图"
+                            Click="DiscoverSelected_Click" Height="30" Padding="10,4" FontSize="11.5"
+                            Margin="6,0,0,0" IsEnabled="{Binding CanRecognizeSelection}"
+                            Visibility="{Binding IsGalleryContent, Converter={StaticResource BoolToVisibility}}"
+                            ToolTip="仅对本批勾选照片识别套图（需至少两张）"
+                            AutomationProperties.Name="识别所选照片套图" />
+                    <Button Style="{StaticResource SecondaryButtonStyle}" Content="从本集移除"
+                            Click="RemoveBatchFromAlbum_Click" Height="30" Padding="10,4" FontSize="11.5"
+                            Margin="6,0,0,0"
+                            Visibility="{Binding IsAlbumOpen, Converter={StaticResource BoolToVisibility}}"
+                            ToolTip="仅从当前相册集移除勾选成员，不删除图库照片"
+                            AutomationProperties.Name="从当前相册集移除所选成员" />
                     <ItemsControl ItemsSource="{Binding BatchActions}" VerticalAlignment="Center">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
@@ -644,7 +957,7 @@
                     <Button Style="{StaticResource SecondaryButtonStyle}" Content="退出批量"
                             Click="ExitBatchMode_Click" Height="30" Padding="10,4" FontSize="11.5"
                             Margin="6,0,0,0" AutomationProperties.Name="退出批量选择模式" />
-                </StackPanel>
+                </WrapPanel>
             </Border>
 
             <!-- Toast -->
@@ -670,7 +983,8 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <Grid Grid.Row="0" Margin="22,24,22,13">
+                <Grid Grid.Row="0" Margin="22,24,22,13"
+                      Visibility="{Binding IsPhotoInspectorVisible, Converter={StaticResource BoolToVisibility}}">
                     <TextBlock Text="照片详情" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" />
                     <TextBlock Text="{Binding SelectedIndexDisplay}" HorizontalAlignment="Right" VerticalAlignment="Center"
                                FontFamily="{StaticResource LatinFont}" FontSize="11.5"
@@ -679,8 +993,46 @@
 
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               Padding="0,0,5,0" Focusable="False"
-                              Visibility="{Binding HasSelection, Converter={StaticResource BoolToVisibility}}">
+                              Visibility="{Binding IsPhotoDetailsVisible, Converter={StaticResource BoolToVisibility}}">
                     <StackPanel Margin="22,0,17,16">
+                        <Border Background="#F7F2EA" BorderBrush="{StaticResource HairlineBrush}" BorderThickness="1"
+                                CornerRadius="11" Padding="11,9" Margin="0,0,0,12"
+                                Visibility="{Binding IsAlbumOpen, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel>
+                                <Grid>
+                                    <TextBlock Text="当前相册集" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{StaticResource InkBrush}" />
+                                    <TextBlock Text="{Binding OpenAlbumCountText}" HorizontalAlignment="Right"
+                                               FontSize="11" Foreground="{StaticResource MutedBrush}" />
+                                </Grid>
+                                <TextBlock Text="{Binding OpenAlbumCoverSourceLabel}" FontSize="11"
+                                           Foreground="{StaticResource AccentInkBrush}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                <WrapPanel Margin="0,8,0,0">
+                                    <Button Style="{StaticResource SecondaryButtonStyle}" Content="设为封面"
+                                            Click="SetAlbumCover_Click" Height="28" Padding="9,2" FontSize="11"
+                                            Margin="0,0,5,5"
+                                            IsEnabled="{Binding IsSelectedPhotoAlbumMember}"
+                                            ToolTip="将选中成员设为人工封面（之后 AI 不会自动覆盖）"
+                                            AutomationProperties.Name="将选中照片设为相册集人工封面" />
+                                    <Button Style="{StaticResource SubtleButtonStyle}" Content="上移"
+                                            Click="MoveAlbumMemberUp_Click" Height="28" Padding="9,2" FontSize="11"
+                                            Margin="0,0,5,5"
+                                            IsEnabled="{Binding CanMoveSelectedAlbumMemberUp}"
+                                            AutomationProperties.Name="相册集成员上移" />
+                                    <Button Style="{StaticResource SubtleButtonStyle}" Content="下移"
+                                            Click="MoveAlbumMemberDown_Click" Height="28" Padding="9,2" FontSize="11"
+                                            Margin="0,0,5,5"
+                                            IsEnabled="{Binding CanMoveSelectedAlbumMemberDown}"
+                                            AutomationProperties.Name="相册集成员下移" />
+                                    <Button Style="{StaticResource SubtleButtonStyle}" Content="移出本集"
+                                            Click="RemoveSelectedAlbumMember_Click" Height="28" Padding="9,2" FontSize="11"
+                                            Margin="0,0,5,5"
+                                            IsEnabled="{Binding IsSelectedPhotoAlbumMember}"
+                                            ToolTip="仅从当前相册集移除，不会从图库删除"
+                                            AutomationProperties.Name="将选中成员移出相册集" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
                         <Button Height="208" Style="{StaticResource PreviewButtonStyle}"
                                 Click="PreviewButton_Click" ToolTip="点击查看大图"
                                 AutomationProperties.Name="查看选中照片的大图">
@@ -993,7 +1345,7 @@
                 </ScrollViewer>
 
                 <StackPanel Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,32"
-                            Visibility="{Binding HasSelection, Converter={StaticResource InverseBoolToVisibility}}">
+                            Visibility="{Binding IsInspectorEmptyVisible, Converter={StaticResource BoolToVisibility}}">
                     <Border Width="62" Height="62" CornerRadius="19" Background="#F0E9DF" HorizontalAlignment="Center">
                         <TextBlock Text="&#xE91B;" FontFamily="{StaticResource IconFont}" FontSize="25"
                                    Foreground="#A79883" HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -1005,7 +1357,8 @@
                 </StackPanel>
 
                 <Border Grid.Row="2" BorderBrush="{StaticResource HairlineBrush}" BorderThickness="0,1,0,0"
-                        Padding="22,13,22,15">
+                        Padding="22,13,22,15"
+                        Visibility="{Binding IsPhotoInspectorVisible, Converter={StaticResource BoolToVisibility}}">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -1032,6 +1385,131 @@
                         </Button>
                     </Grid>
                 </Border>
+
+                <!-- Album card preview inspector -->
+                <Grid Grid.RowSpan="3" Background="{StaticResource PanelBrush}" Panel.ZIndex="10"
+                      Visibility="{Binding IsAlbumPreviewVisible, Converter={StaticResource BoolToVisibility}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" Margin="22,24,22,13">
+                        <TextBlock Text="相册集" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" />
+                        <TextBlock Text="{Binding SelectedAlbumCoverSourceLabel}" HorizontalAlignment="Right"
+                                   VerticalAlignment="Center" FontSize="11" Foreground="{StaticResource AccentInkBrush}" />
+                    </Grid>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Margin="22,0,22,18">
+                            <Border Height="208" CornerRadius="16" Background="{StaticResource TileBrush}" ClipToBounds="True">
+                                <Grid>
+                                    <Viewbox Width="68" Height="54" Opacity="0.48" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Canvas Width="68" Height="54">
+                                            <Ellipse Canvas.Left="43" Canvas.Top="8" Width="12" Height="12" Fill="#B6AA99" />
+                                            <Polygon Points="4,45 22,21 37,37 46,28 64,45" Fill="#B6AA99" />
+                                            <Polygon Points="15,45 34,32 52,45" Fill="#C8BCAC" />
+                                        </Canvas>
+                                    </Viewbox>
+                                    <controls:RoundedImage Source="{Binding SelectedAlbumCard.CoverPhoto.Thumbnail}" Radius="15" />
+                                </Grid>
+                            </Border>
+                            <TextBlock Text="{Binding SelectedAlbumName}" FontSize="19" FontWeight="SemiBold"
+                                       Foreground="{StaticResource InkBrush}" TextWrapping="Wrap" Margin="1,15,1,0" />
+                            <TextBlock Text="{Binding SelectedAlbumCountText}" FontSize="12.5"
+                                       Foreground="{StaticResource InkSoftBrush}" Margin="1,7,1,0" />
+                            <TextBlock Text="{Binding SelectedAlbumCoverSourceLabel}" FontSize="11.5"
+                                       Foreground="{StaticResource AccentInkBrush}" Margin="1,6,1,0" />
+                            <Border Background="#F2ECE3" CornerRadius="9" Padding="10,8" Margin="0,12,0,0"
+                                    Visibility="{Binding HasAlbumFilteredMembers, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="当前筛选下仅部分成员命中；上方封面仍代表整套相册集。可点击「查看整套」打开全部成员。"
+                                           FontSize="11.5" Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap"
+                                           LineHeight="19" />
+                            </Border>
+                            <Button Style="{StaticResource PrimaryButtonStyle}" Content="{Binding OpenSelectedAlbumButtonText}"
+                                    Click="OpenSelectedAlbum_Click" Height="38" Margin="0,16,0,0"
+                                    AutomationProperties.Name="打开选中的相册集" />
+                            <TextBlock Text="双击相册卡片或按 Enter 也可进入套内浏览；在套内可设为封面、调序或管理成员。"
+                                       FontSize="11" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
+                                       LineHeight="18" Margin="1,14,0,0" />
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+
+                <!-- Pending candidate review inspector -->
+                <Grid Grid.RowSpan="3" Background="{StaticResource PanelBrush}" Panel.ZIndex="11"
+                      Visibility="{Binding IsCandidateReviewOpen, Converter={StaticResource BoolToVisibility}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" Margin="22,24,22,13">
+                        <TextBlock Text="{Binding CandidateReviewTitle}" FontSize="15" FontWeight="SemiBold"
+                                   Foreground="{StaticResource InkBrush}" />
+                        <TextBlock Text="{Binding CandidateReviewCountText}" HorizontalAlignment="Right"
+                                   VerticalAlignment="Center" FontSize="11.5" Foreground="{StaticResource MutedBrush}" />
+                    </Grid>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Margin="22,0,22,18">
+                            <Button Height="186" Style="{StaticResource PreviewButtonStyle}" Click="PreviewButton_Click"
+                                    ToolTip="点击查看选中候选成员大图">
+                                <Grid>
+                                    <Viewbox Width="60" Height="48" Opacity="0.42" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Canvas Width="68" Height="54">
+                                            <Ellipse Canvas.Left="43" Canvas.Top="8" Width="12" Height="12" Fill="#B6AA99" />
+                                            <Polygon Points="4,45 22,21 37,37 46,28 64,45" Fill="#B6AA99" />
+                                            <Polygon Points="15,45 34,32 52,45" Fill="#C8BCAC" />
+                                        </Canvas>
+                                    </Viewbox>
+                                    <controls:RoundedImage Source="{Binding PreviewImage}" Radius="15" />
+                                </Grid>
+                            </Button>
+                            <TextBlock Text="{Binding SelectedPhoto.FileName}" FontSize="15" FontWeight="SemiBold"
+                                       Foreground="{StaticResource InkBrush}" TextTrimming="CharacterEllipsis"
+                                       Margin="1,12,1,0" />
+                            <TextBlock Text="{Binding CandidateReviewConfidenceText}" FontSize="11.5"
+                                       Foreground="{StaticResource InkSoftBrush}" Margin="1,6,1,0" />
+                            <Border Background="#F2ECE3" CornerRadius="9" Padding="10,8" Margin="0,10,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="可见判断依据" FontSize="10.5" FontWeight="SemiBold"
+                                               Foreground="{StaticResource MutedBrush}" />
+                                    <TextBlock Text="{Binding CandidateReviewEvidenceText}" FontSize="11.5"
+                                               Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap"
+                                               LineHeight="19" Margin="0,4,0,0" />
+                                </StackPanel>
+                            </Border>
+                            <TextBlock Text="{Binding CandidateReviewOverlapText}" FontSize="11"
+                                       Foreground="#B06B45" TextWrapping="Wrap" Margin="1,9,1,0" />
+                            <TextBlock Text="{Binding CandidateReviewCoverLabel}" FontSize="11.5"
+                                       Foreground="{StaticResource AccentInkBrush}" Margin="1,8,1,0" />
+
+                            <TextBlock Text="调整候选成员" Style="{StaticResource SectionLabelStyle}" Margin="1,16,0,7" />
+                            <WrapPanel>
+                                <Button Style="{StaticResource SecondaryButtonStyle}" Content="设为封面"
+                                        Click="SetCandidateCover_Click" Height="30" Padding="10,2" FontSize="11"
+                                        Margin="0,0,6,6" IsEnabled="{Binding CanSetSelectedCandidateCover}"
+                                        AutomationProperties.Name="将选中候选成员设为封面" />
+                                <Button Style="{StaticResource SubtleButtonStyle}" Content="上移"
+                                        Click="MoveCandidateMemberUp_Click" Height="30" Padding="10,2" FontSize="11"
+                                        Margin="0,0,6,6" IsEnabled="{Binding CanMoveSelectedCandidateMemberUp}"
+                                        AutomationProperties.Name="候选成员上移" />
+                                <Button Style="{StaticResource SubtleButtonStyle}" Content="下移"
+                                        Click="MoveCandidateMemberDown_Click" Height="30" Padding="10,2" FontSize="11"
+                                        Margin="0,0,6,6" IsEnabled="{Binding CanMoveSelectedCandidateMemberDown}"
+                                        AutomationProperties.Name="候选成员下移" />
+                                <Button Style="{StaticResource SubtleButtonStyle}" Content="剔除成员"
+                                        Click="RemoveCandidateMember_Click" Height="30" Padding="10,2" FontSize="11"
+                                        Margin="0,0,6,6" IsEnabled="{Binding CanRemoveSelectedCandidateMember}"
+                                        AutomationProperties.Name="从候选套图中剔除选中成员" />
+                            </WrapPanel>
+                            <Border Height="1" Background="{StaticResource HairlineBrush}" Margin="0,10,0,12" />
+                            <Button Style="{StaticResource PrimaryButtonStyle}" Content="确认创建相册集"
+                                    Click="ConfirmCandidate_Click" Height="38"
+                                    AutomationProperties.Name="确认候选并创建相册集" />
+                            <Button Style="{StaticResource SecondaryButtonStyle}" Content="忽略此建议"
+                                    Click="IgnoreCandidate_Click" Height="36" Margin="0,8,0,0"
+                                    AutomationProperties.Name="忽略当前候选套图" />
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
             </Grid>
         </Border>
 

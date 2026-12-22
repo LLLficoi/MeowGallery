@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.IO;
 using PicViewer.Core.Imaging;
@@ -34,7 +35,7 @@ public sealed record BatchRemoveResult(
 /// reading. Unchanged files (same length and last-write time) reuse their cached record; scans
 /// persist only added/changed/removed rows in one transaction.
 /// </summary>
-public sealed class LibraryService : IDisposable
+public sealed partial class LibraryService : IDisposable
 {
     private readonly AppPaths _paths;
     private readonly SqliteCatalogStore _store;
@@ -51,6 +52,8 @@ public sealed class LibraryService : IDisposable
     private TagLibrary _tagLibrary = TagLibrary.Empty;
     private List<ImageTagAssignment> _tagAssignments = new();
     private List<ImageOpenTagAssignment> _openTagAssignments = new();
+    private volatile ImmutableList<PhotoAlbum> _albums = ImmutableList<PhotoAlbum>.Empty;
+    private volatile ImmutableList<AlbumCandidate> _albumCandidates = ImmutableList<AlbumCandidate>.Empty;
     private long _lastProgressTimestamp;
     private int _disposed;
     private bool _initialized;
@@ -75,7 +78,10 @@ public sealed class LibraryService : IDisposable
     public TagLibrary TagLibrary => _tagLibrary;
     public IReadOnlyList<ImageTagAssignment> TagAssignments => _tagAssignments;
     public IReadOnlyList<ImageOpenTagAssignment> OpenTagAssignments => _openTagAssignments;
+    public IReadOnlyList<PhotoAlbum> Albums => _albums;
+    public IReadOnlyList<AlbumCandidate> AlbumCandidates => _albumCandidates;
     internal SqliteCatalogStore Store => _store;
+    internal ImageRecord? FindIndexedImage(Guid id) => _recordsById.GetValueOrDefault(id);
 
     public event Action<ScanProgress>? ProgressChanged;
 
@@ -135,6 +141,8 @@ public sealed class LibraryService : IDisposable
             _tagLibrary = await Task.Run(_store.LoadTagLibrary, cancellationToken).ConfigureAwait(false);
             _tagAssignments = (await Task.Run(_store.LoadTagAssignments, cancellationToken).ConfigureAwait(false)).ToList();
             _openTagAssignments = (await Task.Run(_store.LoadOpenTagAssignments, cancellationToken).ConfigureAwait(false)).ToList();
+            _albums = (await Task.Run(_store.LoadAlbums, cancellationToken).ConfigureAwait(false)).ToImmutableList();
+            _albumCandidates = (await Task.Run(_store.LoadAlbumCandidates, cancellationToken).ConfigureAwait(false)).ToImmutableList();
             if (BuiltInTagLibrary.IsPristineLegacyV1(_tagLibrary) ||
                 BuiltInTagLibrary.IsPristineLegacyV2(_tagLibrary) ||
                 BuiltInTagLibrary.IsPristineLegacyV3(_tagLibrary) ||
@@ -302,7 +310,8 @@ public sealed class LibraryService : IDisposable
 
     public async Task<ScanSummary> RemoveSourceAndScanAsync(
         string folderPath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<IReadOnlyList<Guid>, Task<bool>>? confirmRemoval = null)
     {
         await _scanGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -324,7 +333,7 @@ public sealed class LibraryService : IDisposable
             }
 
             var remaining = _sources.Where(s => !removed.Any(r => r.SourceId == s.SourceId)).ToList();
-            var summary = await RescanCoreAsync(cancellationToken, remaining).ConfigureAwait(false);
+            var summary = await RescanCoreAsync(cancellationToken, remaining, confirmRemoval: confirmRemoval).ConfigureAwait(false);
             return summary with { SourcesRemoved = removed.Count };
         }
         finally
@@ -1206,7 +1215,8 @@ public sealed class LibraryService : IDisposable
     private async Task<ScanSummary> RescanCoreAsync(
         CancellationToken cancellationToken,
         List<LibrarySource>? overrideSources,
-        IReadOnlyList<ImageExclusion>? addExclusions = null)
+        IReadOnlyList<ImageExclusion>? addExclusions = null,
+        Func<IReadOnlyList<Guid>, Task<bool>>? confirmRemoval = null)
     {
         var started = Stopwatch.StartNew();
         cancellationToken.ThrowIfCancellationRequested();
@@ -1500,6 +1510,13 @@ public sealed class LibraryService : IDisposable
             .Select(s => s.SourceId)
             .ToList();
         var removedImageIds = oldById.Keys.Where(id => !newById.ContainsKey(id)).ToList();
+        // The scan has resolved overlapping sources. Confirm the actual loss before any write.
+        if (confirmRemoval is not null && !await confirmRemoval(removedImageIds).ConfigureAwait(false))
+        {
+            throw new OperationCanceledException("已取消移除来源。");
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
         var structureChanged =
             oldSources.Count != newSources.Count ||
             oldSources.Any(old => !newSources.Any(ns =>
@@ -1521,6 +1538,9 @@ public sealed class LibraryService : IDisposable
         {
             _tagAssignments = _store.LoadTagAssignments().ToList();
         }
+
+        _albums = _store.LoadAlbums().ToImmutableList();
+        _albumCandidates = _store.LoadAlbumCandidates().ToImmutableList();
         RebuildLookup();
         started.Stop();
 

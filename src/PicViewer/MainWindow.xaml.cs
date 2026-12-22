@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private bool _scrollScheduled;
     private bool _centerScrollPending;
     private PhotoItemViewModel? _contextPhoto;
+    private double _galleryScrollOffset;
 
     public MainWindow(AppViewModel viewModel, IReadOnlyList<string> startupFolders, AppSettings settings)
     {
@@ -207,6 +208,58 @@ public partial class MainWindow : Window
                     ScrollListToSelection();
                 }
             }));
+        }
+        else if (e.PropertyName == nameof(AppViewModel.IsAlbumsContent))
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (_vm.IsGalleryContent)
+                {
+                    ApplyGridWidth();
+                    SyncListSelection();
+                    RestoreGalleryScrollOffset();
+                    FocusGallery();
+                }
+                else
+                {
+                    SyncListSelection();
+                }
+            }));
+        }
+        else if (e.PropertyName is nameof(AppViewModel.IsAlbumOpen) or nameof(AppViewModel.IsCandidateReviewOpen))
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                SyncListSelection();
+                if (_vm.IsListView)
+                {
+                    ScrollListToSelection();
+                }
+                else
+                {
+                    ScheduleScrollToSelection(center: true);
+                }
+
+                FocusGallery();
+            }));
+        }
+    }
+
+    private void GridListBox_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (_vm.IsGalleryContent && FindDescendant<ScrollViewer>(GridListBox) is { } scrollViewer)
+        {
+            _galleryScrollOffset = scrollViewer.VerticalOffset;
+        }
+    }
+
+    private void RestoreGalleryScrollOffset()
+    {
+        if (_vm.IsGridView && FindDescendant<ScrollViewer>(GridListBox) is { } scrollViewer)
+        {
+            GridListBox.UpdateLayout();
+            var target = Math.Clamp(_galleryScrollOffset, 0, Math.Max(0, scrollViewer.ScrollableHeight));
+            scrollViewer.ScrollToVerticalOffset(target);
         }
     }
 
@@ -496,10 +549,12 @@ public partial class MainWindow : Window
             return;
         }
 
+        var impact = _vm.BuildAlbumRemovalImpact(new[] { photo.Record.ImageId });
         var confirm = MessageBox.Show(this,
             $"仅从图库删除“{photo.FileName}”的索引记录，不会删除或修改原文件。\n\n" +
             "如果这张图来自文件夹来源，之后按 F5 校对不会自动把它加回来。\n" +
-            "若要恢复，可先移除该文件夹来源，再重新添加该文件夹。\n\n" +
+            "若要恢复，可先移除该文件夹来源，再重新添加该文件夹。" +
+            impact + "\n\n" +
             "继续从图库删除？",
             "从图库删除图片",
             MessageBoxButton.OKCancel,
@@ -667,7 +722,10 @@ public partial class MainWindow : Window
 
         var message = action.Id == "update-ai-tags"
             ? _vm.BuildAiBatchConfirmation(_vm.BatchSelectedCount)
-            : string.Format(CultureInfo.CurrentCulture, action.ConfirmMessageFormat, _vm.BatchSelectedCount);
+            : string.Format(CultureInfo.CurrentCulture, action.ConfirmMessageFormat, _vm.BatchSelectedCount) +
+              (action.Id == "delete-from-library"
+                  ? _vm.BuildAlbumRemovalImpact(_vm.GetBatchSelectedImageIdsSnapshot())
+                  : string.Empty);
         var confirm = MessageBox.Show(this, message, action.Title, MessageBoxButton.OKCancel,
             action.IsDestructive ? MessageBoxImage.Warning : MessageBoxImage.Question);
         if (confirm != MessageBoxResult.OK)
@@ -703,6 +761,329 @@ public partial class MainWindow : Window
     }
 
     // ---------------------------------------------------------------------
+    // Albums, candidates and discovery
+    // ---------------------------------------------------------------------
+
+    private void GalleryContentTab_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.SetContentMode(false);
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            SyncListSelection();
+            RestoreGalleryScrollOffset();
+            FocusGallery();
+        }));
+    }
+
+    private void AlbumsContentTab_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.SetContentMode(true);
+    }
+
+    private void AlbumCard_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: AlbumCardViewModel card })
+        {
+            _vm.SelectAlbumCard(card);
+        }
+    }
+
+    private void AlbumCard_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left)
+        {
+            return;
+        }
+
+        if (sender is FrameworkElement { DataContext: AlbumCardViewModel card })
+        {
+            _vm.SelectAlbumCard(card);
+            _vm.OpenAlbumById(card.AlbumId);
+            e.Handled = true;
+        }
+    }
+
+    private void OpenSelectedAlbum_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.OpenSelectedAlbum();
+    }
+
+    private void CloseAlbum_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.CloseAlbum();
+        FocusGallery();
+    }
+
+    private async void RenameAlbum_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.RenameOpenAlbumAsync();
+    }
+
+    private async void DissolveAlbum_Click(object sender, RoutedEventArgs e)
+    {
+        var album = _vm.OpenAlbum;
+        if (album is null)
+        {
+            return;
+        }
+
+        var confirm = MessageBox.Show(this,
+            $"解散相册集「{album.Name}」？\n\n只移除相册集关系，不会删除任何原图或图库照片；照片仍可在「图库」中逐张浏览。",
+            "解散相册集", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+        if (confirm == MessageBoxResult.OK)
+        {
+            await _vm.DissolveOpenAlbumAsync();
+        }
+    }
+
+    private async void RestoreAiAlbumCover_Click(object sender, RoutedEventArgs e)
+    {
+        var preparation = _vm.PrepareAlbumAiCover(explicitRestoreManualCover: true, out var error);
+        if (preparation is null)
+        {
+            _vm.ShowToast(error ?? "无法开始 AI 选封。");
+            return;
+        }
+
+        var confirm = MessageBox.Show(this, preparation.ConfirmationText, "恢复 AI 选封",
+            MessageBoxButton.OKCancel, MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.OK)
+        {
+            return;
+        }
+
+        await _vm.ExecuteAlbumAiCoverAsync(preparation);
+    }
+
+    private async void SetAlbumCover_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.SetSelectedPhotoAsAlbumCoverAsync();
+    }
+
+    private async void MoveAlbumMemberUp_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.MoveSelectedAlbumMemberAsync(-1);
+    }
+
+    private async void MoveAlbumMemberDown_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.MoveSelectedAlbumMemberAsync(1);
+    }
+
+    private async void RemoveSelectedAlbumMember_Click(object sender, RoutedEventArgs e)
+    {
+        var album = _vm.OpenAlbum;
+        if (album is null)
+        {
+            return;
+        }
+
+        if (album.ImageIds.Length <= AlbumRules.MinimumMembers)
+        {
+            var confirm = MessageBox.Show(this,
+                $"移除后相册集「{album.Name}」将少于两张图片，需要确认解散该相册集。\n\n只移除相册集关系，不会删除原图或图库照片。继续解散？",
+                "解散相册集", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+            if (confirm == MessageBoxResult.OK)
+            {
+                await _vm.DissolveOpenAlbumAsync();
+            }
+
+            return;
+        }
+
+        await _vm.RemoveSelectedAlbumMemberAsync();
+    }
+
+    private async void RemoveBatchFromAlbum_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.IsAlbumOpen || _vm.OpenAlbum is not { } album)
+        {
+            return;
+        }
+
+        if (!_vm.HasBatchSelection)
+        {
+            _vm.ShowToast("请先勾选要移出本集的成员。");
+            return;
+        }
+
+        if (_vm.OpenAlbumRemainingAfterBatchRemoval < AlbumRules.MinimumMembers)
+        {
+            var confirm = MessageBox.Show(this,
+                $"移除所选成员后，相册集「{album.Name}」将少于两张图片，需要确认解散该相册集。\n\n只移除相册集关系，不会删除原图或图库照片。继续解散？",
+                "解散相册集", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+            if (confirm == MessageBoxResult.OK)
+            {
+                await _vm.DissolveOpenAlbumAsync();
+            }
+
+            return;
+        }
+
+        await _vm.RemoveBatchFromOpenAlbumAsync();
+    }
+
+    private void ManageAlbumMembers_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.IsAlbumOpen)
+        {
+            return;
+        }
+
+        if (_vm.IsBatchMode)
+        {
+            _vm.ExitBatchMode();
+        }
+        else
+        {
+            _vm.ToggleBatchMode();
+            _vm.ShowToast("已进入套内批量选择：勾选成员后可从底部批量移出本集（不影响图库照片）。");
+        }
+    }
+
+    private async void CreateAlbumFromBatch_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.CreateAlbumFromBatchAsync();
+    }
+
+    private async void AddBatchToAlbum_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.HasBatchSelection)
+        {
+            _vm.ShowToast("请先勾选要加入相册集的图片。");
+            return;
+        }
+
+        var albums = _vm.AlbumsSnapshot;
+        if (albums.Count == 0)
+        {
+            _vm.ShowToast("还没有相册集；请先用所选照片新建相册集。");
+            return;
+        }
+
+        var picker = new AlbumPickerWindow(albums) { Owner = this };
+        if (picker.ShowDialog() == true && picker.SelectedAlbumId is { } albumId)
+        {
+            await _vm.AddBatchToAlbumAsync(albumId);
+        }
+    }
+
+    private async void DiscoverAll_Click(object sender, RoutedEventArgs e)
+    {
+        await RunAlbumDiscoveryAsync(null);
+    }
+
+    private async void DiscoverSelected_Click(object sender, RoutedEventArgs e)
+    {
+        var ids = _vm.GetBatchSelectedImageIdsSnapshot();
+        if (ids.Count < AlbumRules.MinimumMembers)
+        {
+            _vm.ShowToast("识别所选套图至少需要勾选两张不同的图片。");
+            return;
+        }
+
+        await RunAlbumDiscoveryAsync(ids);
+    }
+
+    private async Task RunAlbumDiscoveryAsync(IReadOnlyList<Guid>? selectedIds)
+    {
+        var preparation = await _vm.PrepareAlbumDiscoveryAsync(selectedIds);
+        if (preparation is null)
+        {
+            return;
+        }
+
+        var confirm = MessageBox.Show(this, preparation.ConfirmationText,
+            "识别套图", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.OK)
+        {
+            _vm.AbandonAlbumDiscovery();
+            return;
+        }
+
+        if (_vm.IsBatchMode)
+        {
+            _vm.ExitBatchMode();
+        }
+
+        await _vm.ExecuteAlbumDiscoveryAsync(preparation);
+    }
+
+    private void CancelDiscovery_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.CancelAlbumDiscovery();
+    }
+
+    private void ShowPendingCandidates_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.HasPendingCandidates)
+        {
+            _vm.ShowToast("当前没有待确认套图建议。");
+            return;
+        }
+
+        if (!_vm.IsAlbumsContent)
+        {
+            _vm.SetContentMode(true);
+            return;
+        }
+
+        if (!_vm.IsAlbumsHomeView)
+        {
+            _vm.CloseAlbum();
+        }
+    }
+
+    private void ReviewCandidate_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: AlbumCandidateSummaryViewModel card })
+        {
+            _vm.SelectPendingCandidate(card);
+        }
+    }
+
+    private async void IgnoreCandidateCard_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: AlbumCandidateSummaryViewModel card })
+        {
+            await _vm.IgnorePendingCandidateAsync(card.CandidateId);
+        }
+    }
+
+    private async void IgnoreCandidate_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.IgnoreReviewingCandidateAsync();
+    }
+
+    private async void ConfirmCandidate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.IsCandidateReviewOpen)
+        {
+            await _vm.ConfirmReviewingCandidateAsync();
+        }
+    }
+
+    private void SetCandidateCover_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.SetSelectedCandidateMemberAsCover();
+    }
+
+    private void MoveCandidateMemberUp_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.MoveSelectedCandidateMember(-1);
+    }
+
+    private void MoveCandidateMemberDown_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.MoveSelectedCandidateMember(1);
+    }
+
+    private void RemoveCandidateMember_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.RemoveSelectedCandidateMember();
+    }
+
+    // ---------------------------------------------------------------------
     // Sidebar, sorting and cache
     // ---------------------------------------------------------------------
 
@@ -719,7 +1100,9 @@ public partial class MainWindow : Window
     {
         if (sender is FrameworkElement { DataContext: SourceFilterViewModel filter } && filter.FullPath is not null)
         {
-            await _vm.RemoveSourceAsync(filter.FullPath);
+            await _vm.RemoveSourceAsync(filter.FullPath, message =>
+                MessageBox.Show(this, message, "移除来源", MessageBoxButton.OKCancel,
+                    MessageBoxImage.Warning, MessageBoxResult.Cancel) == MessageBoxResult.OK);
         }
     }
 
@@ -1076,6 +1459,14 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (key == Key.Escape && _vm.IsAlbumsContent && !_vm.IsAlbumsHomeView)
+        {
+            _vm.CloseAlbum();
+            e.Handled = true;
+            FocusGallery();
+            return;
+        }
+
         if (_vm.IsBatchMode && Keyboard.Modifiers == ModifierKeys.Control && key == Key.A)
         {
             _vm.SelectAllVisibleBatch();
@@ -1154,6 +1545,19 @@ public partial class MainWindow : Window
 
             e.Handled = true;
             return;
+        }
+
+        if (key == Key.Enter && _vm.IsAlbumsHomeView && _vm.SelectedAlbumCard is not null && !IsTextInputFocused())
+        {
+            var focused = Keyboard.FocusedElement;
+            var onOtherControl = focused is Button button && button.DataContext is not AlbumCardViewModel ||
+                                 focused is RadioButton or ToggleButton or CheckBox;
+            if (!onOtherControl)
+            {
+                _vm.OpenSelectedAlbum();
+                e.Handled = true;
+                return;
+            }
         }
 
         if (key == Key.Enter && _vm.HasSelection && !IsTextInputFocused())

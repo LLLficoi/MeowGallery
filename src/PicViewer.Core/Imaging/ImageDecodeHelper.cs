@@ -11,17 +11,25 @@ internal static class ImageDecodeHelper
     /// Decodes with WIC downscaling, then applies EXIF orientation in memory only.
     /// The returned bitmap is frozen and safe to hand to the UI thread.
     /// </summary>
-    public static BitmapSource DecodeOriented(ImageRecord record, int maxDimension)
+    public static BitmapSource DecodeOriented(ImageRecord record, int maxDimension, bool verifySignature = false)
     {
         var image = new BitmapImage();
         using (var stream = new FileStream(
                    record.FilePath,
                    FileMode.Open,
                    FileAccess.Read,
-                   FileShare.ReadWrite | FileShare.Delete,
+                   verifySignature ? FileShare.Read : FileShare.ReadWrite | FileShare.Delete,
                    64 * 1024,
                    FileOptions.SequentialScan))
         {
+            // Discovery must decode the exact file checked here, with replacement and writes
+            // excluded while WIC reads the stream. Ordinary previews retain permissive sharing.
+            if (verifySignature && (stream.Length != record.FileSize ||
+                File.GetLastWriteTimeUtc(stream.SafeFileHandle).Ticks != record.ModifiedUtcTicks))
+            {
+                throw new IOException("图片已变化，请重新扫描后再识别。");
+            }
+
             image.BeginInit();
             image.CacheOption = BitmapCacheOption.OnLoad;
             image.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;

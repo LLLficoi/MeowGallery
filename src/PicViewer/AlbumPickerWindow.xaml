@@ -1,0 +1,29 @@
+<Window x:Class="PicViewer.AlbumPickerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="加入相册集"
+        Width="420" Height="420" MinWidth="340" MinHeight="300"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResizeWithGrip"
+        Background="{StaticResource WindowBrush}" Foreground="{StaticResource InkBrush}"
+        FontFamily="{StaticResource AppFont}" UseLayoutRounding="True">
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <TextBlock Grid.Row="0" Text="选择要追加到的相册集" FontSize="16" FontWeight="SemiBold"
+                   Foreground="{StaticResource InkBrush}" Margin="0,0,0,10" />
+        <ListBox x:Name="AlbumListBox" Grid.Row="1" DisplayMemberPath="Display"
+                 Background="{StaticResource CardBrush}" BorderBrush="{StaticResource HairlineBrush}"
+                 BorderThickness="1" Padding="4" FontSize="12.5"
+                 MouseDoubleClick="AlbumListBox_MouseDoubleClick"
+                 AutomationProperties.Name="相册集候选列表" />
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button Style="{StaticResource SecondaryButtonStyle}" Content="取消" Click="Cancel_Click"
+                    MinWidth="84" IsCancel="True" />
+            <Button Style="{StaticResource PrimaryButtonStyle}" Content="加入" Click="Ok_Click"
+                    MinWidth="84" Margin="8,0,0,0" IsDefault="True" />
+        </StackPanel>
+    </Grid>
+</Window>

@@ -63,7 +63,10 @@ internal static class Program
             ("内置 AI 研究 worker：端口/工具/思考请求、JPEG 脱元数据、范围校验、凭据暂停与恢复、429/截断", TestDeepSeekApiWorker),
             ("便携 AI 设置与凭据迁移：默认内置/连接隔离/端点绑定/明文迁移/冲突/DSH 副本提示", TestAiProfilesAndCredentialMigration),
             ("本机 API 快速配置：首次保存、暂停持久化、凭据与配置回滚、损坏状态保护", TestLocalAiProfileChanges),
-            ("内置 Harness 与队列绑定：视觉保留研究、自定义开放跳过、目标匹配、严格校验与合成连接测试", TestAiHarnessAndQueueBinding)
+            ("内置 Harness 与队列绑定：视觉保留研究、自定义开放跳过、目标匹配、严格校验与合成连接测试", TestAiHarnessAndQueueBinding),
+            ("相册集：v11 存储、手建/编辑/查重、人工封面保护、重启与删除修复", TestPhotoAlbums),
+            ("相册集：重叠来源移除与取消、候选原子替换、写入失败回滚与快照", TestAlbumTransactions),
+            ("套图识别：范围快照、本机初筛分页、严格协议、脱元数据请求与候选确认", TestAlbumDiscovery)
         };
 
         Console.WriteLine("MeowGallery.Core tests");
@@ -300,7 +303,7 @@ internal static class Program
         foreach (var versionCheck in Directory.GetFiles(upgradeRoot, "library.sqlite"))
         {
             using var checkConnection = SqliteConnection.Open(versionCheck, readOnly: true);
-            Equal(10L, checkConnection.ExecuteScalarInt64("PRAGMA user_version"), "升级后 user_version=10");
+            Equal(11L, checkConnection.ExecuteScalarInt64("PRAGMA user_version"), "升级后 user_version=10");
         }
 
         // Schema v2 (single-file sources, no exclusions/tags) also upgrades to schema 4 without losing kind.
@@ -334,7 +337,7 @@ internal static class Program
         Equal(17, v2Reopened.LoadTagLibrary().Types.Count, "v2 schema 升级后默认标签库种子已写入");
         using (var v2Check = SqliteConnection.Open(v2Store.DatabasePath, readOnly: true))
         {
-            Equal(10L, v2Check.ExecuteScalarInt64("PRAGMA user_version"), "v2 schema 升级后 user_version=10");
+            Equal(11L, v2Check.ExecuteScalarInt64("PRAGMA user_version"), "v2 schema 升级后 user_version=10");
         }
 
         // Schema v3 (single-file + exclusions, old placeholder tag tables) upgrades to typed tag library v4.
@@ -375,7 +378,7 @@ internal static class Program
         Equal(0, v3Reopened.LoadTagAssignments().Count, "升级后的初始标签分配为空");
         using (var v3Check = SqliteConnection.Open(v3Store.DatabasePath, readOnly: true))
         {
-            Equal(10L, v3Check.ExecuteScalarInt64("PRAGMA user_version"), "v3 schema 升级后 user_version=10");
+            Equal(11L, v3Check.ExecuteScalarInt64("PRAGMA user_version"), "v3 schema 升级后 user_version=10");
             Equal(0L, v3Check.ExecuteScalarInt64("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tags'"), "旧占位 tags 表已移除");
         }
 
@@ -413,7 +416,7 @@ internal static class Program
         Equal(0, v4Reopened.LoadAiTagRuns().Count, "v4 schema 升级初始化空 AI 队列台账");
         using (var v4Check = SqliteConnection.Open(v4Store.DatabasePath, readOnly: true))
         {
-            Equal(10L, v4Check.ExecuteScalarInt64("PRAGMA user_version"), "v4 schema 升级后 user_version=10");
+            Equal(11L, v4Check.ExecuteScalarInt64("PRAGMA user_version"), "v4 schema 升级后 user_version=10");
             Equal(1L, v4Check.ExecuteScalarInt64("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='ai_tag_runs'"), "v5 AI 任务台账表已创建");
         }
 
@@ -455,7 +458,7 @@ internal static class Program
             "v5 schema 升级为人物特写补充 AI 描述");
         using (var v5Check = SqliteConnection.Open(v5Store.DatabasePath, readOnly: true))
         {
-            Equal(10L, v5Check.ExecuteScalarInt64("PRAGMA user_version"), "v5 schema 升级后 user_version=10");
+            Equal(11L, v5Check.ExecuteScalarInt64("PRAGMA user_version"), "v5 schema 升级后 user_version=10");
             Equal(1L, v5Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='description'"), "v6 tag_types.description 列已创建");
         }
 
@@ -497,7 +500,7 @@ internal static class Program
             "v6 升级后回填的标签不过期");
         using (var v6Check = SqliteConnection.Open(v6Store.DatabasePath, readOnly: true))
         {
-            Equal(10L, v6Check.ExecuteScalarInt64("PRAGMA user_version"), "v6 schema 升级后 user_version=10");
+            Equal(11L, v6Check.ExecuteScalarInt64("PRAGMA user_version"), "v6 schema 升级后 user_version=10");
             Equal(1L, v6Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('image_tag_assignments') WHERE name='definition_hash'"), "v7 image_tag_assignments.definition_hash 列已创建");
         }
 
@@ -563,7 +566,7 @@ internal static class Program
         Assert(!TagLibraryRules.IsAssignmentExpired(v7Library, v7Assignments[0]), "v7 升级后的旧人工标签不被误判过期");
         using (var v7Check = SqliteConnection.Open(v7Store.DatabasePath, readOnly: true))
         {
-            Equal(10L, v7Check.ExecuteScalarInt64("PRAGMA user_version"), "v7 schema 升级后 user_version=10");
+            Equal(11L, v7Check.ExecuteScalarInt64("PRAGMA user_version"), "v7 schema 升级后 user_version=10");
             Equal(1L, v7Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='name_en'"), "v8 tag_types.name_en 列已创建");
             Equal(1L, v7Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_values') WHERE name='name_en'"), "v8 tag_values.name_en 列已创建");
             Equal(1L, v7Check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='multi_select'"), "v9 tag_types.multi_select 列已创建");
@@ -2619,7 +2622,7 @@ internal static class Program
         upgraded.Shutdown();
 
         using var check = SqliteConnection.Open(Path.Combine(dataPaths.StoreRoot, "library.sqlite"), readOnly: true);
-        Equal(10L, check.ExecuteScalarInt64("PRAGMA user_version"), "迁移后 schema user_version=10");
+        Equal(11L, check.ExecuteScalarInt64("PRAGMA user_version"), "迁移后 schema user_version=10");
         Equal(1L, check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_table_info('tag_types') WHERE name='is_open'"), "tag_types.is_open 已创建");
         Equal(1L, check.ExecuteScalarInt64("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='image_open_tags'"), "image_open_tags 表已创建");
         using var integrity = check.Prepare("PRAGMA integrity_check");
@@ -4492,6 +4495,602 @@ internal static class Program
         {
             throw new TestFailureException($"{what}: 实际 RGB({actual.R},{actual.G},{actual.B})，期望约 RGB({expected.R},{expected.G},{expected.B})，误差 {distance} > {tolerance}");
         }
+    }
+
+    private static async Task TestPhotoAlbums()
+    {
+        using var temp = new TempDirectory("photo-albums");
+        var fixtures = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        var pathsByLetter = new Dictionary<string, string>
+        {
+            ["a"] = Path.Combine(gallery, "a.jpg"),
+            ["b"] = Path.Combine(gallery, "b.jpg"),
+            ["c"] = Path.Combine(gallery, "c.png"),
+            ["d"] = Path.Combine(gallery, "d.jpg")
+        };
+        File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), pathsByLetter["a"]);
+        File.Copy(Path.Combine(fixtures, "orientation6.jpg"), pathsByLetter["b"]);
+        File.Copy(Path.Combine(fixtures, "alpha.png"), pathsByLetter["c"]);
+        File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), pathsByLetter["d"]);
+
+        var storePaths = new AppPaths(Path.Combine(temp.Path, "data"));
+        var library = new LibraryService(storePaths, new WindowsPropertyMetadataReader());
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        Equal(4, library.Images.Count, "相册集测试图库 4 张");
+        Equal(0, library.Albums.Count, "新库无相册集");
+        var byLetter = library.Images.ToDictionary(
+            r => Path.GetFileNameWithoutExtension(r.FileName), r => r);
+        var a = byLetter["a"];
+        var b = byLetter["b"];
+        var c = byLetter["c"];
+        var d = byLetter["d"];
+
+        // Ordered references from different sources / types; gallery membership and tags stay independent.
+        var content = library.TagLibrary.FindType("content")!;
+        await library.SetImageTagAsync(b.ImageId, content.TypeId, content.FindValue("photo")!.ValueId);
+        var created = await library.CreateAlbumAsync(null, new[] { b.ImageId, a.ImageId });
+        Assert(created.Succeeded && created.Album is not null, "无 AI 可手建相册集");
+        var album1 = created.Album!;
+        AssertSequence(album1.ImageIds, new[] { b.ImageId, a.ImageId }, "手建按所选顺序保存");
+        Equal(b.ImageId, album1.CoverImageId, "首张作为 Fallback 封面");
+        Equal(CoverSource.Fallback, album1.CoverSource, "新集封面来源 Fallback");
+        Equal(1L, album1.Revision, "新集修订号 1");
+        Equal(4, library.Images.Count, "建集不改变图库图片数");
+        Assert(library.TagAssignments.Any(t => t.ImageId == b.ImageId), "建集不改写图片标签");
+
+        await ExpectThrowsAnyAsync<ArgumentException>(
+            () => library.CreateAlbumAsync("坏集", new[] { a.ImageId }), "少于两张不得建集");
+        await ExpectThrowsAnyAsync<ArgumentException>(
+            () => library.CreateAlbumAsync("坏集", new[] { a.ImageId, a.ImageId }), "重复成员不得建集");
+        await ExpectThrowsAnyAsync<ArgumentException>(
+            () => library.CreateAlbumAsync("坏集", new[] { a.ImageId, Guid.NewGuid() }), "不存在成员不得建集");
+
+        var duplicate = await library.CreateAlbumAsync("重复", new[] { a.ImageId, b.ImageId });
+        Equal(AlbumMutationStatus.Duplicate, duplicate.Status, "顺序不同的相同成员集判重");
+        Equal(album1.AlbumId, duplicate.DuplicateAlbum!.AlbumId, "判重返回已有相册集");
+        Equal(1, library.Albums.Count, "判重不新增相册集");
+        Equal(b.ImageId, album1.ImageIds[0], "判重不改变已有顺序");
+
+        var renamed = await library.RenameAlbumAsync(album1.AlbumId, "夜景套图", album1.Revision);
+        Assert(renamed.Succeeded, "可重命名相册集");
+        album1 = renamed.Album!;
+        Equal("夜景套图", album1.Name, "名称持久化");
+        Equal(2L, album1.Revision, "重命名推进相册修订");
+
+        var stale = await library.AddAlbumMembersAsync(album1.AlbumId, new[] { c.ImageId }, 1);
+        Equal(AlbumMutationStatus.StaleRevision, stale.Status, "旧修订号写入被拒绝");
+
+        var reordered = await library.ReorderAlbumMembersAsync(album1.AlbumId, new[] { a.ImageId, b.ImageId }, album1.Revision);
+        Assert(reordered.Succeeded, "可手动调序");
+        album1 = reordered.Album!;
+        AssertSequence(album1.ImageIds, new[] { a.ImageId, b.ImageId }, "调序结果");
+
+        var added = await library.AddAlbumMembersAsync(album1.AlbumId, new[] { b.ImageId, c.ImageId, c.ImageId }, album1.Revision);
+        Assert(added.Succeeded, "可追加成员");
+        album1 = added.Album!;
+        AssertSequence(album1.ImageIds, new[] { a.ImageId, b.ImageId, c.ImageId }, "追加去重并放到末尾");
+
+        var manualCover = await library.SetAlbumManualCoverAsync(album1.AlbumId, c.ImageId, album1.Revision);
+        Assert(manualCover.Succeeded, "可人工设封");
+        album1 = manualCover.Album!;
+        Equal(c.ImageId, album1.CoverImageId, "人工封面已保存");
+        Equal(CoverSource.Manual, album1.CoverSource, "人工封面来源 Manual");
+
+        var aiRejected = await library.ApplyAiAlbumCoverAsync(
+            album1.AlbumId, b.ImageId, album1.Revision, explicitRestoreManualCover: false);
+        Equal(AlbumMutationStatus.Invalid, aiRejected.Status, "未显式恢复时 AI 不覆盖人工封面");
+        Equal(c.ImageId, library.FindAlbum(album1.AlbumId)!.CoverImageId, "人工封面保持不变");
+
+        var aiRestored = await library.ApplyAiAlbumCoverAsync(
+            album1.AlbumId, b.ImageId, album1.Revision, explicitRestoreManualCover: true);
+        Assert(aiRestored.Succeeded, "显式恢复 AI 选封可变更封面");
+        album1 = aiRestored.Album!;
+        Equal(b.ImageId, album1.CoverImageId, "恢复 AI 后封面变为 AI 选择");
+        Equal(CoverSource.AI, album1.CoverSource, "封面来源 AI");
+
+        var manualAgain = await library.SetAlbumManualCoverAsync(album1.AlbumId, b.ImageId, album1.Revision);
+        Assert(manualAgain.Succeeded, "再次人工设封");
+        album1 = manualAgain.Album!;
+
+        var album2Created = await library.CreateAlbumAsync("共享套图", new[] { d.ImageId, b.ImageId });
+        Assert(album2Created.Succeeded, "第二相册集共享成员");
+        var album2 = album2Created.Album!;
+
+        // Duplicate exact set on manual edit is reported without replacing existing order/cover.
+        var album3Created = await library.CreateAlbumAsync("待合并", new[] { a.ImageId, b.ImageId });
+        Assert(album3Created.Succeeded, "第三相册集");
+        var album3 = album3Created.Album!;
+        var editDuplicate = await library.AddAlbumMembersAsync(album3.AlbumId, new[] { c.ImageId }, album3.Revision);
+        Assert(editDuplicate.Status == AlbumMutationStatus.Duplicate && editDuplicate.DuplicateAlbum?.AlbumId == album1.AlbumId,
+            "编辑成员成相同集合时指向已有集");
+        var removeOne = await library.RemoveAlbumMemberAsync(album1.AlbumId, c.ImageId, album1.Revision);
+        var removeMany = await library.RemoveAlbumMembersAsync(album1.AlbumId, [c.ImageId], album1.Revision);
+        foreach (var removalResult in new[] { removeOne, removeMany })
+        {
+            Equal(AlbumMutationStatus.Duplicate, removalResult.Status, "移出成员不能产生重复集");
+            Equal(album3.AlbumId, removalResult.DuplicateAlbum!.AlbumId, "移出冲突返回已有集");
+        }
+        Equal(album1.Revision, library.FindAlbum(album1.AlbumId)!.Revision, "重复编辑不推进修订号");
+        Assert((await library.DissolveAlbumAsync(album3.AlbumId, album3.Revision)).Succeeded, "清理重复测试相册集");
+
+        // Pending candidate persists and is cleaned when a referenced image is removed.
+        var candidate = new AlbumCandidate(
+            Guid.NewGuid(), "batch-1",
+            new[] { a.ImageId, b.ImageId, d.ImageId },
+            d.ImageId, 0.88, new[] { AlbumEvidenceCodes.SameSetDesign, AlbumEvidenceCodes.MatchingProps },
+            new[]
+            {
+                new AlbumCandidateMember(a.ImageId, 0, AlbumRules.SignatureOf(a)),
+                new AlbumCandidateMember(b.ImageId, 1, AlbumRules.SignatureOf(b)),
+                new AlbumCandidateMember(d.ImageId, 2, AlbumRules.SignatureOf(d))
+            },
+            DateTimeOffset.UtcNow.UtcTicks) { HasAiCover = true };
+        await library.SaveAlbumCandidatesAsync(new[] { candidate });
+        Equal(1, library.AlbumCandidates.Count, "候选套图持久化");
+        var duplicateCandidate = await library.SaveAlbumCandidatesAsync(new[] { candidate with { CandidateId = Guid.NewGuid() } });
+        Equal(0, duplicateCandidate.Count, "完全相同的候选不重复保存");
+        Assert(library.GetAlbumCandidateReviews().Single().OverlappingAlbumIds.Count > 0, "重叠候选提示已有相册集");
+
+        // Relocation/restart: manual cover persists and albums survive reopening the SQLite store.
+        library.Shutdown();
+        var reopened = new LibraryService(storePaths, new WindowsPropertyMetadataReader());
+        await reopened.InitializeAsync();
+        Equal(2, reopened.Albums.Count, "重启后相册集数量保留");
+        Equal(1, reopened.AlbumCandidates.Count, "重启后待确认候选保留");
+        var reopened1 = reopened.FindAlbum(album1.AlbumId)!;
+        AssertSequence(reopened1.ImageIds, album1.ImageIds, "重启后成员顺序保留");
+        Equal(b.ImageId, reopened1.CoverImageId, "重启后人工封面保留");
+        Equal(CoverSource.Manual, reopened1.CoverSource, "重启后人工来源保留");
+
+        // Library removal of B repairs [A,B,C] -> [A,C] fallback A and dissolves [B,D]; candidate cleanup too.
+        var a2 = reopened.FindAlbum(album1.AlbumId)!;
+        var b2 = reopened.FindAlbum(album2.AlbumId)!;
+        var removal = await reopened.RemoveImagesAsync(new[] { b.ImageId });
+        Equal(1, removal.RemovedCount, "从图库移除 B");
+        Equal(3, reopened.Images.Count, "图库仍剩 A/C/D");
+        Equal(1, reopened.Albums.Count, "少于两张的相册集解散，其余保留");
+        var repaired = reopened.FindAlbum(album1.AlbumId)!;
+        AssertSequence(repaired.ImageIds, new[] { a.ImageId, c.ImageId }, "删除成员后保留存活顺序");
+        Equal(a.ImageId, repaired.CoverImageId, "删除封面成员后回退首张");
+        Equal(CoverSource.Fallback, repaired.CoverSource, "封面回退为 Fallback");
+        Assert(reopened.FindAlbum(album2.AlbumId) is null && reopened.FindAlbum(album3.AlbumId) is null,
+            "仅受影响且不足两张的集解散");
+        Equal(0, reopened.AlbumCandidates.Count, "引用被删图片的候选已清理");
+        Equal(3, reopened.Images.Count, "删除相册成员与候选不删除其他图库照片");
+
+        // Duplicate confirmation against an existing album does not create another album.
+        await reopened.CreateAlbumAsync("A+C", new[] { a.ImageId, c.ImageId });
+        var dupConfirm = await reopened.CreateAlbumAsync("another", new[] { c.ImageId, a.ImageId });
+        Equal(AlbumMutationStatus.Duplicate, dupConfirm.Status, "确认式查重不重复创建");
+
+        // Dissolving only removes album relationships; photos remain.
+        var dissolveTarget = reopened.Albums.Last();
+        var dissolve = await reopened.DissolveAlbumAsync(dissolveTarget.AlbumId, dissolveTarget.Revision);
+        Assert(dissolve.Succeeded, "解散相册集");
+        Equal(3, reopened.Images.Count, "解散后图库照片数不变");
+        Assert(reopened.Albums.All(al => al.AlbumId != dissolveTarget.AlbumId), "解散后相册集移除");
+        reopened.Shutdown();
+
+        // v10 -> v11 migration in one transaction creates the four album tables and preserves IDs.
+        using (var downgrade = SqliteConnection.Open(Path.Combine(storePaths.StoreRoot, "library.sqlite")))
+        {
+            downgrade.Execute("""
+                DROP TABLE album_candidate_members;
+                DROP TABLE album_candidates;
+                DROP TABLE photo_album_members;
+                DROP TABLE photo_albums;
+                """);
+            downgrade.ExecuteNonQuery("UPDATE meta SET value = '10' WHERE key = 'schema_version'");
+            downgrade.Execute("PRAGMA user_version = 10");
+        }
+
+        var migrated = new LibraryService(storePaths, new WindowsPropertyMetadataReader());
+        await migrated.InitializeAsync();
+        Equal(3, migrated.Images.Count, "v10→v11 迁移保留图片");
+        Equal(0, migrated.Albums.Count, "v10 旧库不按目录自动创建相册集");
+        migrated.Shutdown();
+        using (var check = SqliteConnection.Open(Path.Combine(storePaths.StoreRoot, "library.sqlite"), readOnly: true))
+        {
+            Equal(11L, check.ExecuteScalarInt64("PRAGMA user_version"), "v10→v11 后 user_version=11");
+            foreach (var table in new[] { "photo_albums", "photo_album_members", "album_candidates", "album_candidate_members" })
+            {
+                Equal(1L, check.ExecuteScalarInt64(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", table),
+                    $"v11 表 {table} 存在");
+            }
+            Equal(0L, check.ExecuteScalarInt64("SELECT COUNT(*) FROM pragma_foreign_key_check"), "v11 外键完整");
+        }
+    }
+
+    private static async Task TestAlbumTransactions()
+    {
+        using var temp = new TempDirectory("album-transactions");
+        var paths = new AppPaths(Path.Combine(temp.Path, "data"));
+        var parent = Path.Combine(temp.Path, "source");
+        var child = Path.Combine(parent, "child");
+        Directory.CreateDirectory(child);
+        var fixture = Path.Combine(FixtureRoot(), "orientation6.jpg");
+        File.Copy(fixture, Path.Combine(parent, "outside.jpg"));
+        foreach (var name in new[] { "a.jpg", "b.jpg", "c.jpg" })
+        {
+            File.Copy(fixture, Path.Combine(child, name));
+        }
+
+        using var library = new LibraryService(paths, new WindowsPropertyMetadataReader());
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync([parent]);
+        await library.AddSourcesAndScanAsync([child]);
+        var photos = library.Images.Where(i => Path.GetDirectoryName(i.FilePath) == child).ToArray();
+        var outside = library.Images.Single(i => i.FileName == "outside.jpg");
+        var ids = photos.Select(i => i.ImageId).ToArray();
+        var album = (await library.CreateAlbumAsync("保留", [ids[0], ids[1]])).Album!;
+        album = (await library.SetAlbumManualCoverAsync(album.AlbumId, ids[1], album.Revision)).Album!;
+        var lost = (await library.CreateAlbumAsync("解散", [outside.ImageId, ids[2]])).Album!;
+        AlbumCandidate Suggest(params ImageRecord[] records) => new(
+            Guid.NewGuid(), "transaction", records.Select(r => r.ImageId).ToArray(),
+            records[0].ImageId, 0.9, [AlbumEvidenceCodes.ShotContinuity],
+            records.Select((r, i) => new AlbumCandidateMember(r.ImageId, i, AlbumRules.SignatureOf(r))).ToArray(),
+            DateTimeOffset.UtcNow.UtcTicks);
+        var old = Suggest(photos[1], photos[2]);
+        var expanded = Suggest(photos);
+        await library.SaveAlbumCandidatesAsync([old]);
+        var before = library.StoreRevision;
+        await ExpectThrowsAnyAsync<OperationCanceledException>(() =>
+            library.RemoveSourceAndScanAsync(parent, confirmRemoval: removed =>
+            {
+                AssertSequence(removed, [outside.ImageId], "仅预告实际消失的照片");
+                return Task.FromResult(false);
+            }), "用户取消来源移除");
+        Equal(before, library.StoreRevision, "取消移除无写入");
+        Equal(2, library.Sources.Count, "取消后来源保留");
+        await library.RemoveSourceAndScanAsync(parent, confirmRemoval: removed =>
+            Task.FromResult(removed.SequenceEqual([outside.ImageId])));
+        await library.ReloadAlbumsAsync();
+        Assert(library.Images.Select(r => r.ImageId).ToHashSet().SetEquals(ids), "重叠来源保留图片 ID");
+        var kept = library.FindAlbum(album.AlbumId)!;
+        AssertSequence(kept.ImageIds, album.ImageIds, "重叠来源保留成员和顺序");
+        Equal(CoverSource.Manual, kept.CoverSource, "重叠来源保留人工封面");
+        Equal(ids[1], kept.CoverImageId, "重叠来源保留封面 ID");
+        Equal(album.Revision, kept.Revision, "未受影响的相册修订不变");
+        Assert(library.FindAlbum(lost.AlbumId) is null, "真正移除的成员触发解散");
+        Equal(old.CandidateId, library.AlbumCandidates.Single().CandidateId, "重叠来源保留待确认建议");
+
+        using (var db = SqliteConnection.Open(paths.CatalogPath))
+        {
+            db.Execute("""
+                CREATE TRIGGER fail_replace BEFORE INSERT ON album_candidates
+                BEGIN SELECT RAISE(ABORT, 'test rollback'); END;
+                """);
+            await ExpectThrowsAnyAsync<StoreCorruptedException>(() =>
+                library.SaveAlbumCandidatesAsync([expanded], replaceCandidateId: old.CandidateId), "模拟替换写入失败");
+            db.Execute("DROP TRIGGER fail_replace");
+        }
+
+        await library.ReloadAlbumsAsync();
+        var snapshot = library.AlbumCandidates;
+        Equal(old.CandidateId, snapshot.Single().CandidateId, "写入失败回滚旧候选");
+        var revision = library.StoreRevision;
+        await library.SaveAlbumCandidatesAsync([expanded], replaceCandidateId: old.CandidateId);
+        Equal(old.CandidateId, snapshot.Single().CandidateId, "旧快照不被后台写入修改");
+        Equal(revision + 1, library.StoreRevision, "候选替换只有一次提交");
+        await library.ReloadAlbumsAsync();
+        Equal(expanded.CandidateId, library.AlbumCandidates.Single().CandidateId, "替换后仅新候选持久化");
+        Equal(0, (await library.SaveAlbumCandidatesAsync([Suggest(photos[0], photos[2])],
+            replaceCandidateId: old.CandidateId)).Count, "拒绝复活已消费的候选");
+    }
+
+    private static async Task TestAlbumDiscovery()
+    {
+        // Protocol validation: strict version/request, slot range, disjoint groups, cover membership.
+        Assert(AlbumDiscoveryHarness.ValidateGroupingResponse(
+            """{"schemaVersion":1,"requestId":"req-1","groups":[{"members":[1,3],"cover":3,"confidence":0.91,"evidence":["same_set_design","matching_props"]}]}""",
+            "req-1", 4).Groups.Single().Cover == 3, "合法分组响应通过校验");
+        foreach (var invalid in new[]
+                 {
+                     """{"schemaVersion":2,"requestId":"req-1","groups":[]}""",
+                     """{"schemaVersion":1,"requestId":"req-x","groups":[]}""",
+                     """{"schemaVersion":1,"requestId":"req-1","groups":[{"members":[1,2],"cover":1,"confidence":0.9,"evidence":["save_sequence"]}]}""",
+                     """{"schemaVersion":1,"requestId":"req-1","groups":[{"members":[1,2],"cover":1,"confidence":0.9,"evidence":["matching_costume","shared_source"]}]}""",
+                     """{"schemaVersion":1,"requestId":"req-1","groups":[{"members":[1,9],"cover":1,"confidence":0.5,"evidence":["same_set_design"]}]}""",
+                     """{"schemaVersion":1,"requestId":"req-1","groups":[{"members":[1,1],"cover":1,"confidence":0.5,"evidence":["same_set_design"]}]}""",
+                     """{"schemaVersion":1,"requestId":"req-1","groups":[{"members":[1,2],"cover":3,"confidence":0.5,"evidence":["same_set_design"]}]}""",
+                     """{"schemaVersion":1,"requestId":"req-1","groups":[{"members":[1,2],"cover":1,"confidence":1.5,"evidence":["same_set_design"]}]}""",
+                     """{"schemaVersion":1,"requestId":"req-1","groups":[{"members":[1,2],"cover":1,"confidence":0.5,"evidence":["made_up"]}]}""",
+                     """{"schemaVersion":1,"requestId":"req-1","groups":[{"members":[1,2],"cover":1,"confidence":0.5,"evidence":[]}]}""",
+                     """{"schemaVersion":1,"requestId":"req-1","groups":[{"members":[1,2],"cover":1,"confidence":0.5,"evidence":["same_set_design"]},{"members":[2,3],"cover":2,"confidence":0.5,"evidence":["same_set_design"]}]}"""
+                 })
+        {
+            ExpectThrows<InvalidDataException>(() =>
+                AlbumDiscoveryHarness.ValidateGroupingResponse(invalid, "req-1", 4), "非法分组响应被拒绝：" + invalid);
+        }
+
+        Assert(AlbumDiscoveryHarness.ValidateCoverResponse(
+            """{"schemaVersion":1,"requestId":"cover-1","cover":2,"confidence":0.8,"evidence":["shot_continuity"]}""",
+            "cover-1", 3).Cover == 2, "合法选封响应通过校验");
+        ExpectThrows<InvalidDataException>(() => AlbumDiscoveryHarness.ValidateCoverResponse(
+            """{"schemaVersion":1,"requestId":"cover-1","cover":4,"confidence":0.8}""", "cover-1", 3),
+            "越界选封编号被拒绝");
+
+        using var temp = new TempDirectory("album-discovery");
+        var fixtures = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        var fixtureFiles = new[]
+        {
+            Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"),
+            Path.Combine(fixtures, "orientation6.jpg"),
+            Path.Combine(fixtures, "alpha.png")
+        };
+        for (var i = 1; i <= 10; i++)
+        {
+            var ext = i % 3 == 0 ? ".png" : ".jpg";
+            File.Copy(fixtureFiles[(i - 1) % 3], Path.Combine(gallery, $"IMG_{i:0000}{ext}"));
+        }
+
+        var storePaths = new AppPaths(Path.Combine(temp.Path, "data"));
+        var library = new LibraryService(storePaths, new WindowsPropertyMetadataReader());
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        Equal(10, library.Images.Count, "识别测试图库 10 张");
+        var images = library.Images;
+        var q = library.TagLibrary.FindType("coser")!;
+        await library.SetImageOpenTagsAsync(images[0].ImageId, q.TypeId, new[] { "CoserA" });
+        await library.SetImageOpenTagsAsync(images[1].ImageId, q.TypeId, new[] { "CoserA" });
+        var urlType = library.TagLibrary.FindType("source_url")!;
+        await library.SetImageOpenTagsAsync(images[2].ImageId, urlType.TypeId, new[] { "https://example.test/post/1" });
+        await library.SetImageOpenTagsAsync(images[3].ImageId, urlType.TypeId, new[] { "https://example.test/post/1" });
+
+        using var discovery = new AlbumDiscoveryService(library);
+        var selected = new[] { images[0].ImageId, images[1].ImageId, images[2].ImageId };
+        var selectedPrep = await discovery.PrepareAsync(new AlbumDiscoveryRequest { SelectedImageIds = selected });
+        Equal(3, selectedPrep.ScopeCount, "所选范围快照只含勾选 3 张");
+        Equal(3, selectedPrep.ReadableCount, "所选图片均可读");
+        Equal(1, selectedPrep.PlannedGroupPages, "小批次直接整批比较");
+
+        var allPrep = await discovery.PrepareAsync(new AlbumDiscoveryRequest());
+        Equal(10, allPrep.ScopeCount, "全库范围包含全部已导入图片");
+        Assert(allPrep.PlannedGroupPages >= 2, "大库分页比较");
+        Assert(allPrep.PagePreviews.All(p => p.SlotCount is >= 2 and <= 9), "每页最多 9 张");
+        Assert(allPrep.RequestBudget == allPrep.Budget.TotalRequestBudget && allPrep.MaxRateLimitRetriesPerRequest == 2,
+            "请求预算与限流重试上限有限");
+
+        // Contact sheet is a bounded JPEG with oriented images, no original file payload.
+        var slots = new[]
+        {
+            new AlbumPageSlot(1, images[0]),
+            new AlbumPageSlot(2, images[1])
+        };
+        var jpeg = AlbumDiscoveryHarness.BuildContactSheetJpeg(slots);
+        Assert(jpeg.Length > 1000 && jpeg[0] == 0xFF && jpeg[1] == 0xD8 && jpeg[^2] == 0xFF && jpeg[^1] == 0xD9,
+            "联系表为有效 JPEG");
+        using (var stream = new MemoryStream(jpeg))
+        {
+            var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            Assert(decoder.Frames[0].PixelWidth <= 1600 && decoder.Frames[0].PixelHeight <= 1600,
+                "联系表最长边不超过 1600px");
+        }
+
+        // Harness request: dedicated no-tools vision request, no paths/names/times/GPS/tag values.
+        var profile = new AiConnectionProfile
+        {
+            Id = Guid.NewGuid().ToString("D"),
+            Name = "测试视觉",
+            Adapter = AiAdapters.ChatVision,
+            BaseUrl = "https://vision.test/v1",
+            Model = "test-model",
+            Mode = AiTagModes.Visual,
+            TimeoutSeconds = 30
+        };
+        var researchProfile = profile.Clone();
+        researchProfile.Id = Guid.NewGuid().ToString("D");
+        researchProfile.Adapter = AiAdapters.DeepSeekResearch;
+        researchProfile.Mode = AiTagModes.Research;
+        researchProfile.ReasoningEffort = "high";
+
+        var seenBodies = new List<string>();
+        var stub = new StubHttpMessageHandler(async (request, body, token) =>
+        {
+            seenBodies.Add(body);
+            var isCover = body.Contains("album-cover", StringComparison.Ordinal);
+            var content = isCover
+                ? """{"schemaVersion":1,"requestId":"cover-1","cover":2,"confidence":0.9,"evidence":["shot_continuity"]}"""
+                : """{"schemaVersion":1,"requestId":"page-1","groups":[{"members":[1,2],"cover":2,"confidence":0.9,"evidence":["same_set_design"]}]}""";
+            var envelope = JsonSerializer.Serialize(new
+            {
+                choices = new[]
+                {
+                    new
+                    {
+                        finish_reason = "stop",
+                        message = new { content }
+                    }
+                }
+            });
+            return await Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(envelope, Encoding.UTF8, "application/json")
+            });
+        });
+
+        using var harness = new AlbumDiscoveryHarness(new HttpClient(stub));
+        var pageRequest = new AlbumGroupingPageRequest("page-1", slots,
+            new[] { "slots 1 and 2 have nearby capture times" });
+        var pageResult = await harness.ComparePageAsync(profile, "sk-test", pageRequest);
+        Equal(2, pageResult.Groups.Single().Cover, "Harness 解析合法分组响应");
+        Assert(seenBodies.Count == 1 && seenBodies[0].Contains("test-model", StringComparison.Ordinal), "请求使用配置模型");
+        Assert(!seenBodies[0].Contains("\"tools\"", StringComparison.Ordinal), "专用请求不启用联网工具");
+        Assert(!seenBodies[0].Contains(images[0].FileName, StringComparison.Ordinal) &&
+               !seenBodies[0].Contains(gallery, StringComparison.Ordinal) &&
+               !seenBodies[0].Contains("CoserA", StringComparison.Ordinal) &&
+               !seenBodies[0].Contains("example.test", StringComparison.Ordinal) &&
+               !seenBodies[0].Contains("2025-08-16", StringComparison.Ordinal), "上传请求不包含文件名/路径/时间/标签值");
+        var coverResult = await harness.SelectCoverAsync(researchProfile, "sk-test",
+            new AlbumCoverPageRequest("cover-1", slots));
+        Equal(2, coverResult.Cover, "无搜索研究预设也可用于选封");
+        Assert(!seenBodies[1].Contains("\"tools\"", StringComparison.Ordinal), "研究预设的套图请求不携带联网工具");
+
+        // End-to-end discovery persistence with stubbed responses + duplicate rescan suppression.
+        var callIndex = 0;
+        var responseStub = new StubHttpMessageHandler((request, body, token) =>
+        {
+            callIndex++;
+            var isCover = body.Contains("album-cover", StringComparison.Ordinal);
+            var content = isCover
+                ? $$"""{"schemaVersion":1,"requestId":"{{ExtractRequestId(body)}}","cover":2,"confidence":0.86,"evidence":["shot_continuity"]}"""
+                : $$"""{"schemaVersion":1,"requestId":"{{ExtractRequestId(body)}}","groups":[{"members":[1,2],"cover":2,"confidence":0.88,"evidence":["same_set_design","matching_props"]}]}""";
+            var envelope = JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = "stop", message = new { content } } } });
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(envelope, Encoding.UTF8, "application/json")
+            });
+        });
+        using var e2e = new AlbumDiscoveryService(library, new HttpClient(responseStub));
+        var e2ePrep = await e2e.PrepareAsync(new AlbumDiscoveryRequest
+        {
+            SelectedImageIds = selected,
+            Budget = new AlbumDiscoveryBudget(MaxGroupPages: 4, MaxVerificationRequests: 2, MaxCoverSelectionRequests: 4)
+        });
+        var result = await e2e.ExecuteAsync(e2ePrep, profile, "sk-test");
+        Equal(1, result.CreatedCandidates, "端到端识别创建 1 个待确认候选");
+        Equal(1, library.AlbumCandidates.Count, "候选已落库");
+        var candidate = library.AlbumCandidates.Single();
+        Assert(candidate.HasAiCover, "候选保存 AI 封面完成标记");
+        Equal(1, result.RequestsSent, "小批次一次请求完成分组");
+        callIndex = 0;
+        var rerun = await e2e.ExecuteAsync(e2ePrep, profile, "sk-test");
+        Equal(1, library.AlbumCandidates.Count, "重复识别不产生重复待确认建议");
+        Equal(1, rerun.DuplicateGroupsSkipped, "重复建议被跳过计数");
+
+        // Confirm with manual cover adjustment; candidate consumed; existing album remains untouched.
+        var confirm = await library.ConfirmAlbumCandidateAsync(
+            candidate.CandidateId, candidate.ImageIds, candidate.ImageIds[0], CoverSource.Manual);
+        Assert(confirm.Succeeded && confirm.Album is not null, "确认候选创建相册集");
+        Equal(1, library.Albums.Count, "确认后生成一套相册集");
+        Equal(CoverSource.Manual, confirm.Album!.CoverSource, "复核指定封面记为人工");
+        Equal(0, library.AlbumCandidates.Count, "确认后候选被原子消费");
+        var secondConfirm = await library.ConfirmAlbumCandidateAsync(candidate.CandidateId);
+        Equal(AlbumMutationStatus.NotFound, secondConfirm.Status, "重复确认不再创建");
+
+        // Stale candidate signature is invalidated and removed rather than creating an album.
+        var confirmedSet = confirm.Album.ImageIds.ToHashSet();
+        var unused = library.Images.Where(i => !confirmedSet.Contains(i.ImageId)).Take(2).ToList();
+        var x = unused[0];
+        var y = unused[1];
+        var staleCandidate = new AlbumCandidate(
+            Guid.NewGuid(), "batch-stale",
+            new[] { x.ImageId, y.ImageId },
+            x.ImageId, 0.8, new[] { AlbumEvidenceCodes.ShotContinuity },
+            new[]
+            {
+                new AlbumCandidateMember(x.ImageId, 0, "stale-signature"),
+                new AlbumCandidateMember(y.ImageId, 1, AlbumRules.SignatureOf(y))
+            },
+            DateTimeOffset.UtcNow.UtcTicks) { HasAiCover = true };
+        await library.SaveAlbumCandidatesAsync(new[] { staleCandidate });
+        var staleConfirm = await library.ConfirmAlbumCandidateAsync(staleCandidate.CandidateId);
+        Equal(AlbumMutationStatus.Invalid, staleConfirm.Status, "签名失效候选不得建集");
+        Equal(0, library.AlbumCandidates.Count, "失效候选被移除");
+        Equal(1, library.Albums.Count, "失效确认未创建相册集");
+
+        var ten = (await library.CreateAlbumAsync("十张", images.Select(i => i.ImageId).ToArray())).Album!;
+        callIndex = 0;
+        var chosen = await e2e.SelectAlbumCoverAsync(ten.AlbumId, ten.Revision, true, profile, "sk-test");
+        Equal(2, callIndex, "十张选封只发九张初选和两张决选");
+        Equal(ten.ImageIds[9], chosen!.Value, "单张末页直接晋级并可当选");
+
+        var current = true;
+        var checks = 0;
+        var limited = new StubHttpMessageHandler((_, _, _) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests)));
+        using var guarded = new AlbumDiscoveryService(library, new HttpClient(limited),
+            delay: (_, _) => { current = false; return Task.CompletedTask; },
+            isConnectionCurrent: (binding, key, _) =>
+            {
+                checks++;
+                return Task.FromResult(current && binding == AiExecutionBinding.ForProfile(profile) && key == "sk-test");
+            });
+        var stopped = await guarded.ExecuteAsync(e2ePrep, profile, "sk-test");
+        Equal(2, checks, "429 重试前复检连接");
+        Equal(1, limited.Requests.Count, "连接变化后不得重发");
+        Assert(stopped.Error is not null, "连接变化报告停止");
+        var latest = library.FindAlbum(ten.AlbumId)!;
+        var rejected = await guarded.SelectAlbumCoverAsync(latest.AlbumId, latest.Revision, true, profile, "sk-test");
+        Assert(rejected is null && limited.Requests.Count == 1, "独立选封也校验当前连接");
+
+        var offline = new StubHttpMessageHandler((_, _, _) => throw new HttpRequestException("offline"));
+        using var broken = new AlbumDiscoveryService(library, new HttpClient(offline));
+        var failed = await broken.ExecuteAsync(e2ePrep, profile, "sk-test");
+        Assert(failed.FailedPages == 1 && failed.Error is not null, "全部失败不能报告为有效空结果");
+
+        var failNext = false;
+        var emptyHandler = new StubHttpMessageHandler((_, body, _) =>
+        {
+            if (failNext)
+            {
+                failNext = false;
+                throw new HttpRequestException("one failed page");
+            }
+
+            var content = JsonSerializer.Serialize(new { schemaVersion = 1, requestId = ExtractRequestId(body), groups = Array.Empty<object>() });
+            var envelope = JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = "stop", message = new { content } } } });
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(envelope, Encoding.UTF8, "application/json")
+            });
+        });
+        using var emptyService = new AlbumDiscoveryService(library, new HttpClient(emptyHandler));
+        var empty = await emptyService.ExecuteAsync(e2ePrep, profile, "sk-test");
+        Assert(empty.Error is null && empty.CreatedCandidates == 0 && empty.FailedPages == 0, "有效空结果不报错");
+        failNext = true;
+        var partial = await emptyService.ExecuteAsync(allPrep, profile, "sk-test");
+        Assert(partial.Error is null && partial.FailedPages == 1 && partial.RequestsSent == allPrep.PlannedGroupPages,
+            "部分失败单独计数并继续独立页面");
+
+        var pairPrep = await e2e.PrepareAsync(new AlbumDiscoveryRequest { SelectedImageIds = [x.ImageId, y.ImageId] });
+        var pending = await e2e.ExecuteAsync(pairPrep, profile, "sk-test");
+        Equal(1, pending.CreatedCandidates, "替换前保存待确认建议");
+        File.Move(x.FilePath, x.FilePath + ".offline");
+        var unavailable = await library.ConfirmAlbumCandidateAsync(pending.CandidateIds.Single());
+        Assert(!unavailable.Succeeded && library.AlbumCandidates.Count == 1, "离线时阻止确认，保留待确认建议");
+        File.Move(x.FilePath + ".offline", x.FilePath);
+        var replacement = fixtureFiles.First(path => new FileInfo(path).Length != x.FileSize);
+        File.Copy(replacement, x.FilePath, overwrite: true);
+        callIndex = 0;
+        var swapped = await e2e.ExecuteAsync(pairPrep, profile, "sk-test");
+        Assert(swapped.Error is not null && callIndex == 0, "文件被替换而未重扫时禁止上传");
+        var staleCover = await e2e.SelectAlbumCoverAsync(latest.AlbumId, latest.Revision, true, profile, "sk-test");
+        Assert(staleCover is null && callIndex == 0, "选封应在上传首页前检查所有文件");
+        var swappedConfirm = await library.ConfirmAlbumCandidateAsync(pending.CandidateIds.Single());
+        Equal(AlbumMutationStatus.Invalid, swappedConfirm.Status, "确认前按磁盘文件复验签名");
+        Equal(0, library.AlbumCandidates.Count, "清理已失效的待确认建议");
+        var skippedPrep = await e2e.PrepareAsync(new AlbumDiscoveryRequest { SelectedImageIds = [x.ImageId, y.ImageId] });
+        Equal(1, skippedPrep.SkippedCount, "初筛拒绝读取已替换的图片");
+        Equal(0, skippedPrep.PlannedGroupPages, "可读图片不足两张时无上传页");
+        library.Shutdown();
+    }
+
+    private static string ExtractRequestId(string body)
+    {
+        using var doc = JsonDocument.Parse(body);
+        var text = doc.RootElement.GetProperty("messages")[0].GetProperty("content")[0].GetProperty("text").GetString()!;
+        var marker = "requestId=";
+        var index = text.IndexOf(marker, StringComparison.Ordinal);
+        if (index < 0)
+        {
+            return string.Empty;
+        }
+
+        var start = index + marker.Length;
+        var end = start;
+        while (end < text.Length && text[end] is not (';' or ' ' or '\r' or '\n'))
+        {
+            end++;
+        }
+
+        return text[start..end];
     }
 
     private static void AssertBefore(IReadOnlyList<ImageRecord> records, string first, string second)

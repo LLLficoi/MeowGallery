@@ -21,9 +21,9 @@ public sealed record ImageExclusion(Guid SourceId, string RelativePath, long Exc
 /// relative original paths, transactional delta updates, online backup and schema tables
 /// prepared for future tags/search.
 /// </summary>
-public sealed class SqliteCatalogStore
+public sealed partial class SqliteCatalogStore
 {
-    public const int SchemaVersion = 10;
+    public const int SchemaVersion = 11;
     public const string AppVersion = "1.1.0";
 
     public string StoreRoot { get; }
@@ -98,7 +98,7 @@ public sealed class SqliteCatalogStore
             PRIMARY KEY(source_id, relative_path)
         );
         CREATE INDEX IF NOT EXISTS idx_exclusions_source ON exclusions(source_id);
-        """ + TagSchemaSql + AiQueueSchemaSql;
+        """ + TagSchemaSql + AiQueueSchemaSql + AlbumSchemaSql;
 
     private const string ExclusionsSchemaSql = """
         CREATE TABLE IF NOT EXISTS exclusions (
@@ -185,6 +185,46 @@ public sealed class SqliteCatalogStore
         );
         CREATE INDEX IF NOT EXISTS idx_ai_tag_run_images_image
             ON ai_tag_run_images(image_id);
+        """;
+
+    private const string AlbumSchemaSql = """
+        CREATE TABLE IF NOT EXISTS photo_albums (
+            album_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            created_utc_ticks INTEGER NOT NULL,
+            updated_utc_ticks INTEGER NOT NULL,
+            revision INTEGER NOT NULL CHECK(revision > 0),
+            cover_image_id TEXT REFERENCES images(image_id) ON DELETE SET NULL,
+            cover_source TEXT NOT NULL CHECK(cover_source IN ('fallback', 'ai', 'manual'))
+        );
+        CREATE TABLE IF NOT EXISTS photo_album_members (
+            album_id TEXT NOT NULL REFERENCES photo_albums(album_id) ON DELETE CASCADE,
+            image_id TEXT NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            position INTEGER NOT NULL CHECK(position >= 0),
+            PRIMARY KEY(album_id, image_id),
+            UNIQUE(album_id, position)
+        );
+        CREATE INDEX IF NOT EXISTS idx_photo_album_members_image
+            ON photo_album_members(image_id);
+        CREATE TABLE IF NOT EXISTS album_candidates (
+            candidate_id TEXT PRIMARY KEY,
+            scan_batch TEXT NOT NULL,
+            suggested_cover_image_id TEXT REFERENCES images(image_id) ON DELETE SET NULL,
+            has_ai_cover INTEGER NOT NULL DEFAULT 0 CHECK(has_ai_cover IN (0, 1)),
+            confidence REAL,
+            evidence TEXT NOT NULL DEFAULT '',
+            created_utc_ticks INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS album_candidate_members (
+            candidate_id TEXT NOT NULL REFERENCES album_candidates(candidate_id) ON DELETE CASCADE,
+            position INTEGER NOT NULL CHECK(position >= 0),
+            image_id TEXT NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            file_signature TEXT NOT NULL,
+            PRIMARY KEY(candidate_id, image_id),
+            UNIQUE(candidate_id, position)
+        );
+        CREATE INDEX IF NOT EXISTS idx_album_candidate_members_image
+            ON album_candidate_members(image_id);
         """;
 
     private const string ImageColumns =
@@ -389,10 +429,8 @@ public sealed class SqliteCatalogStore
             connection.BeginImmediate();
             try
             {
-                connection.ExecuteNonQuery("DELETE FROM image_tag_assignments");
-                connection.ExecuteNonQuery("DELETE FROM images");
-                connection.ExecuteNonQuery("DELETE FROM sources");
-
+                // Upsert before deleting so albums referencing retained ImageIds are never
+                // transiently cascaded away by a blanket DELETE FROM images.
                 using (var sourceCommand = connection.Prepare(UpsertSourceSql))
                 {
                     foreach (var source in snapshot.Sources)
@@ -412,6 +450,38 @@ public sealed class SqliteCatalogStore
                         imageCommand.Reset();
                     }
                 }
+
+                var keepImageIds = snapshot.Images.Select(i => i.ImageId).ToHashSet();
+                var keepSourceIds = snapshot.Sources.Select(s => s.SourceId).ToHashSet();
+                var existingImageIds = ReadGuidColumn(connection, "SELECT image_id FROM images");
+                var existingSourceIds = ReadGuidColumn(connection, "SELECT source_id FROM sources");
+                var removedImageIds = existingImageIds.Where(id => !keepImageIds.Contains(id)).ToList();
+                var removedSourceIds = existingSourceIds.Where(id => !keepSourceIds.Contains(id)).ToList();
+                var affectedAlbums = CollectAffectedAlbumIds(connection, removedImageIds, removedSourceIds);
+                var affectedCandidates = CollectAffectedCandidateIds(connection, removedImageIds, removedSourceIds);
+                DeleteCandidatesInTransaction(connection, affectedCandidates);
+
+                using (var deleteImage = connection.Prepare("DELETE FROM images WHERE image_id = ?"))
+                {
+                    foreach (var imageId in removedImageIds)
+                    {
+                        deleteImage.Bind(1, imageId.ToString("N"));
+                        deleteImage.Step();
+                        deleteImage.Reset();
+                    }
+                }
+
+                using (var deleteSource = connection.Prepare("DELETE FROM sources WHERE source_id = ?"))
+                {
+                    foreach (var sourceId in removedSourceIds)
+                    {
+                        deleteSource.Bind(1, sourceId.ToString("N"));
+                        deleteSource.Step();
+                        deleteSource.Reset();
+                    }
+                }
+
+                RepairAlbumsInTransaction(connection, affectedAlbums, now);
 
                 SetMeta(connection, "revision", newRevision.ToString(CultureInfo.InvariantCulture));
                 SetMeta(connection, "saved_at_utc_ticks", now.ToString(CultureInfo.InvariantCulture));
@@ -463,6 +533,10 @@ public sealed class SqliteCatalogStore
             connection.BeginImmediate();
             try
             {
+                var affectedAlbums = CollectAffectedAlbumIds(connection, removedImageIds, []);
+                var affectedCandidates = CollectAffectedCandidateIds(connection, removedImageIds, []);
+                DeleteCandidatesInTransaction(connection, affectedCandidates);
+
                 using (var deleteImage = connection.Prepare("DELETE FROM images WHERE image_id = ?"))
                 {
                     foreach (var imageId in removedImageIds)
@@ -470,16 +544,6 @@ public sealed class SqliteCatalogStore
                         deleteImage.Bind(1, imageId.ToString("N"));
                         deleteImage.Step();
                         deleteImage.Reset();
-                    }
-                }
-
-                using (var deleteSource = connection.Prepare("DELETE FROM sources WHERE source_id = ?"))
-                {
-                    foreach (var sourceId in removedSourceIds)
-                    {
-                        deleteSource.Bind(1, sourceId.ToString("N"));
-                        deleteSource.Step();
-                        deleteSource.Reset();
                     }
                 }
 
@@ -503,6 +567,25 @@ public sealed class SqliteCatalogStore
                         imageCommand.Reset();
                     }
                 }
+
+                // Re-home surviving images before evaluating cascades from removed sources.
+                if (removedSourceIds.Count > 0)
+                {
+                    affectedAlbums.AddRange(CollectAffectedAlbumIds(connection, [], removedSourceIds));
+                    DeleteCandidatesInTransaction(connection, CollectAffectedCandidateIds(connection, [], removedSourceIds));
+                }
+
+                using (var deleteSource = connection.Prepare("DELETE FROM sources WHERE source_id = ?"))
+                {
+                    foreach (var sourceId in removedSourceIds)
+                    {
+                        deleteSource.Bind(1, sourceId.ToString("N"));
+                        deleteSource.Step();
+                        deleteSource.Reset();
+                    }
+                }
+
+                RepairAlbumsInTransaction(connection, affectedAlbums.Distinct().ToArray(), nowUtcTicks);
 
                 if (addExclusions is { Count: > 0 })
                 {
@@ -1730,6 +1813,11 @@ public sealed class SqliteCatalogStore
                     CREATE INDEX IF NOT EXISTS idx_image_open_tags_type_value
                         ON image_open_tags(type_id, value);
                     """);
+            }
+
+            if (userVersion < 11)
+            {
+                connection.Execute(AlbumSchemaSql);
             }
 
             connection.ExecuteNonQuery("UPDATE meta SET value = ? WHERE key = 'schema_version'",

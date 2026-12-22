@@ -13,7 +13,7 @@ using PicViewer.Core.Storage;
 
 namespace PicViewer.ViewModels;
 
-public sealed class AppViewModel : ObservableObject, IDisposable
+public sealed partial class AppViewModel : ObservableObject, IDisposable
 {
     private const double CardWidth = 204;
     private const double CardGap = 14;
@@ -36,6 +36,26 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     private readonly Dictionary<int, HashSet<string>> _openTagFilters = new();
     private Dictionary<Guid, Dictionary<int, List<ImageTagAssignment>>> _tagAssignmentsByImage = new();
     private Dictionary<Guid, Dictionary<int, List<ImageOpenTagAssignment>>> _openTagAssignmentsByImage = new();
+    private readonly Dictionary<Guid, ImageRecord> _recordsById = new();
+    private readonly ObservableCollection<AlbumCardViewModel> _albumCards = new();
+    private readonly ObservableCollection<AlbumCandidateSummaryViewModel> _pendingCandidateCards = new();
+    private bool _isAlbumsContent;
+    private AlbumCardViewModel? _selectedAlbumCard;
+    private Guid? _openAlbumId;
+    private Guid? _reviewingCandidateId;
+    private AlbumCandidate? _reviewingCandidate;
+    private readonly List<Guid> _candidateDraftMembers = new();
+    private Guid _candidateDraftCover;
+    private CoverSource _candidateDraftCoverSource;
+    private string _albumRenameDraft = string.Empty;
+    private string? _lastGallerySelectedPath;
+    private AlbumDiscoveryService? _discoveryService;
+    private CancellationTokenSource? _discoveryCts;
+    private bool _isDiscoveryRunning;
+    private bool _isDiscoveryExecuting;
+    private bool _discoveryIndeterminate;
+    private string _discoveryStatusText = string.Empty;
+    private double _discoveryProgressValue;
     private readonly IAiCredentialStore _aiCredentialStore = new WindowsCredentialStore();
     private readonly AiLocalStateStore _aiLocalState = new();
     private readonly SemaphoreSlim _aiLifecycleGate = new(1, 1);
@@ -387,7 +407,150 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     public string BatchModeButtonText => _isBatchMode ? "退出批量" : "批量选择";
     public int BatchSelectedCount => _batchSelectedIds.Count;
     public bool HasBatchSelection => _batchSelectedIds.Count > 0;
+    public bool CanCreateAlbumFromSelection => _batchSelectedIds.Count >= 2;
+    public bool CanAddSelectionToAlbum => _batchSelectedIds.Count >= 1 && _library.Albums.Count > 0;
+    public bool CanRecognizeSelection => _batchSelectedIds.Count >= 2;
     public string BatchSelectionCountText => $"已选 {_batchSelectedIds.Count} 张";
+
+    public IReadOnlyList<AlbumCardViewModel> AlbumCards => _albumCards;
+    public IReadOnlyList<AlbumCandidateSummaryViewModel> PendingCandidates => _pendingCandidateCards;
+    public bool IsAlbumsContent
+    {
+        get => _isAlbumsContent;
+        set
+        {
+            if (value)
+            {
+                SetContentMode(true);
+            }
+        }
+    }
+
+    public bool IsGalleryContent
+    {
+        get => !_isAlbumsContent;
+        set
+        {
+            if (value)
+            {
+                SetContentMode(false);
+            }
+        }
+    }
+
+    public bool IsAlbumsHomeView => _isAlbumsContent && _openAlbumId is null && _reviewingCandidateId is null;
+    public bool IsAlbumOpen => _isAlbumsContent && _openAlbumId is not null && _reviewingCandidateId is null;
+    public bool IsCandidateReviewOpen => _isAlbumsContent && _reviewingCandidateId is not null;
+    public bool IsAlbumsEmptyVisible => IsAlbumsHomeView && _albumCards.Count == 0 &&
+                                        _pendingCandidateCards.Count == 0 && !IsScanning && !_isRelocating && !_hasStorageError;
+    public bool IsInspectorEmptyVisible => IsPhotoInspectorVisible && !HasSelection;
+    public bool IsPhotoDetailsVisible => IsPhotoInspectorVisible && HasSelection;
+    public bool CanMoveSelectedAlbumMemberUp =>
+        IsAlbumOpen && OpenAlbum is { } album2 && _selectedPhoto is { } p2 &&
+        album2.ImageIds.ToList().IndexOf(p2.Record.ImageId) > 0;
+    public bool CanMoveSelectedAlbumMemberDown =>
+        IsAlbumOpen && OpenAlbum is { } album2 && _selectedPhoto is { } p2 &&
+        album2.ImageIds.ToList().IndexOf(p2.Record.ImageId) is var idx && idx >= 0 &&
+        idx < album2.ImageIds.Length - 1;
+    public bool ShowPhotoGrid => !IsAlbumsHomeView && IsGridView;
+    public bool ShowPhotoList => !IsAlbumsHomeView && IsListView;
+    public bool ShowAlbumGrid => IsAlbumsHomeView && IsGridView;
+    public bool ShowAlbumList => IsAlbumsHomeView && IsListView;
+    public bool CanUseBatchMode => IsGalleryContent || IsAlbumOpen;
+    public AlbumCardViewModel? SelectedAlbumCard => _selectedAlbumCard;
+    public bool IsAlbumPreviewVisible => IsAlbumsHomeView && _selectedAlbumCard is not null;
+    public bool IsPhotoInspectorVisible => !IsAlbumPreviewVisible && !IsCandidateReviewOpen;
+    public string SelectedAlbumName => _selectedAlbumCard?.Name ?? string.Empty;
+    public string SelectedAlbumCountText => _selectedAlbumCard is null ? string.Empty
+        : _selectedAlbumCard.IsFiltered
+            ? $"当前筛选命中 {_selectedAlbumCard.MatchedCount} / 共 {_selectedAlbumCard.TotalCount} 张"
+            : $"共 {_selectedAlbumCard.TotalCount} 张";
+    public string SelectedAlbumCoverSourceLabel => _selectedAlbumCard?.CoverSourceLabel ?? string.Empty;
+    public bool HasAlbumFilteredMembers => _selectedAlbumCard?.IsFiltered == true;
+    public string OpenSelectedAlbumButtonText => HasAlbumFilteredMembers ? "查看整套" : "打开相册集";
+    public PhotoAlbum? OpenAlbum => _openAlbumId is { } id ? _library.FindAlbum(id) : null;
+    public bool IsSelectedPhotoAlbumMember =>
+        OpenAlbum is { } album && _selectedPhoto is { } photo && album.ImageIds.Contains(photo.Record.ImageId);
+    public bool IsSelectedPhotoAlbumCover =>
+        OpenAlbum is { } album && _selectedPhoto is { } photo && album.CoverImageId == photo.Record.ImageId;
+    public string OpenAlbumCountText => OpenAlbum is { } album ? $"{album.ImageIds.Length} 张" : string.Empty;
+    public string OpenAlbumCoverSourceLabel => OpenAlbum is { } album
+        ? $"{AlbumCardViewModel.FormatCoverSource(album.CoverSource)}（{CoverPropertyName(album.CoverSource)}）"
+        : string.Empty;
+    public string AlbumRenameDraft
+    {
+        get => _albumRenameDraft;
+        set => SetProperty(ref _albumRenameDraft, value);
+    }
+    public string PendingCandidatesButtonText => $"待确认 {_pendingCandidateCards.Count}";
+    public bool HasPendingCandidates => _pendingCandidateCards.Count > 0;
+    public bool IsCandidateReviewOpenInspector => IsCandidateReviewOpen;
+    public string CandidateReviewTitle => _reviewingCandidate is null ? string.Empty : "待确认套图";
+    public string CandidateReviewCountText => _candidateDraftMembers.Count == 0 ? string.Empty : $"{_candidateDraftMembers.Count} 张";
+    public string CandidateReviewConfidenceText => _reviewingCandidate is null
+        ? string.Empty
+        : $"置信度 {Math.Round(_reviewingCandidate.Confidence * 100)}%";
+    public string CandidateReviewEvidenceText => _reviewingCandidate is null
+        ? string.Empty
+        : _reviewingCandidate.Evidence.Length == 0
+            ? "模型未给出具体依据"
+            : string.Join(" · ", _reviewingCandidate.Evidence.Select(FormatEvidence));
+    public string CandidateReviewOverlapText
+    {
+        get
+        {
+            if (_reviewingCandidate is null)
+            {
+                return string.Empty;
+            }
+
+            var overlaps = _library.GetOverlappingAlbums(_reviewingCandidate.ImageIds);
+            return overlaps.Count == 0
+                ? "与现有相册集无重叠"
+                : "与现有相册集部分重叠：" + string.Join("、", overlaps.Take(4).Select(a => $"「{a.Name}」")) +
+                  (overlaps.Count > 4 ? $" 等 {overlaps.Count} 个" : string.Empty);
+        }
+    }
+    public string CandidateReviewCoverLabel => _candidateDraftCoverSource switch
+    {
+        CoverSource.Manual => "人工选择的封面",
+        CoverSource.AI => "AI 建议封面",
+        _ => "临时封面（未完成 AI 选封）"
+    };
+    public bool CanSetSelectedCandidateCover =>
+        IsCandidateReviewOpen && _selectedPhoto is { } selectedCandidatePhoto &&
+        _candidateDraftMembers.Contains(selectedCandidatePhoto.Record.ImageId);
+    public bool CanRemoveSelectedCandidateMember =>
+        IsCandidateReviewOpen && _candidateDraftMembers.Count > AlbumRules.MinimumMembers && HasSelection;
+    public bool CanMoveSelectedCandidateMemberUp =>
+        IsCandidateReviewOpen && SelectedCandidateMemberIndex > 0;
+    public bool CanMoveSelectedCandidateMemberDown =>
+        IsCandidateReviewOpen && SelectedCandidateMemberIndex >= 0 &&
+        SelectedCandidateMemberIndex < _candidateDraftMembers.Count - 1;
+    private int SelectedCandidateMemberIndex => _selectedPhoto is null
+        ? -1
+        : _candidateDraftMembers.IndexOf(_selectedPhoto.Record.ImageId);
+
+    public bool IsDiscoveryRunning
+    {
+        get => _isDiscoveryRunning;
+        private set => SetProperty(ref _isDiscoveryRunning, value);
+    }
+
+    public string DiscoveryStatusText
+    {
+        get => _discoveryStatusText;
+        private set => SetProperty(ref _discoveryStatusText, value);
+    }
+
+    public double DiscoveryProgressValue
+    {
+        get => _discoveryProgressValue;
+        private set => SetProperty(ref _discoveryProgressValue, value);
+    }
+
+    public bool HasDiscoveryProgress => _isDiscoveryRunning && !_discoveryIndeterminate;
+    public bool IsDiscoveryIndeterminate => _isDiscoveryRunning && _discoveryIndeterminate;
 
     public IReadOnlyList<PhotoItemViewModel> Photos => _displayPhotos;
     public IReadOnlyList<PhotoRowViewModel> Rows => _rows;
@@ -480,6 +643,8 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             }
 
             CancelBackgroundCheck();
+            CancelAlbumDiscoveryInternal(resetImmediately: true);
+            DisposeDiscoveryService();
             await StopAiQueueCoreAsync().ConfigureAwait(true);
             DetachLibrary(_library);
             _library = new LibraryService(_paths, new WindowsPropertyMetadataReader());
@@ -564,7 +729,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                     return;
                 }
 
-                _dispatcher.BeginInvoke(new Action(async () =>
+                _ = _dispatcher.BeginInvoke(new Action(async () =>
                 {
                     if (cts.IsCancellationRequested || _disposed)
                     {
@@ -652,6 +817,8 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         SaveSettingsSafe();
 
         CancelBackgroundCheck();
+        CancelAlbumDiscoveryInternal(resetImmediately: true);
+        DisposeDiscoveryService();
         StopAiQueue();
         _lifetimeCts.Cancel();
         _previewCts?.Cancel();
@@ -774,7 +941,10 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         _paths.ApplyBootstrap(newBootstrap, targetRoot);
 
         CancelBackgroundCheck();
+        CancelAlbumDiscoveryInternal(resetImmediately: true);
+        DisposeDiscoveryService();
         await StopAiQueueCoreAsync().ConfigureAwait(true);
+        ExitBatchMode();
         DetachLibrary(_library);
         var newLibrary = new LibraryService(_paths, new WindowsPropertyMetadataReader());
         newLibrary.ProgressChanged += OnLibraryProgress;
@@ -1069,6 +1239,12 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     {
         var previousSelectionPath = preferredSelectionPath ?? _selectedPhoto?.Record.FilePath;
         _records = _library.Images.ToList();
+        _recordsById.Clear();
+        foreach (var record in _records)
+        {
+            _recordsById[record.ImageId] = record;
+        }
+
         LoadTagAssignmentsFromLibrary();
         RebuildTagFilters();
 
@@ -1094,9 +1270,11 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         SyncBatchSelectionAfterRefresh();
         OnPropertyChanged(nameof(IndexSummary));
         RefreshSourceFilters();
+        RefreshAlbumViews(selectFirstIfNeeded: _isAlbumsContent && _openAlbumId is null && _reviewingCandidateId is null);
         RebuildProjection(previousSelectionPath);
         RefreshSelectedPhotoTags();
         NotifyEmptyState();
+        NotifyContentState();
     }
 
     private void LoadTagAssignmentsFromLibrary()
@@ -1649,8 +1827,10 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         }
 
         OnPropertyChanged(nameof(HasActiveTagFilters));
+        RefreshAlbumViews();
         RebuildProjection();
         NotifyEmptyState();
+        NotifyContentState();
     }
 
     public void ClearTagFilters()
@@ -1669,8 +1849,10 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         }
 
         OnPropertyChanged(nameof(HasActiveTagFilters));
+        RefreshAlbumViews();
         RebuildProjection();
         NotifyEmptyState();
+        NotifyContentState();
     }
 
     public async Task<TagLibraryUpdateResult?> ApplyTagLibraryAsync(TagLibrary draft, string? explicitVersion = null)
@@ -2407,6 +2589,11 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         {
             var restart = UseBuiltinApiForProfile(profile) ||
                           action is AiProfileAction.Activate or AiProfileAction.ActivatePaused;
+            if (restart)
+            {
+                CancelAlbumDiscoveryInternal(resetImmediately: false);
+            }
+
             if (restart && _aiWorkerHost is { } host)
             {
                 // Stop network activity before exposing the replacement credential. Keep the
@@ -2460,6 +2647,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
 
     public async Task<AiOperationResult> EnableDshAsync()
     {
+        CancelAlbumDiscoveryInternal(resetImmediately: false);
         var oldEngine = _settings.AiTaggingEngine;
         _settings.AiTaggingEngine = AiEngines.DshCli;
         try
@@ -2721,6 +2909,9 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     {
         OnPropertyChanged(nameof(BatchSelectedCount));
         OnPropertyChanged(nameof(HasBatchSelection));
+        OnPropertyChanged(nameof(CanCreateAlbumFromSelection));
+        OnPropertyChanged(nameof(CanAddSelectionToAlbum));
+        OnPropertyChanged(nameof(CanRecognizeSelection));
         OnPropertyChanged(nameof(BatchSelectionCountText));
     }
 
@@ -2852,28 +3043,25 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         _selectedSourcePath = path;
         _settings.SelectedSource = path;
         RefreshSourceSelection();
+        RefreshAlbumViews();
         RebuildProjection();
         NotifyEmptyState();
+        NotifyContentState();
         SaveSettingsSafe();
     }
 
     private void RebuildProjection(string? preferredSelectionPath = null)
     {
-        var filtered = new List<ImageRecord>(_records.Count);
-        LibrarySource? selectedSource = null;
-        if (_selectedSourcePath is not null)
+        if (_isAlbumsContent)
         {
-            selectedSource = _library.SourceRecords.FirstOrDefault(s =>
-                string.Equals(s.RootPath, _selectedSourcePath, StringComparison.OrdinalIgnoreCase));
+            RebuildAlbumProjection(preferredSelectionPath);
+            return;
         }
 
+        var filtered = new List<ImageRecord>(_records.Count);
         foreach (var record in _records)
         {
-            var inSource = _selectedSourcePath is null ||
-                           (selectedSource is not null
-                               ? IsRecordInSource(record, selectedSource)
-                               : PathUtility.IsUnder(record.FilePath, _selectedSourcePath));
-            if (inSource && MatchesTagFilters(record))
+            if (MatchesGalleryFilters(record))
             {
                 filtered.Add(record);
             }
@@ -2916,6 +3104,21 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsEmptyVisible));
         OnPropertyChanged(nameof(ScopeTitle));
         OnPropertyChanged(nameof(ScopeSubtitle));
+    }
+
+    private bool MatchesGalleryFilters(ImageRecord record)
+    {
+        var inSource = true;
+        if (_selectedSourcePath is { } sourcePath)
+        {
+            var selectedSource = _library.SourceRecords.FirstOrDefault(s =>
+                string.Equals(s.RootPath, _selectedSourcePath, StringComparison.OrdinalIgnoreCase));
+            inSource = selectedSource is not null
+                ? IsRecordInSource(record, selectedSource)
+                : PathUtility.IsUnder(record.FilePath, sourcePath);
+        }
+
+        return inSource && MatchesTagFilters(record);
     }
 
     private void BuildRows()
@@ -2975,6 +3178,13 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(EmptyDescription));
         OnPropertyChanged(nameof(EmptyActionText));
         OnPropertyChanged(nameof(ShowEmptyAction));
+        OnPropertyChanged(nameof(IsAlbumsEmptyVisible));
+        OnPropertyChanged(nameof(IsInspectorEmptyVisible));
+        OnPropertyChanged(nameof(ShowPhotoGrid));
+        OnPropertyChanged(nameof(ShowPhotoList));
+        OnPropertyChanged(nameof(ShowAlbumGrid));
+        OnPropertyChanged(nameof(ShowAlbumList));
+        OnPropertyChanged(nameof(CanUseBatchMode));
         OnPropertyChanged(nameof(ScopeTitle));
         OnPropertyChanged(nameof(ScopeSubtitle));
         OnPropertyChanged(nameof(IndexSummary));
@@ -2983,7 +3193,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
 
     public bool HasPhotos => _displayPhotos.Count > 0;
     public bool HasSelection => _selectedPhoto is not null;
-    public bool IsEmptyVisible => !HasPhotos && !IsScanning && !_isRelocating && !_hasStorageError;
+    public bool IsEmptyVisible => !_isAlbumsContent && !HasPhotos && !IsScanning && !_isRelocating && !_hasStorageError;
     public bool IsLibraryEmpty => !_hasStorageError && _records.Count == 0 && _library.Sources.Count == 0;
     public bool ShowEmptyAction => !HasPhotos && !_hasStorageError;
     public string EmptyActionText => _library.Sources.Count == 0 ? "选择照片文件夹" : "添加其他文件夹或图片";
@@ -3016,14 +3226,53 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         }
     }
 
-    public string ScopeTitle => _selectedSourcePath is null
-        ? "全部图片"
-        : PathUtility.FolderDisplayName(_selectedSourcePath);
+    public string ScopeTitle
+    {
+        get
+        {
+            if (_isAlbumsContent)
+            {
+                if (_reviewingCandidateId is not null)
+                {
+                    return "待确认套图";
+                }
+
+                if (OpenAlbum is { } openAlbum)
+                {
+                    return openAlbum.Name;
+                }
+
+                return "我的相册集";
+            }
+
+            return _selectedSourcePath is null
+                ? "全部图片"
+                : PathUtility.FolderDisplayName(_selectedSourcePath);
+        }
+    }
 
     public string ScopeSubtitle
     {
         get
         {
+            if (_isAlbumsContent)
+            {
+                if (_reviewingCandidateId is not null)
+                {
+                    return $"{_candidateDraftMembers.Count} 张候选成员 · 人工调整后确认建集或忽略";
+                }
+
+                if (OpenAlbum is { } openAlbum)
+                {
+                    return $"{openAlbum.ImageIds.Length} 张 · {AlbumCardViewModel.FormatCoverSource(openAlbum.CoverSource)} · 修订 {openAlbum.Revision}";
+                }
+
+                var pending = _pendingCandidateCards.Count > 0 ? $" · 待确认 {_pendingCandidateCards.Count} 套" : string.Empty;
+                return _albumCards.Count == 0
+                    ? "批量手建相册集，或识别套图后在这里复核" + pending
+                    : $"共 {_albumCards.Count} 个相册集 · 最近编辑优先{pending}";
+            }
+
             if (_selectedSourcePath is null)
             {
                 return _records.Count == 0
@@ -3150,6 +3399,11 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         _settings.ViewMode = mode;
         OnPropertyChanged(nameof(IsGridView));
         OnPropertyChanged(nameof(IsListView));
+        OnPropertyChanged(nameof(ShowPhotoGrid));
+        OnPropertyChanged(nameof(ShowPhotoList));
+        OnPropertyChanged(nameof(ShowAlbumGrid));
+        OnPropertyChanged(nameof(ShowAlbumList));
+        OnPropertyChanged(nameof(CanUseBatchMode));
         SaveSettingsSafe();
     }
 
@@ -3186,6 +3440,21 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(SelectedPhoto));
         OnPropertyChanged(nameof(HasSelection));
         OnPropertyChanged(nameof(SelectedIndexDisplay));
+        if (!_isAlbumsContent && photo is not null)
+        {
+            _lastGallerySelectedPath = photo.Record.FilePath;
+        }
+
+        OnPropertyChanged(nameof(IsSelectedPhotoAlbumMember));
+        OnPropertyChanged(nameof(IsSelectedPhotoAlbumCover));
+        OnPropertyChanged(nameof(IsInspectorEmptyVisible));
+        OnPropertyChanged(nameof(IsPhotoDetailsVisible));
+        OnPropertyChanged(nameof(CanMoveSelectedAlbumMemberUp));
+        OnPropertyChanged(nameof(CanMoveSelectedAlbumMemberDown));
+        OnPropertyChanged(nameof(CanSetSelectedCandidateCover));
+        OnPropertyChanged(nameof(CanRemoveSelectedCandidateMember));
+        OnPropertyChanged(nameof(CanMoveSelectedCandidateMemberUp));
+        OnPropertyChanged(nameof(CanMoveSelectedCandidateMemberDown));
         RefreshSelectedPhotoTags();
 
         StartPreviewLoad(photo);
@@ -3449,6 +3718,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(CanScan));
                 OnPropertyChanged(nameof(HasScanProgress));
                 OnPropertyChanged(nameof(IsEmptyVisible));
+                OnPropertyChanged(nameof(IsAlbumsEmptyVisible));
             }
         }
     }
@@ -3691,7 +3961,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         }
     }
 
-    public async Task RemoveSourceAsync(string path)
+    public async Task RemoveSourceAsync(string path, Func<string, bool> confirmRemoval)
     {
         if (!CanScan)
         {
@@ -3700,7 +3970,10 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         }
 
         await RunScanAsync(
-            token => _library.RemoveSourceAndScanAsync(path, token),
+            token => _library.RemoveSourceAndScanAsync(path, token, ids =>
+                _dispatcher.InvokeAsync(() => confirmRemoval(
+                    $"确定从图库移除以下来源吗？\n\n{path}\n\n将移除 {ids.Count} 张照片的索引，原文件会保留。" +
+                    BuildAlbumRemovalImpact(ids)), DispatcherPriority.Normal, token).Task),
             showSummary: true);
     }
 
