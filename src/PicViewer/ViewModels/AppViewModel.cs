@@ -36,14 +36,16 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     private readonly Dictionary<int, HashSet<string>> _openTagFilters = new();
     private Dictionary<Guid, Dictionary<int, List<ImageTagAssignment>>> _tagAssignmentsByImage = new();
     private Dictionary<Guid, Dictionary<int, List<ImageOpenTagAssignment>>> _openTagAssignmentsByImage = new();
+    private readonly IAiCredentialStore _aiCredentialStore = new WindowsCredentialStore();
+    private readonly AiLocalStateStore _aiLocalState = new();
+    private readonly SemaphoreSlim _aiLifecycleGate = new(1, 1);
+    private AiWorkerHost? _aiWorkerHost;
     private AiTagQueueService? _aiQueue;
-    private IAiTaggingWorker? _aiWorker;
-    private CancellationTokenSource? _aiPollCts;
     private bool _isAiQueuePolling;
-    private bool _isAiWorkerProcessing;
     private HashSet<Guid> _aiQueuedImageIds = new();
     private string _aiQueueStatusText = "AI 标签队列：空闲";
     private string _dshCliStatusText = "AI worker：未检测";
+    private string _aiCredentialStatusText = "本机 Key：未检测";
     private readonly HashSet<Guid> _batchSelectedIds = new();
     private bool _isBatchMode;
 
@@ -98,7 +100,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         _paths = paths;
         _settings = settings;
         _dispatcher = Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
-        _settingsStore = new SettingsStore(paths);
+        _settingsStore = new SettingsStore(paths, _aiCredentialStore);
 
         _sortField = Enum.IsDefined(settings.SortField) ? settings.SortField : PhotoSortField.ModifiedDate;
         _sortDescending = settings.SortDescending;
@@ -123,7 +125,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     {
         new BatchActionViewModel(
             "update-ai-tags", "更新 AI 标签", "\uE72C", false,
-            "将由本机 DSH CLI 自动处理这 {0} 张图片并更新标签。\n\n人工 · Override 的类型不会被修改；未标注/旧 AI 类型会被更新。\n\n继续？"),
+            "更新选中的 {0} 张图片的 AI 标签（人工 · Override 保持不变）。"),
         new BatchActionViewModel(
             "delete-from-library", "从图库删除", "\uE74D", true,
             "仅从图库删除这 {0} 张图片，不会删除或修改原文件。\n\n来自文件夹来源的图片之后 F5 校对不会恢复（写入排除记录）；单文件来源会一并移除。\n\n继续？")
@@ -150,29 +152,151 @@ public sealed class AppViewModel : ObservableObject, IDisposable
     }
 
     public bool UseDeepSeekResearchWorker =>
-        string.Equals(_settings.AiTaggingEngine, DeepSeekApiTagWorker.EngineName, StringComparison.OrdinalIgnoreCase);
+        string.Equals(_settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase);
 
-    public string AiDeepSeekApiKeyForEditing => _settings.AiDeepSeekApiKey;
+    public bool UseDshCliWorker =>
+        string.Equals(_settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase);
 
-    public string AiDeepSeekApiKeyStatus =>
-        string.IsNullOrWhiteSpace(DeepSeekApiTagWorker.ResolveApiKey(_settings))
-            ? "DeepSeek API Key：未配置"
-            : "DeepSeek API Key：已配置";
+    public string CurrentAiEngine => _settings.AiTaggingEngine;
 
-    /// <summary>
-    /// Save AI worker selection/API key from the settings window and restart the queue worker.
-    /// The API key is stored locally in Data/settings.json and never written to logs or the repo.
-    /// </summary>
-    public async Task ApplyAiSettingsAsync(bool useDeepSeekResearchWorker, string? apiKey)
+    public AiConnectionProfile? ActiveAiProfileSnapshot => _settings.GetActiveAiProfile()?.Clone();
+
+    public IReadOnlyList<AiConnectionProfile> AiProfilesSnapshot =>
+        _settings.AiProfiles.Select(p => p.Clone()).ToList();
+
+    public string AiCredentialStatusText
     {
-        var engine = useDeepSeekResearchWorker ? DeepSeekApiTagWorker.EngineName : "dsh-cli";
-        _settings.AiTaggingEngine = engine;
-        _settings.AiDeepSeekApiKey = (apiKey ?? string.Empty).Trim();
-        SaveSettingsSafe();
+        get => _aiCredentialStatusText;
+        private set => SetProperty(ref _aiCredentialStatusText, value);
+    }
+
+    public string AiEngineSummaryText
+    {
+        get
+        {
+            if (string.Equals(_settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase))
+            {
+                return $"当前引擎：DSH CLI（兼容模式）· 模型 {_settings.AiDshModel}。将读取当前 DSH 登录；" +
+                       "不会读取或发送其他 AI 连接的本机 Key。";
+            }
+
+            if (!string.Equals(_settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase))
+            {
+                return $"未知 AI 引擎“{_settings.AiTaggingEngine}”，等待在模型连接中选择；队列保持等待，不会自动发送。";
+            }
+
+            var profile = _settings.GetActiveAiProfile();
+            if (profile is null)
+            {
+                return "内置 API：尚未选择模型连接。请点击「管理模型连接…」新建连接。";
+            }
+
+            return $"当前引擎：内置 API · {profile.Name} · {AiProfileRules.AdapterDisplayName(profile.Adapter)} · " +
+                   $"{AiTagScope.BuildUploadDescription(profile)}";
+        }
+    }
+
+    public string AiMigrationWarning
+    {
+        get
+        {
+            if (_settings.AiMigrationPending || _settings.AiMigrationNeedsCustomEndpointConfirmation ||
+                _settings.AiMigrationConflict)
+            {
+                return _settings.AiMigrationError ??
+                       "旧版 DeepSeek API Key 迁移尚未完成；旧设置文件可能仍含明文 Key，AI 任务不会启动。";
+            }
+
+            return string.Empty;
+        }
+    }
+
+    public bool HasAiMigrationWarning => !string.IsNullOrEmpty(AiMigrationWarning);
+    public bool DshCredentialCopyExists => DshCredentialCopyService.HasAppPrivateCopy(_paths.StoreRoot);
+    public string DshCredentialCopyWarning => DshCredentialCopyExists
+        ? "在便携数据目录发现旧版 DSH 应用私有凭据副本（ai-bridge/dsh-cli/home/.credentials.yaml）；" +
+          "便携目录可能仍包含旧登录信息。可仅清理这个应用副本，不会触碰你原有的 DSH_HOME。"
+        : string.Empty;
+
+    public string AiAutoTagHint =>
+        "开启后只对首次进入图库的新图片生成 AI 任务；已有图片不会自动重跑，可用右侧“批量选择”或单张右键“更新 AI 标签”。" +
+        "当前方式：" + (string.Equals(_settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase)
+            ? (ActiveAiProfileSnapshot is { } p
+                ? AiProfileRules.AdapterDisplayName(p.Adapter) + "（" + AiProfileRules.ModeDisplayName(p.Mode) +
+                  "，发送到 " + (Uri.TryCreate(p.BaseUrl, UriKind.Absolute, out var u) ? u.Authority : p.BaseUrl) + "）"
+                : "内置 API（未选择连接）")
+            : AiEngineSummaryText) +
+        "。人工 · Override 的类型永远不被覆盖；关闭开关会取消尚未处理的自动导入任务。";
+
+    public string BuildAiSubmissionConfirmation(int imageCount, string fileName)
+    {
+        var target = string.Equals(_settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase)
+            ? "本机 DSH CLI 兼容 worker（使用当前 DSH 登录的模型）"
+            : ActiveAiProfileSnapshot is { } p
+                ? $"内置 API「{p.Name}」（{AiProfileRules.ModeDisplayName(p.Mode)}，" +
+                  $"{AiTagScope.BuildUploadDescription(p)}）"
+                : "内置 API（尚未选择模型连接）";
+        return $"提交“{fileName}”给 AI 更新标签（共 1 张）。\n\n" +
+               "只有未被人工 Override 的目标类型会被更新；人工 · Override 的类型不会改变（包括人工选择的“无”）。\n" +
+               $"任务目标：{target}。\n" +
+               "仅发送缩放后的 JPEG、任务标识与所需类型定义；原图不会被修改。\n\n继续？";
+    }
+
+    public string BuildAiBatchConfirmation(int imageCount)
+    {
+        var target = string.Equals(_settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase)
+            ? "本机 DSH CLI（兼容模式，每任务最多 4 张）"
+            : ActiveAiProfileSnapshot is { } p
+                ? $"内置 API「{p.Name}」（{AiProfileRules.ModeDisplayName(p.Mode)}，每图一次请求，" +
+                  $"{AiTagScope.BuildUploadDescription(p)}）"
+                : "内置 API（尚未选择模型连接）";
+        return $"提交选中的 {imageCount} 张图片给 AI 更新标签。\n\n" +
+               "只有未被人工 Override 的目标类型会被更新；人工 · Override 的类型不会改变。\n" +
+               $"任务目标：{target}。\n继续？";
+    }
+
+    private AppSettings CreateAiSettingsSnapshot()
+    {
+        var snapshot = new AppSettings
+        {
+            AiSettingsVersion = _settings.AiSettingsVersion,
+            AiTaggingEngine = _settings.AiTaggingEngine,
+            ActiveAiProfileId = _settings.ActiveAiProfileId,
+            AiProfiles = _settings.AiProfiles.Select(p => p.Clone()).ToList(),
+            AiDshExecutable = _settings.AiDshExecutable,
+            AiDshInstallDirectory = _settings.AiDshInstallDirectory,
+            AiDshHome = _settings.AiDshHome,
+            AiDshProvider = _settings.AiDshProvider,
+            AiDshModel = _settings.AiDshModel,
+            AiDshReasoningEffort = _settings.AiDshReasoningEffort,
+            AiDshTimeoutSeconds = _settings.AiDshTimeoutSeconds,
+            AiDshUseStoredAuth = _settings.AiDshUseStoredAuth,
+            AiMigrationPending = _settings.AiMigrationPending,
+            AiMigrationNeedsCustomEndpointConfirmation = _settings.AiMigrationNeedsCustomEndpointConfirmation,
+            AiMigrationConflict = _settings.AiMigrationConflict,
+            AiMigrationError = _settings.AiMigrationError,
+            AiMigrationCustomEndpoint = _settings.AiMigrationCustomEndpoint
+        };
+        return snapshot;
+    }
+
+    private void NotifyAiProperties()
+    {
         OnPropertyChanged(nameof(UseDeepSeekResearchWorker));
-        OnPropertyChanged(nameof(AiDeepSeekApiKeyForEditing));
-        OnPropertyChanged(nameof(AiDeepSeekApiKeyStatus));
-        await InitializeAiQueueAsync();
+        OnPropertyChanged(nameof(UseDshCliWorker));
+        OnPropertyChanged(nameof(CurrentAiEngine));
+        OnPropertyChanged(nameof(ActiveAiProfileSnapshot));
+        OnPropertyChanged(nameof(AiProfilesSnapshot));
+        OnPropertyChanged(nameof(AiCredentialStatusText));
+        OnPropertyChanged(nameof(AiEngineSummaryText));
+        OnPropertyChanged(nameof(AiMigrationWarning));
+        OnPropertyChanged(nameof(HasAiMigrationWarning));
+        OnPropertyChanged(nameof(DshCredentialCopyExists));
+        OnPropertyChanged(nameof(DshCredentialCopyWarning));
+        OnPropertyChanged(nameof(AiAutoTagHint));
+        OnPropertyChanged(nameof(DshCliStatusText));
+        OnPropertyChanged(nameof(AiQueueStatusText));
+        OnPropertyChanged(nameof(SelectedPhotoAiPending));
     }
 
     /// <summary>
@@ -356,7 +480,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             }
 
             CancelBackgroundCheck();
-            StopAiQueue();
+            await StopAiQueueCoreAsync().ConfigureAwait(true);
             DetachLibrary(_library);
             _library = new LibraryService(_paths, new WindowsPropertyMetadataReader());
             _library.ProgressChanged += OnLibraryProgress;
@@ -377,7 +501,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             catch (Exception ex) when (ex is LibraryStorageException or IOException or UnauthorizedAccessException or InvalidDataException or SqliteException)
             {
                 _isStorageReady = false;
-                StopAiQueue();
+                await StopAiQueueCoreAsync().ConfigureAwait(true);
                 SetStorageError(ex);
                 NotifyEmptyState();
             }
@@ -650,7 +774,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         _paths.ApplyBootstrap(newBootstrap, targetRoot);
 
         CancelBackgroundCheck();
-        StopAiQueue();
+        await StopAiQueueCoreAsync().ConfigureAwait(true);
         DetachLibrary(_library);
         var newLibrary = new LibraryService(_paths, new WindowsPropertyMetadataReader());
         newLibrary.ProgressChanged += OnLibraryProgress;
@@ -680,7 +804,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             {
                 _library = newLibrary;
                 _isStorageReady = false;
-                StopAiQueue();
+                await StopAiQueueCoreAsync().ConfigureAwait(true);
                 SetStorageError(ex);
             }
 
@@ -932,7 +1056,7 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         {
             _settingsStore.Save(_settings);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
         }
     }
@@ -1803,7 +1927,20 @@ public sealed class AppViewModel : ObservableObject, IDisposable
 
     private async Task InitializeAiQueueAsync()
     {
-        StopAiQueue();
+        await _aiLifecycleGate.WaitAsync();
+        try
+        {
+            await StopAiQueueCoreAsync();
+            await StartAiQueueCoreAsync();
+        }
+        finally
+        {
+            _aiLifecycleGate.Release();
+        }
+    }
+
+    private async Task StartAiQueueCoreAsync()
+    {
         if (_disposed || !_isStorageReady)
         {
             return;
@@ -1812,162 +1949,189 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         try
         {
             var queue = new AiTagQueueService(_paths, _library);
-            await queue.InitializeAsync(_lifetimeCts.Token);
+            await queue.InitializeAsync(_lifetimeCts.Token).ConfigureAwait(true);
             _aiQueue = queue;
-            IAiTaggingWorker worker = UseDeepSeekResearchWorker
-                ? new DeepSeekApiTagWorker(queue, _settings, _library)
-                : new DshCliTagWorker(queue, _settings);
-            _aiWorker = worker;
-            DshCliStatusText = worker.DisplayStatus;
+            // Existing inbox results are applied without any network access or API key.
+            await PollAiQueueOnceAsync(queue, _lifetimeCts.Token).ConfigureAwait(true);
+            if (_disposed)
+            {
+                return;
+            }
+
+            var host = new AiWorkerHost();
+            var snapshot = CreateAiSettingsSnapshot();
+            host.StateChanged += OnAiHostStateChanged;
+            host.PollCompleted += OnAiHostPollCompleted;
+            host.OutcomeObserved += OnAiHostOutcomeObserved;
+            _aiWorkerHost = host;
+            await host.StartAsync(
+                    queue,
+                    q => CreateAiTaggingWorker(q, snapshot),
+                    _lifetimeCts.Token)
+                .ConfigureAwait(true);
+            RefreshAiWorkerStatus();
             RefreshAiQueueVisualState();
-            await PollAiQueueOnceAsync(queue, _lifetimeCts.Token);
-            var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
-            _aiPollCts = cts;
-            _ = RunAiQueuePollLoopAsync(queue, cts.Token);
-            _ = RunAiDshWorkerLoopAsync(queue, worker, cts.Token);
+            NotifyAiProperties();
         }
         catch (OperationCanceledException)
         {
         }
         catch (Exception)
         {
-            _aiQueue = null;
-            _aiWorker = null;
+            await StopAiQueueCoreAsync().ConfigureAwait(true);
             AiQueueStatusText = "AI 标签队列：不可用";
             DshCliStatusText = "AI worker：未就绪";
+            AiCredentialStatusText = ComputeAiCredentialStatus(null);
             OnPropertyChanged(nameof(SelectedPhotoAiPending));
         }
     }
 
-    private void StopAiQueue()
+    private IAiTaggingWorker CreateAiTaggingWorker(AiTagQueueService queue, AppSettings snapshot)
     {
-        var cts = _aiPollCts;
-        _aiPollCts = null;
-        if (cts is not null)
+        if (snapshot.AiMigrationPending || snapshot.AiMigrationNeedsCustomEndpointConfirmation)
         {
-            try
+            return new UnavailableAiTaggingWorker(
+                "旧版 AI 凭据迁移尚未完成，API 任务保持等待；请在设置 → 标签与 AI → 模型连接中完成迁移。");
+        }
+
+        if (string.Equals(snapshot.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase))
+        {
+            return new DshCliTagWorker(queue, snapshot);
+        }
+
+        if (string.Equals(snapshot.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase))
+        {
+            return new BuiltinApiTagWorker(
+                queue, _library, snapshot, null, _aiCredentialStore, _aiLocalState);
+        }
+
+        return new UnavailableAiTaggingWorker(
+            $"未知 AI 引擎“{snapshot.AiTaggingEngine}”，等待在模型连接中选择；不会自动发送任务。");
+    }
+
+    private void OnAiHostStateChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        RefreshAiWorkerStatus();
+        RefreshAiQueueVisualState();
+    }
+
+    private void OnAiHostPollCompleted(AiTagPollResult result)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        HandleAiPollResult(result);
+    }
+
+    private void OnAiHostOutcomeObserved(AiTagWorkerOutcome outcome)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        RefreshAiWorkerStatus();
+        RefreshAiQueueVisualState();
+        if (outcome.Success)
+        {
+            return;
+        }
+
+        if (outcome.Paused)
+        {
+            var message = string.IsNullOrWhiteSpace(outcome.Error) ? "等待凭据" : outcome.Error;
+            if (message.Length > 160)
             {
-                cts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
+                message = message[..160] + "…";
             }
 
-            cts.Dispose();
+            ShowToast("AI 连接已暂停（任务保持 queued）：" + message);
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(outcome.Error))
+        {
+            var message = outcome.Error.Length > 220 ? outcome.Error[..220] + "…" : outcome.Error;
+            ShowToast(message.StartsWith("AI ", StringComparison.Ordinal) ? message : "AI 标签处理失败：" + message);
+        }
+    }
+
+    private void HandleAiPollResult(AiTagPollResult result)
+    {
+        RefreshAiWorkerStatus();
+        RefreshAiQueueVisualState();
+        if (result.AppliedThisPoll > 0)
+        {
+            var preferredPath = _selectedPhoto?.Record.FilePath;
+            RefreshFromLibrary(preferredPath);
+            NotifyEmptyState();
+            ShowToast($"AI 标签已更新 · {result.AppliedThisPoll} 个任务已应用（人工 Override 保持不变）");
+        }
+        else if (result.FailedThisPoll > 0)
+        {
+            ShowToast($"AI 标签结果有 {result.FailedThisPoll} 个任务校验失败，已归档");
+        }
+    }
+
+    private async Task StopAiQueueCoreAsync()
+    {
+        var host = _aiWorkerHost;
+        _aiWorkerHost = null;
+        if (host is not null)
+        {
+            host.StateChanged -= OnAiHostStateChanged;
+            host.PollCompleted -= OnAiHostPollCompleted;
+            host.OutcomeObserved -= OnAiHostOutcomeObserved;
+            try
+            {
+                await host.DisposeAsync().ConfigureAwait(true);
+            }
+            catch (Exception)
+            {
+            }
         }
 
         _aiQueue = null;
-        _aiWorker = null;
         _isAiQueuePolling = false;
-        _isAiWorkerProcessing = false;
         _aiQueuedImageIds.Clear();
         AiQueueStatusText = "AI 标签队列：空闲";
         DshCliStatusText = "AI worker：未检测";
+        _aiCredentialStatusText = ComputeAiCredentialStatus(_settings.GetActiveAiProfile());
         OnPropertyChanged(nameof(SelectedPhotoAiPending));
     }
 
-    private async Task RunAiQueuePollLoopAsync(AiTagQueueService queue, CancellationToken cancellationToken)
+    private void StopAiQueue()
     {
-        try
+        var host = _aiWorkerHost;
+        _aiWorkerHost = null;
+        if (host is not null)
         {
-            while (!cancellationToken.IsCancellationRequested)
+            host.StateChanged -= OnAiHostStateChanged;
+            host.PollCompleted -= OnAiHostPollCompleted;
+            host.OutcomeObserved -= OnAiHostOutcomeObserved;
+            try
             {
-                await Task.Delay(2000, cancellationToken);
-                await PollAiQueueOnceAsync(queue, cancellationToken);
+                host.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+            catch (Exception)
+            {
             }
         }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception)
-        {
-        }
-    }
 
-    private async Task RunAiDshWorkerLoopAsync(
-        AiTagQueueService queue,
-        IAiTaggingWorker worker,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            while (!cancellationToken.IsCancellationRequested)
-            {
-                if (_disposed || !ReferenceEquals(queue, _aiQueue) || !ReferenceEquals(worker, _aiWorker))
-                {
-                    break;
-                }
-
-                AiTagRun? run;
-                try
-                {
-                    run = await worker.FindNextQueuedRunAsync(cancellationToken);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-                catch (Exception)
-                {
-                    await Task.Delay(1500, cancellationToken);
-                    continue;
-                }
-
-                if (run is null)
-                {
-                    await Task.Delay(1200, cancellationToken);
-                    continue;
-                }
-
-                _isAiWorkerProcessing = true;
-                RefreshAiQueueVisualState();
-                try
-                {
-                    var outcome = await worker.ProcessRunAsync(run, cancellationToken);
-                    _isAiWorkerProcessing = false;
-                    if (outcome.Success)
-                    {
-                        await PollAiQueueOnceAsync(queue, cancellationToken);
-                    }
-                    else
-                    {
-                        RefreshAiQueueVisualState();
-                        if (!string.IsNullOrWhiteSpace(outcome.Error))
-                        {
-                            var message = outcome.Error.Length > 160
-                                ? outcome.Error[..160] + "…"
-                                : outcome.Error;
-                            ShowToast("AI 标签处理失败：" + message);
-                        }
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    _isAiWorkerProcessing = false;
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    _isAiWorkerProcessing = false;
-                    RefreshAiQueueVisualState();
-                    ShowToast("AI 标签处理异常：" + ex.Message);
-                }
-                finally
-                {
-                    _isAiWorkerProcessing = false;
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception)
-        {
-        }
-        finally
-        {
-            _isAiWorkerProcessing = false;
-        }
+        _aiQueue = null;
+        _isAiQueuePolling = false;
+        _aiQueuedImageIds.Clear();
+        AiQueueStatusText = "AI 标签队列：空闲";
+        DshCliStatusText = "AI worker：未检测";
+        _aiCredentialStatusText = ComputeAiCredentialStatus(_settings.GetActiveAiProfile());
+        OnPropertyChanged(nameof(SelectedPhotoAiPending));
     }
 
     private async Task PollAiQueueOnceAsync(AiTagQueueService queue, CancellationToken cancellationToken)
@@ -1980,31 +2144,81 @@ public sealed class AppViewModel : ObservableObject, IDisposable
         _isAiQueuePolling = true;
         try
         {
-            var result = await queue.PollAndApplyAsync(cancellationToken);
-            RefreshAiQueueVisualState();
-            if (result.AppliedThisPoll > 0)
-            {
-                var preferredPath = _selectedPhoto?.Record.FilePath;
-                RefreshFromLibrary(preferredPath);
-                NotifyEmptyState();
-                ShowToast($"AI 标签已更新 · {result.AppliedThisPoll} 个任务已应用（人工 Override 保持不变）");
-            }
-            else if (result.FailedThisPoll > 0)
-            {
-                ShowToast($"AI 标签结果有 {result.FailedThisPoll} 个任务校验失败，已归档");
-            }
+            var result = await queue.PollAndApplyAsync(cancellationToken).ConfigureAwait(true);
+            HandleAiPollResult(result);
         }
         catch (OperationCanceledException)
         {
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            AiQueueStatusText = $"AI 标签队列：异常（{ex.Message}）";
+            AiQueueStatusText = "AI 标签队列：读取结果失败（错误已脱敏）";
         }
         finally
         {
             _isAiQueuePolling = false;
         }
+    }
+
+    private void RefreshAiWorkerStatus()
+    {
+        var worker = _aiWorkerHost?.Worker;
+        DshCliStatusText = worker?.DisplayStatus ??
+                           (string.Equals(_settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase)
+                               ? "内置 API：未就绪"
+                               : "AI worker：未检测");
+        AiCredentialStatusText = ComputeAiCredentialStatus(_settings.GetActiveAiProfile(), worker);
+    }
+
+    public string ComputeAiCredentialStatus(AiConnectionProfile? profile, IAiTaggingWorker? worker = null)
+    {
+        if (profile is null)
+        {
+            return string.Equals(_settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase)
+                ? "DSH 登录：由兼容 CLI 管理"
+                : "本机 Key：未配置（未选择连接）";
+        }
+
+        if (!AiCredentialService.TryGetTargetName(profile, out _, out _))
+        {
+            return "本机 Key：连接配置无效";
+        }
+
+        var pauseKey = profile.Id + "/" + AiEndpoint.GetEndpointHash(profile);
+        var pauseReason = worker is BuiltinApiTagWorker builtin && builtin.PauseReason is not null
+            ? builtin.PauseReason
+            : _aiLocalState.GetPauseReason(pauseKey);
+        if (pauseReason == AiPauseReasons.StateUnavailable)
+        {
+            return "无法读取本机暂停状态，已停止发送。";
+        }
+
+        if (pauseReason == AiPauseReasons.Authentication)
+        {
+            return "本机 Key：鉴权失败（连接已暂停，等待替换或恢复）";
+        }
+
+        var resolution = AiCredentialService.Resolve(_aiCredentialStore, profile);
+        if (resolution.StorageUnavailable)
+        {
+            return "本机 Key：凭据库不可用";
+        }
+
+        if (resolution.Source == AiCredentialSource.SavedLocal)
+        {
+            return pauseReason == AiPauseReasons.UserKeepPaused
+                ? "本机 Key：已保存 · 连接已暂停"
+                : "本机 Key：已保存（当前 Windows 用户本机）";
+        }
+
+        if (resolution.Source == AiCredentialSource.EnvironmentFallback)
+        {
+            return "本机 Key：未保存 · 使用环境变量 DEEPSEEK_API_KEY";
+        }
+
+        return pauseReason == AiPauseReasons.UserKeepPaused
+            ? "本机 Key：未配置 · 连接已暂停"
+            : "本机 Key：未配置";
     }
 
     private void RefreshAiQueueVisualState()
@@ -2025,12 +2239,25 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             var status = summary.QueuedCount == 0 && summary.AppliedCount == 0 && summary.FailedCount == 0
                 ? "AI 标签队列：空闲"
                 : $"AI 标签：等待 {summary.QueuedCount} 个任务 · 已应用 {summary.AppliedCount} · 失败 {summary.FailedCount}";
-            AiQueueStatusText = _isAiWorkerProcessing ? status + " · AI 处理中" : status;
+            if (_aiWorkerHost?.Worker is BuiltinApiTagWorker builtin && builtin.PauseReason is not null)
+            {
+                status += builtin.PauseReason == AiPauseReasons.Authentication
+                    ? " · 鉴权失败已暂停"
+                    : builtin.PauseReason == AiPauseReasons.UserKeepPaused
+                        ? " · 已暂停（待恢复）"
+                        : " · 等待凭据";
+            }
+            else if (_aiWorkerHost?.IsProcessing == true)
+            {
+                status += " · AI 处理中";
+            }
+
+            AiQueueStatusText = status;
             OnPropertyChanged(nameof(SelectedPhotoAiPending));
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            AiQueueStatusText = $"AI 标签队列：读取失败（{ex.Message}）";
+            AiQueueStatusText = "AI 标签队列：读取失败（错误已脱敏）";
         }
     }
 
@@ -2048,6 +2275,13 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             return null;
         }
 
+        var binding = CreateCurrentExecutionBinding(out var bindingError);
+        if (binding is null)
+        {
+            ShowToast(bindingError ?? "请先在设置 → 标签与 AI → 模型连接中完成配置。");
+            return null;
+        }
+
         try
         {
             var distinct = imageIds.Distinct().ToList();
@@ -2057,34 +2291,32 @@ public sealed class AppViewModel : ObservableObject, IDisposable
                 return null;
             }
 
-            // DSH CLI handles up to four images per run. The direct DeepSeek deep-research
-            // worker gets one image per run so each image owns its full ~20-call search budget.
-            var maxImagesPerRun = UseDeepSeekResearchWorker ? 1 : 4;
+            var maxImagesPerRun = binding.Engine == AiEngines.DshCli ? 4 : 1;
             var results = new List<AiTagEnqueueResult>();
             for (var offset = 0; offset < distinct.Count; offset += maxImagesPerRun)
             {
                 var chunk = distinct.GetRange(offset, Math.Min(maxImagesPerRun, distinct.Count - offset));
-                results.Add(await _aiQueue.EnqueueAsync(chunk, reason, _lifetimeCts.Token));
+                results.Add(await _aiQueue.EnqueueAsync(chunk, reason, binding, _lifetimeCts.Token));
             }
 
             RefreshAiQueueVisualState();
             var submittedRuns = results.Where(r => r.Run is not null).Select(r => r.Run!).ToList();
-            var skippedAllManual = results.Sum(r => r.SkippedAllManualImageIds.Count);
+            var skipped = results.Sum(r => r.SkippedAllManualImageIds.Count);
             if (submittedRuns.Count == 0)
             {
-                ShowToast(skippedAllManual > 0
-                    ? "没有可由 AI 更新的类型：所选图片的类型都已被人工 Override。"
+                ShowToast(skipped > 0
+                    ? "没有可更新的目标类型：所选图片的类型都已被人工 Override，或画面识别已跳过仅开放的自定义类型。"
                     : "所选图片已不在图库中。");
                 return results.FirstOrDefault();
             }
 
             var submittedImages = submittedRuns.Sum(r => r.ImageCount);
-            var skipped = skippedAllManual > 0
-                ? $" · 跳过 {skippedAllManual} 张全人工覆盖"
-                : string.Empty;
+            var skippedText = skipped > 0 ? $" · 跳过 {skipped} 张（无可更新目标类型）" : string.Empty;
             var runCount = submittedRuns.Count > 1 ? $"（{submittedRuns.Count} 个任务）" : string.Empty;
-            ShowToast($"已提交 AI 标签任务（{submittedImages} 张）{runCount}{skipped}，" +
-                      (UseDeepSeekResearchWorker ? "DeepSeek API 研究 worker 正在处理…" : "DSH CLI 正在处理…"));
+            var engineText = binding.Engine == AiEngines.DshCli
+                ? "DSH CLI 兼容 worker"
+                : "内置 API";
+            ShowToast($"已提交 AI 标签任务（{submittedImages} 张）{runCount}{skippedText}，{engineText} 将按当前连接处理…");
             return new AiTagEnqueueResult(
                 submittedRuns[0],
                 results.SelectMany(r => r.SupersededRunIds).ToList(),
@@ -2100,6 +2332,250 @@ public sealed class AppViewModel : ObservableObject, IDisposable
             ShowToast($"提交 AI 标签任务失败：{ex.Message}");
             return null;
         }
+    }
+
+    private AiExecutionBinding? CreateCurrentExecutionBinding(out string? error)
+    {
+        error = null;
+        if (_settings.AiMigrationPending || _settings.AiMigrationNeedsCustomEndpointConfirmation ||
+            _settings.AiMigrationConflict)
+        {
+            error = "旧版 AI 配置迁移尚未完成，请先在设置 → 标签与 AI → 模型连接中处理迁移提示。";
+            return null;
+        }
+
+        if (string.Equals(_settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase))
+        {
+            return AiExecutionBinding.ForDsh(_settings);
+        }
+
+        if (!string.Equals(_settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase))
+        {
+            error = "当前 AI 引擎未知，请先在模型连接中选择内置 API 或 DSH CLI。";
+            return null;
+        }
+
+        var profile = _settings.GetActiveAiProfile();
+        var errors = AiProfileRules.Validate(profile);
+        if (profile is null || errors.Count > 0)
+        {
+            error = profile is null
+                ? "尚未选择模型连接，请先在设置 → 标签与 AI → 模型连接中新建或启用连接。"
+                : "模型连接配置无效：" + string.Join(" ", errors);
+            return null;
+        }
+
+        return AiExecutionBinding.ForProfile(profile);
+    }
+
+    public IReadOnlyList<AiConnectionProfile> GetAiProfilesForEditing()
+        => _settings.AiProfiles.Select(p => p.Clone()).ToList();
+
+    public AiConnectionProfile? GetSavedAiProfile(string? id)
+        => _settings.FindAiProfile(id)?.Clone();
+
+    public string GetAiMigrationWarning() => AiMigrationWarning;
+
+
+    public async Task<int> CountPendingAiRunsAsync(AiConnectionProfile profile)
+    {
+        var queue = _aiQueue;
+        if (queue is null)
+        {
+            return 0;
+        }
+
+        var normalized = profile.Clone();
+        AiProfileRules.Normalize(normalized);
+        if (AiProfileRules.Validate(normalized).Count > 0)
+        {
+            return 0;
+        }
+
+        return await queue.CountQueuedRunsMatchingBindingAsync(AiExecutionBinding.ForProfile(normalized))
+            .ConfigureAwait(true);
+    }
+
+    public async Task<AiOperationResult> ChangeAiProfileAsync(
+        AiConnectionProfile draft, AiProfileAction action, string? newKey = null,
+        bool clearKey = false, bool confirmReplacement = false, bool resumeConfirmed = false)
+    {
+        var profile = draft.Clone();
+        AiProfileRules.Normalize(profile);
+        await _aiLifecycleGate.WaitAsync();
+        try
+        {
+            var restart = UseBuiltinApiForProfile(profile) ||
+                          action is AiProfileAction.Activate or AiProfileAction.ActivatePaused;
+            if (restart && _aiWorkerHost is { } host)
+            {
+                // Stop network activity before exposing the replacement credential. Keep the
+                // queue available until the final pending count is known.
+                await host.StopAsync();
+            }
+
+            try
+            {
+                var pending = await CountPendingAiRunsAsync(profile);
+                if (pending > 0 && action == AiProfileAction.Activate && !resumeConfirmed)
+                {
+                    return new(false, "等待中的任务数量已变化，请再次选择是否恢复。");
+                }
+
+                return _settingsStore.ApplyAiProfileChange(
+                    _settings, _aiLocalState, profile, action, pending > 0,
+                    newKey, clearKey, confirmReplacement);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or SqliteException)
+            {
+                return new(false, "无法确认队列状态，未更新连接。");
+            }
+            finally
+            {
+                if (restart)
+                {
+                    await StopAiQueueCoreAsync();
+                    await StartAiQueueCoreAsync();
+                }
+
+                RefreshAiWorkerStatus();
+                NotifyAiProperties();
+            }
+        }
+        finally
+        {
+            _aiLifecycleGate.Release();
+        }
+    }
+
+    private bool UseBuiltinApiForProfile(AiConnectionProfile profile)
+        => string.Equals(_settings.AiTaggingEngine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase) &&
+           string.Equals(_settings.ActiveAiProfileId, profile.Id, StringComparison.OrdinalIgnoreCase);
+
+    public Task<AiOperationResult> ClearAiLocalKeyAsync(AiConnectionProfile profile)
+        => ChangeAiProfileAsync(profile, AiProfileAction.Save, clearKey: true);
+
+    public Task<AiOperationResult> DeleteAiProfileAsync(AiConnectionProfile profile, bool deleteLocalCredential)
+        => ChangeAiProfileAsync(profile, AiProfileAction.Delete, clearKey: deleteLocalCredential);
+
+    public async Task<AiOperationResult> EnableDshAsync()
+    {
+        var oldEngine = _settings.AiTaggingEngine;
+        _settings.AiTaggingEngine = AiEngines.DshCli;
+        try
+        {
+            _settingsStore.Save(_settings);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            _settings.AiTaggingEngine = oldEngine;
+            return new(false, "无法保存 AI 引擎选择：" + ex.Message);
+        }
+
+        NotifyAiProperties();
+        await InitializeAiQueueAsync();
+        return new(true, null);
+    }
+
+    public async Task<AiOperationResult> ResumeAiPendingAsync()
+    {
+        await _aiLifecycleGate.WaitAsync();
+        try
+        {
+            if (_aiWorkerHost?.Worker is not BuiltinApiTagWorker builtin)
+            {
+                return new(false, "请先启用内置 API 连接。");
+            }
+
+            try
+            {
+                builtin.Resume();
+            }
+            catch (InvalidOperationException ex)
+            {
+                return new(false, ex.Message);
+            }
+
+            RefreshAiWorkerStatus();
+            RefreshAiQueueVisualState();
+            NotifyAiProperties();
+            return new(builtin.IsAvailable, builtin.IsAvailable ? null : builtin.DisplayStatus);
+        }
+        finally
+        {
+            _aiLifecycleGate.Release();
+        }
+    }
+
+    public async Task<AiConnectionTestResult> TestAiConnectionAsync(
+        AiConnectionProfile draft,
+        string? typedKey)
+    {
+        var profile = draft.Clone();
+        AiProfileRules.Normalize(profile);
+        var errors = AiProfileRules.Validate(profile);
+        if (errors.Count > 0)
+        {
+            return new AiConnectionTestResult(false, AiErrorCategory.Configuration,
+                "配置错误：" + string.Join(" ", errors));
+        }
+
+        string? key = string.IsNullOrWhiteSpace(typedKey) ? null : typedKey.Trim();
+        if (key is null)
+        {
+            var resolution = AiCredentialService.Resolve(_aiCredentialStore, profile);
+            if (resolution.StorageUnavailable)
+            {
+                return new AiConnectionTestResult(false, AiErrorCategory.Configuration,
+                    "配置错误：本机凭据库不可用，无法读取已保存的 Key。");
+            }
+
+            key = resolution.ApiKey;
+        }
+
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return new AiConnectionTestResult(false, AiErrorCategory.Configuration,
+                "未配置本机 API Key，请输入要测试的 Key（不会保存）。");
+        }
+
+        return await AiConnectionTester.TestAsync(profile, key).ConfigureAwait(true);
+    }
+
+    public async Task<AiMigrationResult> CompleteAiMigrationAsync(
+        bool confirmCustomEndpoint,
+        bool overwriteExistingCredential)
+    {
+        var result = _settingsStore.CompleteLegacyMigration(
+            _settings, confirmCustomEndpoint, overwriteExistingCredential);
+        NotifyAiProperties();
+        if (result.Completed)
+        {
+            await InitializeAiQueueAsync().ConfigureAwait(true);
+        }
+        return result;
+    }
+
+    public async Task<AiOperationResult> ClearDshCredentialCopyAsync()
+    {
+        if (!DshCredentialCopyService.TryDeleteAppPrivateCopy(_paths.StoreRoot, out var error))
+        {
+            return new AiOperationResult(false, error);
+        }
+
+        OnPropertyChanged(nameof(DshCredentialCopyExists));
+        OnPropertyChanged(nameof(DshCredentialCopyWarning));
+        return new AiOperationResult(true, null);
+    }
+
+    public IReadOnlyList<string> GetVisualSkippedOpenTypes()
+    {
+        if (!_isStorageReady)
+        {
+            return Array.Empty<string>();
+        }
+
+        return AiTagScope.GetSkippedVisualOpenTypes(_library.TagLibrary);
     }
 
     private async Task CancelQueuedAutoImportRunsAsync()

@@ -60,7 +60,10 @@ internal static class Program
             ("多标签：多选类型/Schema v9 多行分配/人工切换/AI 多值回写/按值过期/过滤与任务校验", TestMultiSelectTags),
             ("开放标签：builtin-v5/自由文本/none/Override/AI 校验/队列事务/过期与 JSON", TestOpenEndedTags),
             ("开放标签迁移：schema9→10 与 pristine builtin-v4→v5 保留封闭标签", TestOpenTagMigrationAndV4Upgrade),
-            ("DeepSeek API 研究 worker：图片/服务端工具/思考请求、结果回写、错误与 key 缺失", TestDeepSeekApiWorker)
+            ("内置 AI 研究 worker：端口/工具/思考请求、JPEG 脱元数据、范围校验、凭据暂停与恢复、429/截断", TestDeepSeekApiWorker),
+            ("便携 AI 设置与凭据迁移：默认内置/连接隔离/端点绑定/明文迁移/冲突/DSH 副本提示", TestAiProfilesAndCredentialMigration),
+            ("本机 API 快速配置：首次保存、暂停持久化、凭据与配置回滚、损坏状态保护", TestLocalAiProfileChanges),
+            ("内置 Harness 与队列绑定：视觉保留研究、自定义开放跳过、目标匹配、严格校验与合成连接测试", TestAiHarnessAndQueueBinding)
         };
 
         Console.WriteLine("MeowGallery.Core tests");
@@ -2626,11 +2629,11 @@ internal static class Program
     }
 
     // -----------------------------------------------------------------
-    // 5c. Direct DeepSeek research worker
+    // 5c. Built-in AI harness: DeepSeek research + generic vision adapters
     // -----------------------------------------------------------------
     private static async Task TestDeepSeekApiWorker()
     {
-        using var temp = new TempDirectory("deepseek-worker");
+        using var temp = new TempDirectory("builtin-research-worker");
         var fixtures = FixtureRoot();
         var gallery = Path.Combine(temp.Path, "gallery");
         Directory.CreateDirectory(gallery);
@@ -2645,46 +2648,381 @@ internal static class Program
         var ratingType = library.TagLibrary.FindType("rating")!;
         var ipType = library.TagLibrary.FindType("ip")!;
         var characterType = library.TagLibrary.FindType("character")!;
-        var coserType = library.TagLibrary.FindType("coser")!;
-        var platformType = library.TagLibrary.FindType("source_platform")!;
         var urlType = library.TagLibrary.FindType("source_url")!;
         await library.SetImageTagAsync(image.ImageId, contentType.TypeId, contentType.FindValue("photo")!.ValueId);
         await library.SetImageOpenTagsAsync(image.ImageId, ipType.TypeId, new[] { "EVA" });
 
-        var settings = new SettingsStore(paths).Load();
-        settings.AiTaggingEngine = DeepSeekApiTagWorker.EngineName;
-        settings.AiDeepSeekApiKey = "sk-test-secret-not-real";
-        settings.AiDeepSeekBaseUrl = "https://deepseek.test/v1";
-        settings.AiDeepSeekTimeoutSeconds = 120;
+        var credentials = new FakeAiCredentialStore();
+        var localState = new AiLocalStateStore(Path.Combine(temp.Path, "local-state.json"));
+        var settingsStore = new SettingsStore(paths, credentials);
+        var settings = settingsStore.Load();
+        settings.AiTaggingEngine = AiEngines.BuiltinApi;
+        var profile = settings.GetActiveAiProfile()!;
+        profile.Name = "DeepSeek 测试";
+        profile.Adapter = AiAdapters.DeepSeekResearch;
+        profile.BaseUrl = "https://deepseek.test/v1";
+        profile.Model = "deepseek-flash";
+        profile.Mode = AiTagModes.Research;
+        profile.TimeoutSeconds = 120;
+        profile.ReasoningEffort = "high";
+        settingsStore.Save(settings);
+        const string secret = "sk-test-secret-not-real";
+        Assert(AiCredentialService.TrySave(credentials, profile, secret, out var saveError),
+            "本机凭据保存并回读校验：" + saveError);
+
         var queue = new AiTagQueueService(paths, library);
         await queue.InitializeAsync();
-        var enqueued = await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate);
-        Assert(enqueued.Run is not null, "DeepSeek 测试可入队");
+        var binding = AiExecutionBinding.ForProfile(profile);
+        var enqueued = await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate, binding);
+        Assert(enqueued.Run is not null, "研究任务可入队");
         var run = enqueued.Run!;
+        var outboxPath = queue.GetOutboxPath(run.RunId);
+        var jobJson = await File.ReadAllTextAsync(outboxPath);
+        Assert(!jobJson.Contains(secret, StringComparison.Ordinal), "outbox 不包含 API Key");
+        var job = JsonSerializer.Deserialize<TaggingJobDocument>(jobJson, TaggingJobCodec.JsonOptions)!;
+        Assert(job.Execution is not null, "本地 outbox 包含执行信息");
+        Equal(AiEngines.BuiltinApi, job.Execution!.Engine, "执行信息记录内置引擎");
+        Equal(profile.Id, job.Execution.ProfileId, "执行信息记录连接 ID");
+        Equal(AiAdapters.DeepSeekResearch, job.Execution.Adapter, "执行信息记录适配器");
+        Equal(AiProfileRules.PromptVersion, job.Execution.PromptVersion, "执行信息记录提示词版本");
+        Assert(job.Execution.TargetTypeKeys.ContainsKey(image.ImageId.ToString("N")), "执行信息按图记录目标类型");
+        var targetKeys = job.Execution.TargetTypeKeys[image.ImageId.ToString("N")];
+        Assert(!targetKeys.Contains("content", StringComparer.OrdinalIgnoreCase) &&
+               !targetKeys.Contains("ip", StringComparer.OrdinalIgnoreCase),
+            "人工内容与人工 IP 进入 enqueue 排除范围");
+        Assert(targetKeys.Contains("character", StringComparer.OrdinalIgnoreCase) &&
+               targetKeys.Contains("source_url", StringComparer.OrdinalIgnoreCase),
+            "研究模式请求全部未人工覆盖类型");
+        Equal(targetKeys.Count, job.Types.Count, "任务只携带请求类型定义");
+        Assert(job.Types.Select(t => t.Key).OrderBy(k => k).SequenceEqual(targetKeys.OrderBy(k => k), StringComparer.OrdinalIgnoreCase),
+            "任务类型集合与目标范围一致");
 
-        var modelResult = new TaggingResultDocument
+        string mode = "ok";
+        var handler = new StubHttpMessageHandler((request, body, _) =>
         {
-            SchemaVersion = 1, RunId = run.RunId.ToString("N"), LibraryVersion = library.TagLibrary.Version,
+            if (mode == "401")
+            {
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized)
+                {
+                    Content = new StringContent("{\"error\":{\"message\":\"Authentication Fails (raw server text)\"}}",
+                        Encoding.UTF8, "application/json")
+                });
+            }
+
+            if (mode == "429")
+            {
+                var tooMany = new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests)
+                {
+                    Content = new StringContent("rate limited raw server text", Encoding.UTF8, "text/plain")
+                };
+                tooMany.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.Zero);
+                return Task.FromResult(tooMany);
+            }
+
+            if (mode == "manual_during")
+            {
+                library.SetImageOpenTagsAsync(image.ImageId, characterType.TypeId, new[] { "手工角色" })
+                    .GetAwaiter().GetResult();
+            }
+
+            if (mode == "length")
+            {
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(new
+                    {
+                        choices = new[]
+                        {
+                            new
+                            {
+                                index = 0, finish_reason = "length",
+                                message = new { role = "assistant", content = "{\"schemaVersion\":1,\"items\":[" }
+                            }
+                        }
+                    }), Encoding.UTF8, "application/json")
+                });
+            }
+
+            using var requestDoc = JsonDocument.Parse(body);
+            var prompt = requestDoc.RootElement.GetProperty("messages")[0].GetProperty("content")[0]
+                .GetProperty("text").GetString()!;
+            var currentRunId = ExtractJsonStringValue(prompt, "\"runId\":\"");
+            var currentImageId = ExtractJsonStringValue(prompt, "\"imageId\":\"");
+            var currentLibraryVersion = ExtractJsonStringValue(prompt, "\"libraryVersion\":\"");
+            var currentJob = new TaggingJobDocument
+            {
+                RunId = currentRunId,
+                LibraryVersion = currentLibraryVersion,
+                Types = job.Types,
+                Images = new List<TaggingJobImage> { new() { ImageId = currentImageId } }
+            };
+            var result = BuildResultForTargets(
+                currentJob, library, new TaggingJobImage { ImageId = currentImageId }, targetKeys);
+            if (mode == "missing-version")
+            {
+                return Task.FromResult(ChatResponse(JsonSerializer.Serialize(new
+                {
+                    result.RunId, result.LibraryVersion, result.Items
+                }, TaggingJobCodec.JsonOptions)));
+            }
+            return Task.FromResult(ChatResponse(JsonSerializer.Serialize(result, TaggingJobCodec.JsonOptions)));
+        });
+        using var http = new HttpClient(handler);
+        using var worker = new BuiltinApiTagWorker(
+            queue, library, settings, http, credentials, localState,
+            delay: (_, _) => Task.CompletedTask);
+        Assert(worker.IsAvailable, "配置本机凭据后内置 worker 可用：" + worker.DisplayStatus);
+        Assert(worker.DisplayStatus.Contains("deepseek-flash", StringComparison.Ordinal) &&
+               worker.DisplayStatus.Contains("本机凭据", StringComparison.Ordinal) &&
+               !worker.DisplayStatus.Contains(secret, StringComparison.Ordinal),
+            "状态显示模型/凭据来源且不泄露 Key");
+        var next = await worker.FindNextQueuedRunAsync();
+        Equal(run.RunId, next?.RunId ?? Guid.Empty, "内置 worker 找到匹配 queued run");
+        var outcome = await worker.ProcessRunAsync(next!);
+        Assert(outcome.Success && outcome.Delivered, "内置研究 worker 成功交付 inbox：" + outcome.Error);
+        var poll = await queue.PollAndApplyAsync();
+        Equal(1, poll.AppliedThisPoll, "内置研究结果经队列校验并应用");
+        Equal(0, poll.FailedThisPoll, "合法研究结果不失败");
+        Equal(1, handler.Requests.Count, "单图只发一次 API 请求");
+        var request = handler.Requests[0];
+        Equal("POST", request.Method, "Chat Completions POST");
+        Equal("https://deepseek.test/v1/chat/completions", request.Uri, "API 根地址只追加一次 /chat/completions");
+        Equal("Bearer " + secret, request.Authorization, "Authorization 使用 Bearer key");
+        Assert(!request.Body.Contains(secret, StringComparison.Ordinal),
+            "请求体不回显密钥");
+        Assert(!request.Body.Contains("research.jpg", StringComparison.Ordinal) &&
+               !request.Body.Contains(gallery, StringComparison.OrdinalIgnoreCase) &&
+               !request.Body.Contains("EVA", StringComparison.Ordinal),
+            "研究请求不包含文件名、路径或已有标签值");
+        using (var body = JsonDocument.Parse(request.Body))
+        {
+            var root = body.RootElement;
+            Equal("deepseek-flash", root.GetProperty("model").GetString(), "请求模型来自连接配置");
+            Equal("enabled", root.GetProperty("thinking").GetProperty("type").GetString(), "研究请求 thinking enabled");
+            Equal("high", root.GetProperty("reasoning_effort").GetString(), "研究请求 reasoning_effort 来自配置");
+            Assert(!root.GetProperty("stream").GetBoolean(), "请求 stream=false");
+            var toolTypes = root.GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("type").GetString()).ToList();
+            Assert(toolTypes.SequenceEqual(new[] { "deepseek_web_search", "deepseek_read_url" }),
+                "声明 DeepSeek 服务端搜索与读链接工具");
+            var contentBlocks = root.GetProperty("messages")[0].GetProperty("content").EnumerateArray().ToList();
+            var textPrompt = contentBlocks.Single(b => b.GetProperty("type").GetString() == "text").GetProperty("text").GetString()!;
+            var imageUrl = contentBlocks.Single(b => b.GetProperty("type").GetString() == "image_url").GetProperty("image_url").GetProperty("url").GetString()!;
+            Assert(imageUrl.StartsWith("data:image/jpeg;base64,", StringComparison.Ordinal), "请求包含派生 JPEG data URL");
+            var imageBytes = Convert.FromBase64String(imageUrl["data:image/jpeg;base64,".Length..]);
+            Assert(imageBytes.Length > 100 && imageBytes[0] == 0xFF && imageBytes[1] == 0xD8, "上传图片是有效 JPEG");
+            var jpegAscii = Encoding.ASCII.GetString(imageBytes);
+            Assert(!jpegAscii.Contains("Exif", StringComparison.OrdinalIgnoreCase) &&
+                   !jpegAscii.Contains("GPS", StringComparison.OrdinalIgnoreCase),
+                "重新编码的 JPEG 不携带原图 EXIF/GPS 元数据");
+            using var bitmapStream = new MemoryStream(imageBytes);
+            var frame = BitmapDecoder.Create(bitmapStream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames[0];
+            Assert(Math.Max(frame.PixelWidth, frame.PixelHeight) <= 1600, "上传派生图最长边有界 <=1600");
+            foreach (var term in new[] { "deepseek_web_search", "deepseek_read_url", "source_url", "raw JSON", "requested scope", "character" })
+            {
+                Assert(textPrompt.Contains(term, StringComparison.OrdinalIgnoreCase), "研究 prompt 包含：" + term);
+            }
+
+            Assert(!textPrompt.Contains("research.jpg", StringComparison.Ordinal) &&
+                   !textPrompt.Contains("EVA", StringComparison.Ordinal),
+                "研究 prompt 不含文件名或已有标签值");
+        }
+
+        var activeIp = ActiveOpen(library, image.ImageId, ipType.TypeId);
+        Assert(activeIp.Count == 1 && activeIp[0].IsManual && activeIp[0].Value == "EVA", "研究结果不覆盖人工开放 ip");
+        var activeCharacter = ActiveOpen(library, image.ImageId, characterType.TypeId).Single();
+        Assert(activeCharacter.IsAi && activeCharacter.Value == "绫波丽 / Rei Ayanami", "研究开放角色写入 AI");
+        Assert(ActiveOpen(library, image.ImageId, urlType.TypeId).Single().IsAi, "研究原帖链接写入 AI");
+        var manualContent = library.TagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == contentType.TypeId);
+        Assert(manualContent.IsManual && manualContent.ValueId == contentType.FindValue("photo")!.ValueId,
+            "研究结果不覆盖人工封闭 content");
+        Assert(library.TagAssignments.Any(x => x.ImageId == image.ImageId && x.TypeId == ratingType.TypeId && x.IsAi),
+            "研究封闭 rating 正常回写");
+
+        // Missing credential: stays queued, zero requests, no failure rows.
+        var previousEnvKey = Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY");
+        try
+        {
+            Environment.SetEnvironmentVariable("DEEPSEEK_API_KEY", null);
+            Assert(AiCredentialService.TryClear(credentials, profile, out _), "测试准备：清除本机 Key");
+            var noKeyRun = (await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate, binding)).Run!;
+            var noKeyHandler = new StubHttpMessageHandler((_, _, _) => throw new InvalidOperationException("无 Key 不应发请求"));
+            using var noKeyHttp = new HttpClient(noKeyHandler);
+            using var noKeyWorker = new BuiltinApiTagWorker(
+                queue, library, settings, noKeyHttp, credentials, localState,
+                delay: (_, _) => Task.CompletedTask);
+            Assert(!noKeyWorker.IsAvailable && noKeyWorker.DisplayStatus.Contains("等待凭据", StringComparison.Ordinal),
+                "无 Key 时 worker 状态明确等待凭据：" + noKeyWorker.DisplayStatus);
+            Equal<AiTagRun?>(null, await noKeyWorker.FindNextQueuedRunAsync(), "无 Key 不领取 queued run");
+            await noKeyWorker.FindNextQueuedRunAsync();
+            Assert(!File.Exists(localState.StatePath), "缺 Key 轮询不会创建或持续改写暂停文件");
+            var noKeyOutcome = await noKeyWorker.ProcessRunAsync(noKeyRun);
+            Assert(!noKeyOutcome.Success && noKeyOutcome.Paused && noKeyOutcome.PausedForMissingCredential,
+                "直接处理无 Key 任务返回暂停而非失败");
+            var noKeyLedger = new SqliteCatalogStore(paths.StoreRoot).LoadAiTagRuns().Single(r => r.RunId == noKeyRun.RunId);
+            Equal(AiTagRunStatuses.Queued, noKeyLedger.Status, "无 Key 的任务保持 queued");
+            Equal(0, noKeyHandler.Requests.Count, "无 Key 时零 HTTP 请求");
+            Assert(AiCredentialService.TrySave(credentials, profile, secret, out var restoreError),
+                "恢复测试 Key：" + restoreError);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DEEPSEEK_API_KEY", previousEnvKey);
+        }
+
+        // Authentication failure mid-queue pauses without failing the task; explicit resume reuses it.
+        mode = "401";
+        var authRun = (await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate, binding)).Run!;
+        using (var authWorker = new BuiltinApiTagWorker(
+                   queue, library, settings, http, credentials, localState,
+                   delay: (_, _) => Task.CompletedTask))
+        {
+            Assert(authWorker.IsAvailable, "凭据恢复后 worker 清除了缺 Key 等待标记");
+            var authNext = await authWorker.FindNextQueuedRunAsync();
+            Equal(authRun.RunId, authNext?.RunId ?? Guid.Empty, "worker 找到鉴权测试任务");
+            var beforeRequests = handler.Requests.Count;
+            var authOutcome = await authWorker.ProcessRunAsync(authNext!);
+            Assert(!authOutcome.Success && authOutcome.Paused && authOutcome.PausedForAuthentication,
+                "HTTP 401 触发连接暂停而非任务失败");
+            Equal(beforeRequests + 1, handler.Requests.Count, "401 只发送一次请求后暂停");
+            Assert(authOutcome.Error!.Contains("401", StringComparison.Ordinal) &&
+                   !authOutcome.Error.Contains("Authentication Fails", StringComparison.Ordinal) &&
+                   !authOutcome.Error.Contains(secret, StringComparison.Ordinal),
+                "401 诊断脱敏且不含原始响应正文或 Key");
+            var authLedger = new SqliteCatalogStore(paths.StoreRoot).LoadAiTagRuns().Single(r => r.RunId == authRun.RunId);
+            Equal(AiTagRunStatuses.Queued, authLedger.Status, "401 后任务保持 queued");
+            Assert(localState.GetPauseReason(authWorker.PauseKey) == AiPauseReasons.Authentication,
+                "鉴权失败暂停标记保存在本机非便携状态");
+            Equal<AiTagRun?>(null, await authWorker.FindNextQueuedRunAsync(), "鉴权暂停后不再重复领取任务");
+            Equal(beforeRequests + 1, handler.Requests.Count, "暂停期间无重复网络请求");
+            mode = "ok";
+            authWorker.Resume();
+            var resumedRun = await authWorker.FindNextQueuedRunAsync();
+            Equal(authRun.RunId, resumedRun?.RunId ?? Guid.Empty, "手动恢复后重新领取同一 queued run");
+            var resumedOutcome = await authWorker.ProcessRunAsync(resumedRun!);
+            Assert(resumedOutcome.Success, "恢复后鉴权请求成功：" + resumedOutcome.Error);
+            var resumedPoll = await queue.PollAndApplyAsync();
+            Equal(1, resumedPoll.AppliedThisPoll, "恢复后的结果正常应用");
+        }
+
+        // 429 bounded retries: initial + max two retries, sanitized terminal failure.
+        mode = "429";
+        var rateRun = (await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate, binding)).Run!;
+        using (var rateWorker = new BuiltinApiTagWorker(
+                   queue, library, settings, http, credentials, localState,
+                   delay: (_, _) => Task.CompletedTask))
+        {
+            var rateNext = await rateWorker.FindNextQueuedRunAsync();
+            Equal(rateRun.RunId, rateNext?.RunId ?? Guid.Empty, "worker 领取 429 测试任务");
+            var before = handler.Requests.Count;
+            var rateOutcome = await rateWorker.ProcessRunAsync(rateNext!);
+            Assert(!rateOutcome.Success && !rateOutcome.Paused, "429 重试耗尽后终结失败");
+            Equal(before + 3, handler.Requests.Count, "429 单次运行最多重试两次（共三次请求）");
+            Assert(rateOutcome.Error!.Contains("429", StringComparison.Ordinal) &&
+                   !rateOutcome.Error.Contains("rate limited raw", StringComparison.Ordinal),
+                "429 诊断不含原始响应正文");
+            var rateLedger = new SqliteCatalogStore(paths.StoreRoot).LoadAiTagRuns().Single(r => r.RunId == rateRun.RunId);
+            Equal(AiTagRunStatuses.Failed, rateLedger.Status, "429 重试耗尽后任务标记 failed");
+        }
+
+        // Truncated / non-stop response and invalid result never apply partial tags.
+        mode = "length";
+        var lengthRun = (await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate, binding)).Run!;
+        using (var lengthWorker = new BuiltinApiTagWorker(
+                   queue, library, settings, http, credentials, localState,
+                   delay: (_, _) => Task.CompletedTask))
+        {
+            var lengthOutcome = await lengthWorker.ProcessRunAsync(lengthRun);
+            Assert(!lengthOutcome.Success && lengthOutcome.Error!.Contains("截断", StringComparison.Ordinal),
+                "finish_reason=length 判截断失败");
+        }
+        var afterLength = new SqliteCatalogStore(paths.StoreRoot).LoadAiTagRuns().Single(r => r.RunId == lengthRun.RunId);
+        Equal(AiTagRunStatuses.Failed, afterLength.Status, "截断结果不写半份标签");
+        Assert(ActiveOpen(library, image.ImageId, urlType.TypeId).Single().IsAi &&
+               ActiveOpen(library, image.ImageId, urlType.TypeId).Single().Value == "https://m.weibo.cn/detail/123456789",
+            "失败后既有 AI 标签保持不变");
+
+        mode = "missing-version";
+        var versionRun = (await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate, binding)).Run!;
+        var versionOutcome = await worker.ProcessRunAsync(versionRun);
+        Assert(!versionOutcome.Success && !File.Exists(queue.GetInboxPath(versionRun.RunId)),
+            "其他字段完全合法但未声明 schemaVersion 时拒绝交付");
+        Equal(AiTagRunStatuses.Failed, new SqliteCatalogStore(paths.StoreRoot).LoadAiTagRuns()
+            .Single(r => r.RunId == versionRun.RunId).Status, "缺版本仅失败当前任务");
+
+        // Manual override added while the request is in flight wins at write-back; other types still apply.
+        mode = "manual_during";
+        var manualRun = (await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate, binding)).Run!;
+        using (var manualWorker = new BuiltinApiTagWorker(
+                   queue, library, settings, http, credentials, localState,
+                   delay: (_, _) => Task.CompletedTask))
+        {
+            var manualOutcome = await manualWorker.ProcessRunAsync(manualRun);
+            Assert(manualOutcome.Success, "执行期间新增人工标签后请求仍正常交付：" + manualOutcome.Error);
+            var manualPoll = await queue.PollAndApplyAsync();
+            Equal(1, manualPoll.AppliedThisPoll, "晚到结果经当前人工状态过滤后应用");
+            Equal(0, manualPoll.FailedThisPoll, "晚到结果不失败");
+        }
+        var manualCharacterNow = ActiveOpen(library, image.ImageId, characterType.TypeId).Single();
+        Assert(manualCharacterNow.IsManual && manualCharacterNow.Value == "手工角色",
+            "执行期间新增人工 Override 不被晚到 AI 结果覆盖");
+        Assert(library.TagAssignments.Any(x => x.ImageId == image.ImageId && x.TypeId == ratingType.TypeId && x.IsAi),
+            "未人工覆盖的其他请求类型仍由本次结果更新");
+        library.Shutdown();
+    }
+
+    private static TaggingResultDocument BuildResultForTargets(
+        TaggingJobDocument job,
+        LibraryService library,
+        TaggingJobImage image,
+        IReadOnlyList<string> targetKeys,
+        double confidence = 0.82,
+        string? overrideCharacter = null)
+    {
+        var tags = new List<TaggingResultEntry>();
+        foreach (var key in targetKeys)
+        {
+            var type = library.TagLibrary.FindType(key);
+            if (type is null)
+            {
+                continue;
+            }
+
+            string value;
+            if (type.IsOpen)
+            {
+                value = key.ToLowerInvariant() switch
+                {
+                    "ip" => "Neon Genesis Evangelion",
+                    "character" => overrideCharacter ?? "绫波丽 / Rei Ayanami",
+                    "coser" => "微博@research_coser",
+                    "source_platform" => "微博",
+                    "source_url" => "https://m.weibo.cn/detail/123456789",
+                    _ => type.NoneValue.Key
+                };
+            }
+            else
+            {
+                value = type.NoneValue.Key;
+            }
+
+            tags.Add(new TaggingResultEntry { Type = key, Value = value, Confidence = confidence });
+        }
+
+        return new TaggingResultDocument
+        {
+            SchemaVersion = 1,
+            RunId = job.RunId,
+            LibraryVersion = job.LibraryVersion,
             Items = new List<TaggingResultItem>
             {
-                new()
-                {
-                    ImageId = image.ImageId.ToString("N"),
-                    Tags = new List<TaggingResultEntry>
-                    {
-                        new() { Type = "content", Value = "illustration", Confidence = 0.8 },
-                        new() { Type = "rating", Value = "general", Confidence = 0.9 },
-                        new() { Type = "ip", Value = "Evangelion", Confidence = 0.8 },
-                        new() { Type = "character", Value = "绫波丽 / Rei Ayanami", Confidence = 0.92 },
-                        new() { Type = "coser", Value = "微博@research_coser", Confidence = 0.7 },
-                        new() { Type = "source_platform", Value = "微博", Confidence = 0.83 },
-                        new() { Type = "source_url", Value = "https://m.weibo.cn/detail/123456789", Confidence = 0.86 }
-                    }
-                }
+                new() { ImageId = image.ImageId, Tags = tags }
             }
         };
-        var modelResultJson = JsonSerializer.Serialize(modelResult, TaggingJobCodec.JsonOptions);
-        var handler = new StubHttpMessageHandler((_, _, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+    }
+
+    private static HttpResponseMessage ChatResponse(string content, string finishReason = "stop")
+    {
+        return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
         {
             Content = new StringContent(JsonSerializer.Serialize(new
             {
@@ -2693,135 +3031,963 @@ internal static class Program
                     new
                     {
                         index = 0,
-                        finish_reason = "stop",
-                        message = new { role = "assistant", content = modelResultJson, reasoning_content = "researched" }
+                        finish_reason = finishReason,
+                        message = new { role = "assistant", content }
                     }
-                },
-                usage = new { server_tool_use = new { tool_search = 1, tool_image_search = 1, tool_fetch = 1 } }
+                }
             }), Encoding.UTF8, "application/json")
-        }));
-        using var http = new HttpClient(handler);
-        using var worker = new DeepSeekApiTagWorker(queue, settings, library, http);
-        Assert(worker.IsAvailable, "配置 API key 后 DeepSeek worker 可用：" + worker.DisplayStatus);
-        Assert(worker.DisplayStatus.Contains("deepseek-flash", StringComparison.Ordinal) &&
-               worker.DisplayStatus.Contains("深度思考 high", StringComparison.Ordinal) &&
-               !worker.DisplayStatus.Contains("sk-test-secret-not-real", StringComparison.Ordinal),
-            "worker 状态显示模型/研究模式且不泄露 key");
-        var next = await worker.FindNextQueuedRunAsync();
-        Equal(run.RunId, next!.RunId, "DeepSeek worker 找到 queued run");
-        var outcome = await worker.ProcessRunAsync(next);
-        Assert(outcome.Success, "DeepSeek worker 成功写 inbox：" + outcome.Error);
-        var poll = await queue.PollAndApplyAsync();
-        Equal(1, poll.AppliedThisPoll, "DeepSeek 结果经现有队列应用");
-        Equal(0, poll.FailedThisPoll, "DeepSeek 结果校验不失败");
+        };
+    }
 
-        Equal(1, handler.Requests.Count, "单图只发一次 DeepSeek API 请求");
-        var request = handler.Requests[0];
-        Equal("POST", request.Method, "Chat Completions POST");
-        Equal("https://deepseek.test/v1/chat/completions", request.Uri, "Chat Completions endpoint");
-        Equal("Bearer sk-test-secret-not-real", request.Authorization, "Authorization 使用 Bearer key");
-        using (var body = JsonDocument.Parse(request.Body))
+    private static List<ImageOpenTagAssignment> ActiveOpen(LibraryService library, Guid imageId, int typeId)
+        => library.OpenTagAssignments
+            .Where(a => a.ImageId == imageId && a.TypeId == typeId &&
+                        !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, a))
+            .ToList();
+
+    // -----------------------------------------------------------------
+    // 5d. Portable AI profiles, credentials and legacy migration
+    // -----------------------------------------------------------------
+    private static Task TestLocalAiProfileChanges()
+    {
+        using var temp = new TempDirectory("local-ai-profile");
+        var paths = new AppPaths(temp.Path);
+        var credentials = new FakeAiCredentialStore();
+        var store = new SettingsStore(paths, credentials);
+        var settings = store.Load();
+        var profile = settings.GetActiveAiProfile()!;
+        var local = new AiLocalStateStore(Path.Combine(temp.Path, "pauses.json"));
+        var pauseKey = profile.Id + "/" + AiEndpoint.GetEndpointHash(profile);
+        const string key = "test-only-local-key";
+        var initial = store.ApplyAiProfileChange(settings, local, profile, AiProfileAction.Activate,
+            hasPending: false, newKey: key);
+        Assert(initial.Success && !local.IsPaused(pauseKey), "空图库使用预设和一个 Key 即可启用");
+        Equal(key, AiCredentialService.Resolve(credentials, store.Load().GetActiveAiProfile()).ApiKey,
+            "重启后自动读取本机 Key");
+        Assert(!File.ReadAllText(paths.SettingsPath).Contains(key), "配置文件不存 Key");
+
+        var save = store.ApplyAiProfileChange(settings, local, profile, AiProfileAction.Save,
+            hasPending: true, newKey: "new-test-key", confirmReplacement: true);
+        Assert(save.Success && new AiLocalStateStore(local.StatePath).IsPaused(pauseKey),
+            "普通保存新 Key 不启动既有任务，重启仍暂停");
+        using (File.Open(local.StatePath, FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            var root = body.RootElement;
-            Equal("deepseek-flash", root.GetProperty("model").GetString(), "请求模型 deepseek-flash");
-            Equal("enabled", root.GetProperty("thinking").GetProperty("type").GetString(), "thinking enabled");
-            Equal("high", root.GetProperty("reasoning_effort").GetString(), "reasoning_effort high");
-            Assert(!root.GetProperty("stream").GetBoolean(), "stream=false");
-            var toolTypes = root.GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("type").GetString()).ToList();
-            Assert(toolTypes.SequenceEqual(new[] { "deepseek_web_search", "deepseek_read_url" }), "声明 DeepSeek 服务端搜索与读链接工具");
-            var contentBlocks = root.GetProperty("messages")[0].GetProperty("content").EnumerateArray().ToList();
-            var textPrompt = contentBlocks.Single(b => b.GetProperty("type").GetString() == "text").GetProperty("text").GetString()!;
-            var imageUrl = contentBlocks.Single(b => b.GetProperty("type").GetString() == "image_url").GetProperty("image_url").GetProperty("url").GetString()!;
-            Assert(imageUrl.StartsWith("data:image/jpeg;base64,", StringComparison.Ordinal), "请求包含实际 JPEG data URL");
-            var imageBytes = Convert.FromBase64String(imageUrl["data:image/jpeg;base64,".Length..]);
-            Assert(imageBytes.Length > 100 && imageBytes[0] == 0xFF && imageBytes[1] == 0xD8, "上传图片是本地编码的 JPEG");
-            using var bitmapStream = new MemoryStream(imageBytes);
-            var frame = BitmapDecoder.Create(bitmapStream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames[0];
-            Assert(Math.Max(frame.PixelWidth, frame.PixelHeight) <= 1600, "研究图有界缩放（最长边 <=1600）");
-            foreach (var term in new[] { "deepseek_web_search", "deepseek_read_url", "image search", "deep search", "source_url", "Coser", "manual", "raw JSON" })
-            {
-                Assert(textPrompt.Contains(term, StringComparison.OrdinalIgnoreCase), "研究 prompt 包含：" + term);
-            }
+            local.SetPaused(pauseKey, AiPauseReasons.UserKeepPaused);
+            Equal(AiPauseReasons.StateUnavailable, new AiLocalStateStore(local.StatePath).GetPauseReason(pauseKey),
+                "暂停文件无法读取时禁止判为空闲");
+            var resume = store.ApplyAiProfileChange(settings, local, profile, AiProfileAction.Activate,
+                hasPending: true, newKey: "unsaved", confirmReplacement: true);
+            Assert(!resume.Success, "无法清除持久化暂停时不能成功恢复");
         }
+        Assert(local.IsPaused(pauseKey), "清除失败后保留旧暂停");
+        Assert(store.ApplyAiProfileChange(settings, local, profile, AiProfileAction.Activate, true).Success,
+            "显式确认恢复后清除暂停");
+        using (File.Open(local.StatePath, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var pause = store.ApplyAiProfileChange(settings, local, profile, AiProfileAction.ActivatePaused,
+                hasPending: true, newKey: "unsaved", confirmReplacement: true);
+            Assert(!pause.Success, "写入暂停标记失败不报告成功");
+        }
+        Equal("new-test-key", AiCredentialService.Resolve(credentials, profile).ApiKey,
+            "暂停写入失败不提交新 Key");
+        var renamed = profile.Clone();
+        renamed.Name = "changed";
+        using (File.Open(paths.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var replacement = store.ApplyAiProfileChange(settings, local, renamed, AiProfileAction.Save,
+                hasPending: true, newKey: "replacement", confirmReplacement: true);
+            Assert(!replacement.Success && !local.IsPaused(pauseKey), "设置写入失败回滚暂停状态");
+            Equal(profile.Name, settings.GetActiveAiProfile()!.Name, "回滚内存连接名称");
+            Equal("new-test-key", AiCredentialService.Resolve(credentials, profile).ApiKey, "替换失败恢复旧凭据");
+            var deletion = store.ApplyAiProfileChange(settings, local, profile, AiProfileAction.Delete,
+                hasPending: false, clearKey: true);
+            Assert(!deletion.Success && settings.GetActiveAiProfile()?.Id == profile.Id, "删除失败保留原连接");
+            Equal("new-test-key", AiCredentialService.Resolve(credentials, profile).ApiKey, "删除失败恢复原凭据");
+        }
+        File.WriteAllText(local.StatePath, "{broken");
+        Equal(AiPauseReasons.StateUnavailable, new AiLocalStateStore(local.StatePath).GetPauseReason(pauseKey),
+            "损坏的暂停文件不能触发上传");
+        return Task.CompletedTask;
+    }
 
-        var activeIp = library.OpenTagAssignments.Where(x => x.ImageId == image.ImageId && x.TypeId == ipType.TypeId &&
-                                                             !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, x)).ToList();
-        Assert(activeIp.Count == 1 && activeIp[0].IsManual && activeIp[0].Value == "EVA", "DeepSeek 结果不覆盖人工开放 ip");
-        var activeCharacter = library.OpenTagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == characterType.TypeId &&
-                                                                    !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, x));
-        Assert(activeCharacter.IsAi && activeCharacter.Value == "绫波丽 / Rei Ayanami", "DeepSeek 开放角色写入 AI");
-        var activePlatform = library.OpenTagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == platformType.TypeId);
-        var activeUrl = library.OpenTagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == urlType.TypeId);
-        var activeCoser = library.OpenTagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == coserType.TypeId);
-        Assert(activePlatform.IsAi && activePlatform.Value == "微博" && activeCoser.IsAi && activeCoser.Value == "微博@research_coser" &&
-               activeUrl.IsAi && activeUrl.Value == "https://m.weibo.cn/detail/123456789", "DeepSeek 开放平台/Coser/原帖链接写入 AI");
-        var manualContent = library.TagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == contentType.TypeId);
-        Assert(manualContent.IsManual && manualContent.ValueId == contentType.FindValue("photo")!.ValueId, "DeepSeek 结果不覆盖人工封闭 content");
-        var aiRating = library.TagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == ratingType.TypeId);
-        Assert(aiRating.IsAi && aiRating.ValueId == ratingType.FindValue("general")!.ValueId, "DeepSeek 封闭 rating 正常回写");
-
-        // Missing key: unavailable, no network call, queued run is marked failed.
+    private static Task TestAiProfilesAndCredentialMigration()
+    {
+        using var temp = new TempDirectory("ai-profile-migration");
         var previousEnvKey = Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY");
         try
         {
             Environment.SetEnvironmentVariable("DEEPSEEK_API_KEY", null);
-            settings.AiDeepSeekApiKey = string.Empty;
-            var noKeyHandler = new StubHttpMessageHandler((_, _, _) => throw new InvalidOperationException("无 key 不应发请求"));
-            using var noKeyHttp = new HttpClient(noKeyHandler);
-            using var noKeyWorker = new DeepSeekApiTagWorker(queue, settings, library, noKeyHttp);
-            Assert(!noKeyWorker.IsAvailable && noKeyWorker.DisplayStatus.Contains("未配置 DeepSeek API Key", StringComparison.Ordinal),
-                "无 API key 时 worker 明确不可用");
-            var noKeyRun = (await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate)).Run!;
-            var noKeyOutcome = await noKeyWorker.ProcessRunAsync(noKeyRun);
-            Assert(!noKeyOutcome.Success && noKeyOutcome.Error!.Contains("未配置 DeepSeek API Key", StringComparison.Ordinal),
-                "无 key 的 run 失败并给出原因");
-            Equal(0, noKeyHandler.Requests.Count, "无 key 时不发 HTTP 请求");
+            var endpoint = "https://Example.COM:443/v1/";
+            Assert(AiEndpoint.TryNormalizeBaseUrl(endpoint, out var normalized, out var urlError),
+                "规范化 HTTPS 根地址：" + urlError);
+            Equal("https://example.com/v1", normalized, "去掉尾部斜杠并保留路径");
+            Equal(AiEndpoint.ComputeEndpointHash(AiAdapters.ChatVision, normalized),
+                AiEndpoint.ComputeEndpointHash(AiAdapters.ChatVision, "https://example.com/v1"),
+                "显式 443 与默认端口/尾部斜杠摘要一致");
+            Assert(AiEndpoint.ComputeEndpointHash(AiAdapters.ChatVision, normalized) !=
+                   AiEndpoint.ComputeEndpointHash(AiAdapters.ChatVision, "https://example.com:8443/v1"),
+                "有效端口参与摘要");
+            Assert(AiEndpoint.ComputeEndpointHash(AiAdapters.ChatVision, normalized) !=
+                   AiEndpoint.ComputeEndpointHash(AiAdapters.ChatVision, "https://example.com/V1"),
+                "路径前缀大小写参与摘要");
+            Assert(AiEndpoint.ComputeEndpointHash(AiAdapters.ChatVision, normalized) !=
+                   AiEndpoint.ComputeEndpointHash(AiAdapters.DeepSeekResearch, normalized),
+                "适配器参与摘要");
+            foreach (var bad in new[]
+                     {
+                         "http://example.com/v1", "https://user:pass@example.com/v1",
+                         "https://example.com/v1?x=1", "https://example.com/v1?", "https://example.com/v1#frag"
+                     })
+            {
+                Assert(!AiEndpoint.TryNormalizeBaseUrl(bad, out _, out _), "拒绝不安全或未绑定根地址：" + bad);
+            }
+
+            // Fresh installation: builtin-api and no automatic uploads; stable persisted profile id.
+            var freshPaths = new AppPaths(Path.Combine(temp.Path, "fresh"));
+            var freshStore = new SettingsStore(freshPaths, new FakeAiCredentialStore());
+            var fresh = freshStore.Load();
+            Equal(AiEngines.BuiltinApi, fresh.AiTaggingEngine, "全新配置默认内置 API");
+            Equal(false, fresh.AutoTagOnImport, "全新配置自动入队默认关闭");
+            Equal(1, fresh.AiProfiles.Count, "全新配置有默认连接记录");
+            Assert(Guid.TryParse(fresh.AiProfiles[0].Id, out _), "默认连接有稳定 UUID");
+            Assert(File.Exists(freshPaths.SettingsPath), "首次载入写入初始设置");
+            var freshReload = freshStore.Load();
+            Equal(fresh.AiProfiles[0].Id, freshReload.AiProfiles[0].Id, "重启后连接 ID 保持稳定");
+
+            // Design-doc style settings without an explicit schema field are still recognized by profile keys.
+            var snippetPaths = new AppPaths(Path.Combine(temp.Path, "snippet"));
+            Directory.CreateDirectory(snippetPaths.ConfigRoot);
+            var snippetId = Guid.NewGuid().ToString("D");
+            File.WriteAllText(snippetPaths.SettingsPath, JsonSerializer.Serialize(new
+            {
+                AiTaggingEngine = "builtin-api",
+                ActiveAiProfileId = snippetId,
+                AiProfiles = new[]
+                {
+                    new
+                    {
+                        id = snippetId, name = "日常看图", adapter = "chat-vision",
+                        baseUrl = "https://example.invalid/v1", model = "vision-model",
+                        mode = "visual", timeoutSeconds = 120
+                    }
+                }
+            }), Encoding.UTF8);
+            var snippetLoaded = new SettingsStore(snippetPaths, new FakeAiCredentialStore()).Load();
+            Equal(snippetId, snippetLoaded.GetActiveAiProfile()!.Id, "配置片段按连接键识别并保留稳定 UUID");
+            Equal("日常看图", snippetLoaded.GetActiveAiProfile()!.Name, "配置片段连接名称保留");
+            Equal("https://example.invalid/v1", snippetLoaded.GetActiveAiProfile()!.BaseUrl, "配置片段端点保留");
+
+            // Legacy official DeepSeek direct API: migrate to research preset and local credential.
+            const string legacySecret = "sk-legacy-official-not-real";
+            var legacyPaths = new AppPaths(Path.Combine(temp.Path, "legacy-official"));
+            WriteLegacySettings(legacyPaths, "deepseek-api", legacySecret, "https://api.deepseek.com",
+                "deepseek-chat", "max", 321);
+            var legacyCredentials = new FakeAiCredentialStore();
+            var legacyStore = new SettingsStore(legacyPaths, legacyCredentials);
+            var migrated = legacyStore.Load();
+            Equal(AiEngines.BuiltinApi, migrated.AiTaggingEngine, "旧 deepseek-api 映射为内置 API");
+            Equal(string.Empty, migrated.AiDeepSeekApiKey, "迁移后内存设置不含明文 Key");
+            var migratedProfile = migrated.GetActiveAiProfile()!;
+            Equal(AiAdapters.DeepSeekResearch, migratedProfile.Adapter, "迁移保留研究适配器语义");
+            Equal(AiTagModes.Research, migratedProfile.Mode, "迁移保留联网研究模式");
+            Equal("https://api.deepseek.com", migratedProfile.BaseUrl, "迁移保留端点");
+            Equal("deepseek-chat", migratedProfile.Model, "迁移保留模型");
+            Equal("max", migratedProfile.ReasoningEffort, "迁移保留推理强度");
+            Equal(321, migratedProfile.TimeoutSeconds, "迁移保留超时");
+            var legacyDisk = File.ReadAllText(legacyPaths.SettingsPath);
+            Assert(!legacyDisk.Contains(legacySecret, StringComparison.Ordinal), "迁移后 settings.json 不含明文 Key");
+            using (var diskDoc = JsonDocument.Parse(legacyDisk))
+            {
+                Assert(!diskDoc.RootElement.TryGetProperty("AiDeepSeekApiKey", out _),
+                    "迁移后 settings.json 不再包含旧版明文 Key 字段");
+            }
+            var migratedResolution = AiCredentialService.Resolve(legacyCredentials, migratedProfile);
+            Assert(migratedResolution.Source == AiCredentialSource.SavedLocal &&
+                   migratedResolution.ApiKey == legacySecret, "旧 Key 已写入本机凭据并可读回");
+            var migratedReload = new SettingsStore(legacyPaths, legacyCredentials).Load();
+            Equal(migratedProfile.Id, migratedReload.GetActiveAiProfile()!.Id, "迁移后重启保持同一连接 ID");
+
+            foreach (var otherKey in new[] { "", "separate-install-key" })
+            {
+                var otherPaths = new AppPaths(Path.Combine(temp.Path, "other-" + otherKey.Length));
+                WriteLegacySettings(otherPaths, "deepseek-api", otherKey, "https://api.deepseek.com",
+                    "deepseek-chat", "max", 321);
+                var other = new SettingsStore(otherPaths, legacyCredentials).Load();
+                Assert(!other.AiMigrationPending && other.ActiveAiProfileId != migratedProfile.Id,
+                    "独立安装的相同旧参数生成各自的连接 ID");
+                Equal(otherKey, AiCredentialService.Resolve(legacyCredentials, other.GetActiveAiProfile()).ApiKey ?? "",
+                    "不同配置根互不借用账号");
+            }
+
+            // Env fallback only for official DeepSeek default root; custom endpoints stay independent.
+            Assert(AiCredentialService.TryClear(legacyCredentials, migratedProfile, out _), "测试准备：清除迁移 Key");
+            Environment.SetEnvironmentVariable("DEEPSEEK_API_KEY", "env-key-only");
+            try
+            {
+                var envResolution = AiCredentialService.Resolve(legacyCredentials, migratedProfile);
+                Assert(envResolution.Source == AiCredentialSource.EnvironmentFallback &&
+                       envResolution.ApiKey == "env-key-only", "官方默认端点允许 DEEPSEEK_API_KEY 后备来源");
+                var customProfile = migratedProfile.Clone();
+                customProfile.BaseUrl = "https://custom.example/v1";
+                var customResolution = AiCredentialService.Resolve(legacyCredentials, customProfile);
+                Assert(customResolution.Source == AiCredentialSource.None && !customResolution.HasKey,
+                    "自定义端点不能读取任意环境变量");
+                var prefixedOfficial = migratedProfile.Clone();
+                prefixedOfficial.BaseUrl = "https://api.deepseek.com/v1";
+                Assert(AiCredentialService.Resolve(legacyCredentials, prefixedOfficial).Source == AiCredentialSource.None,
+                    "只有官方默认根地址才允许环境变量后备");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("DEEPSEEK_API_KEY", null);
+            }
+
+            // Two machine-local stores for the same portable profile do not overwrite each other.
+            var machineA = new FakeAiCredentialStore();
+            var machineB = new FakeAiCredentialStore();
+            var isolatedProfile = migratedProfile.Clone();
+            Assert(AiCredentialService.TrySave(machineA, isolatedProfile, "machine-a-key", out _), "机器 A 保存 Key");
+            Assert(AiCredentialService.Resolve(machineB, isolatedProfile).Source == AiCredentialSource.None,
+                "机器 B 不会读取机器 A 的 Key");
+            Assert(AiCredentialService.TrySave(machineB, isolatedProfile, "machine-b-key", out _), "机器 B 保存 Key");
+            Equal("machine-b-key", AiCredentialService.Resolve(machineB, isolatedProfile).ApiKey, "B 用 B 的 Key");
+            Equal("machine-a-key", AiCredentialService.Resolve(machineA, isolatedProfile).ApiKey, "B 保存不影响 A");
+            Assert(AiCredentialService.TryClear(machineB, isolatedProfile, out _), "机器 B 清除 Key");
+            Equal("machine-a-key", AiCredentialService.Resolve(machineA, isolatedProfile).ApiKey, "B 清除不影响 A");
+            var changedRoot = isolatedProfile.Clone();
+            changedRoot.BaseUrl = "https://other.example/v1";
+            Assert(AiCredentialService.Resolve(machineA, changedRoot).Source == AiCredentialSource.None,
+                "改端点必须重新绑定，旧 Key 不自动发往新地址");
+
+            // Legacy custom endpoint requires explicit destination confirmation before migration.
+            const string customSecret = "sk-legacy-custom-not-real";
+            var customPaths = new AppPaths(Path.Combine(temp.Path, "legacy-custom"));
+            WriteLegacySettings(customPaths, "deepseek-api", customSecret, "https://custom.example/v1",
+                "vision-x", "low", 45);
+            var customCredentials = new FakeAiCredentialStore();
+            var customStore = new SettingsStore(customPaths, customCredentials);
+            var customMigrated = customStore.Load();
+            Assert(customMigrated.AiMigrationPending && customMigrated.AiMigrationNeedsCustomEndpointConfirmation,
+                "旧自定义端点首次载入等待确认目标");
+            Assert(File.ReadAllText(customPaths.SettingsPath).Contains(customSecret, StringComparison.Ordinal),
+                "确认前保留原始设置文件与明文 Key");
+            Assert(AiCredentialService.Resolve(customCredentials, customMigrated.GetActiveAiProfile()!).Source ==
+                   AiCredentialSource.None, "确认前不写入本机凭据");
+            AssertThrows<InvalidOperationException>(() => customStore.Save(customMigrated),
+                "迁移未完成时普通保存被阻止，不丢原 Key");
+            var stillPending = customStore.CompleteLegacyMigration(customMigrated, confirmCustomEndpoint: false);
+            Assert(!stillPending.Completed && stillPending.NeedsCustomEndpointConfirmation, "未确认目标不会迁移");
+            var confirmed = customStore.CompleteLegacyMigration(customMigrated, confirmCustomEndpoint: true);
+            Assert(confirmed.Completed, "确认自定义目标后迁移完成：" + confirmed.Error);
+            Assert(!File.ReadAllText(customPaths.SettingsPath).Contains(customSecret, StringComparison.Ordinal),
+                "确认迁移后 settings.json 去除明文 Key");
+            Assert(customCredentials.Secrets.ContainsValue(customSecret), "自定义端点旧 Key 写入绑定本机凭据");
+            var customProfileNow = customMigrated.GetActiveAiProfile()!;
+            Equal("https://custom.example/v1", customProfileNow.BaseUrl, "自定义端点原样保留");
+            Equal("vision-x", customProfileNow.Model, "自定义端点模型保留");
+            Equal(45, customProfileNow.TimeoutSeconds, "自定义端点超时保留");
+            Equal("low", customProfileNow.ReasoningEffort, "自定义端点推理强度保留");
+
+            // Credential store failure leaves old file intact and can be retried.
+            const string failureSecret = "sk-legacy-failure-not-real";
+            var failurePaths = new AppPaths(Path.Combine(temp.Path, "legacy-failure"));
+            WriteLegacySettings(failurePaths, "deepseek-api", failureSecret, "https://api.deepseek.com",
+                "deepseek-flash", "high", 600);
+            var failureCredentials = new FakeAiCredentialStore { FailWrites = true };
+            var failureStore = new SettingsStore(failurePaths, failureCredentials);
+            var failedMigration = failureStore.Load();
+            Assert(failedMigration.AiMigrationPending && !string.IsNullOrWhiteSpace(failedMigration.AiMigrationError),
+                "凭据库写入失败报告迁移未完成");
+            Assert(File.ReadAllText(failurePaths.SettingsPath).Contains(failureSecret, StringComparison.Ordinal),
+                "凭据写入失败保留原设置文件");
+            AssertThrows<InvalidOperationException>(() => failureStore.Save(failedMigration),
+                "迁移未完成时普通保存不能丢弃旧 Key");
+            failureCredentials.FailWrites = false;
+            var retried = failureStore.CompleteLegacyMigration(failedMigration);
+            Assert(retried.Completed, "凭据库恢复后迁移可重试完成：" + retried.Error);
+            Assert(!File.ReadAllText(failurePaths.SettingsPath).Contains(failureSecret, StringComparison.Ordinal),
+                "重试成功后清除设置中的明文 Key");
+            Assert(failureCredentials.Secrets.ContainsValue(failureSecret), "重试成功后 Key 在凭据库");
+
+            // Existing conflicting local credential is never overwritten without explicit action.
+            const string conflictSecret = "sk-legacy-conflict-not-real";
+            var conflictPaths = new AppPaths(Path.Combine(temp.Path, "legacy-conflict"));
+            WriteLegacySettings(conflictPaths, "deepseek-api", conflictSecret, "https://api.deepseek.com",
+                "deepseek-chat", "max", 321);
+            var conflictCredentials = new FakeAiCredentialStore();
+            // Simulate an interrupted migration of this exact settings file.
+            conflictCredentials.FailWrites = true;
+            var conflictProfile = new SettingsStore(conflictPaths, conflictCredentials).Load().GetActiveAiProfile()!;
+            conflictCredentials.FailWrites = false;
+            Assert(AiCredentialService.TrySave(conflictCredentials, conflictProfile, "existing-different-key", out _),
+                "测试准备：本机已有不同 Key");
+            var conflictStore = new SettingsStore(conflictPaths, conflictCredentials);
+            var conflictMigration = conflictStore.Load();
+            Assert(conflictMigration.AiMigrationPending && conflictMigration.AiMigrationConflict,
+                "已有不同本机 Key 时报告冲突");
+            Assert(File.ReadAllText(conflictPaths.SettingsPath).Contains(conflictSecret, StringComparison.Ordinal),
+                "冲突时原设置文件保持不变");
+            Assert(conflictCredentials.Secrets.Values.Contains("existing-different-key") &&
+                   !conflictCredentials.Secrets.ContainsValue(conflictSecret),
+                "冲突时未静默覆盖本机凭据");
+            var overwrite = conflictStore.CompleteLegacyMigration(conflictMigration, overwriteExistingCredential: true);
+            Assert(overwrite.Completed, "显式确认后才覆盖冲突凭据：" + overwrite.Error);
+            Assert(conflictCredentials.Secrets.ContainsValue(conflictSecret), "确认后本机凭据替换为新迁移 Key");
+
+            // Existing explicit DSH and unknown engines remain selected (no silent fallback).
+            var dshPaths = new AppPaths(Path.Combine(temp.Path, "legacy-dsh"));
+            Directory.CreateDirectory(dshPaths.ConfigRoot);
+            File.WriteAllText(dshPaths.SettingsPath,
+                "{\"WindowWidth\":1500,\"AiTaggingEngine\":\"dsh-cli\",\"AiDshModel\":\"deepseek-flash\"}", Encoding.UTF8);
+            var dshLoaded = new SettingsStore(dshPaths, new FakeAiCredentialStore()).Load();
+            Equal(AiEngines.DshCli, dshLoaded.AiTaggingEngine, "旧显式 DSH 选择保留");
+            var unknownPaths = new AppPaths(Path.Combine(temp.Path, "legacy-unknown"));
+            Directory.CreateDirectory(unknownPaths.ConfigRoot);
+            File.WriteAllText(unknownPaths.SettingsPath,
+                "{\"AiTaggingEngine\":\"future-provider\"}", Encoding.UTF8);
+            var unknownLoaded = new SettingsStore(unknownPaths, new FakeAiCredentialStore()).Load();
+            Equal("future-provider", unknownLoaded.AiTaggingEngine, "未知引擎保留等待用户选择");
+
+            // App-private legacy DSH copy detection/cleanup touches only the portable copy.
+            var storeRoot = Path.Combine(temp.Path, "dsh-store");
+            var copyPath = DshCredentialCopyService.GetAppPrivateCredentialPath(storeRoot);
+            Directory.CreateDirectory(Path.GetDirectoryName(copyPath)!);
+            File.WriteAllText(copyPath, "credentials: encrypted-placeholder");
+            Assert(DshCredentialCopyService.HasAppPrivateCopy(storeRoot), "检测到旧 DSH 应用私有凭据副本");
+            Assert(DshCredentialCopyService.TryDeleteAppPrivateCopy(storeRoot, out var deleteError),
+                "显式清理应用私有 DSH 副本：" + deleteError);
+            Assert(!DshCredentialCopyService.HasAppPrivateCopy(storeRoot), "清理后应用私有副本不存在");
         }
         finally
         {
             Environment.SetEnvironmentVariable("DEEPSEEK_API_KEY", previousEnvKey);
-            settings.AiDeepSeekApiKey = "sk-test-secret-not-real";
         }
 
-        // HTTP 401: failed run, sanitized error, no tag changes.
-        var unauthorizedRun = (await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate)).Run!;
-        var unauthorizedHandler = new StubHttpMessageHandler((_, _, _) => Task.FromResult(
-            new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized)
-            {
-                Content = new StringContent("{\"error\":{\"message\":\"Authentication Fails (invalid api key)\",\"type\":\"invalid_request_error\"}}",
-                    Encoding.UTF8, "application/json")
-            }));
-        using var unauthorizedHttp = new HttpClient(unauthorizedHandler);
-        using (var unauthorizedWorker = new DeepSeekApiTagWorker(queue, settings, library, unauthorizedHttp))
-        {
-            var unauthorizedOutcome = await unauthorizedWorker.ProcessRunAsync(unauthorizedRun);
-            Assert(!unauthorizedOutcome.Success && unauthorizedOutcome.Error!.Contains("HTTP 401", StringComparison.Ordinal) &&
-                   unauthorizedOutcome.Error.Contains("Authentication Fails", StringComparison.Ordinal),
-                "HTTP 401 带可读错误标记失败");
-            Assert(!unauthorizedOutcome.Error.Contains("sk-test-secret-not-real", StringComparison.Ordinal), "401 错误不泄露 key");
-        }
-        Assert(library.OpenTagAssignments.Count(x => x.TypeId == characterType.TypeId) == 1, "401 失败不写部分开放标签");
+        return Task.CompletedTask;
+    }
 
-        // finish_reason=length must fail rather than parsing a truncated answer.
-        var lengthRun = (await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate)).Run!;
-        var lengthHandler = new StubHttpMessageHandler((_, _, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+    private static void WriteLegacySettings(
+        AppPaths paths,
+        string engine,
+        string key,
+        string baseUrl,
+        string model,
+        string reasoning,
+        int timeoutSeconds)
+    {
+        Directory.CreateDirectory(paths.ConfigRoot);
+        var json = JsonSerializer.Serialize(new
         {
-            Content = new StringContent(JsonSerializer.Serialize(new
-            {
-                choices = new[] { new { index = 0, finish_reason = "length", message = new { role = "assistant", content = "{truncated" } } }
-            }), Encoding.UTF8, "application/json")
-        }));
-        using var lengthHttp = new HttpClient(lengthHandler);
-        using (var lengthWorker = new DeepSeekApiTagWorker(queue, settings, library, lengthHttp))
+            WindowWidth = 1440,
+            AiTaggingEngine = engine,
+            AiDeepSeekApiKey = key,
+            AiDeepSeekBaseUrl = baseUrl,
+            AiDeepSeekModel = model,
+            AiDeepSeekReasoningEffort = reasoning,
+            AiDeepSeekTimeoutSeconds = timeoutSeconds
+        });
+        File.WriteAllText(paths.SettingsPath, json, Encoding.UTF8);
+    }
+
+    // -----------------------------------------------------------------
+    // 5e. Built-in adapters, scope preservation, queue binding, validation
+    // -----------------------------------------------------------------
+    private static async Task TestAiHarnessAndQueueBinding()
+    {
+        using var temp = new TempDirectory("ai-harness-queue");
+        var fixtures = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        var aPath = Path.Combine(gallery, "a.jpg");
+        var bPath = Path.Combine(gallery, "b.jpg");
+        var cPath = Path.Combine(gallery, "c.jpg");
+        var dPath = Path.Combine(gallery, "d.jpg");
+        File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), aPath);
+        File.Copy(Path.Combine(fixtures, "orientation6.jpg"), bPath);
+        File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), cPath);
+        File.Copy(Path.Combine(fixtures, "orientation6.jpg"), dPath);
+        var paths = new AppPaths(Path.Combine(temp.Path, "data"));
+        var library = new LibraryService(paths, new WindowsPropertyMetadataReader());
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        var byName = library.Images.ToDictionary(i => i.FileName, StringComparer.OrdinalIgnoreCase);
+        var a = byName["a.jpg"];
+        var b = byName["b.jpg"];
+        var c = byName["c.jpg"];
+        var d = byName["d.jpg"];
+
+        // Add a custom open type to verify visual mode skips it by default.
+        var customOpen = new TagTypeDefinition(0, "fan_artist", "画师", 30, new List<TagValueDefinition>
         {
-            var lengthOutcome = await lengthWorker.ProcessRunAsync(lengthRun);
-            Assert(!lengthOutcome.Success && lengthOutcome.Error!.Contains("finish_reason=length", StringComparison.Ordinal),
-                "finish_reason=length 判失败");
+            new(0, 0, "none", "无", true, 0, "None")
+        }, "自定义开放类型：用于测试画面模式默认跳过。", "Fan artist", true, true);
+        var updated = await library.ApplyTagLibraryAsync(
+            new TagLibrary("test-v5-custom", library.TagLibrary.Types.Append(customOpen).ToList()));
+        Assert(updated.Changed, "添加自定义开放类型用于视觉范围测试");
+        var appliedCustom = library.TagLibrary.FindType("fan_artist")!;
+        Assert(AiTagScope.GetSkippedVisualOpenTypes(library.TagLibrary).Contains("画师"),
+            "视觉模式跳过列表列出仅开放的自定义类型");
+
+        var content = library.TagLibrary.FindType("content")!;
+        var rating = library.TagLibrary.FindType("rating")!;
+        var outfit = library.TagLibrary.FindType("outfit")!;
+        var ip = library.TagLibrary.FindType("ip")!;
+        var sourceUrl = library.TagLibrary.FindType("source_url")!;
+
+        // a: manual IP + old research source_url/outfit. Visual refresh preserves manual IP and research-only URL.
+        await library.SetImageOpenTagsAsync(a.ImageId, ip.TypeId, new[] { "EVA" });
+        var seededResearch = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(a.ImageId, "source_url", "https://old.example/post/1", 0.88),
+            new TagSuggestion(a.ImageId, "outfit", "sailor_uniform", 0.77)
+        });
+        Assert(seededResearch.AppliedCount == 2, "测试准备：写入旧 AI 研究结果");
+
+        var credentials = new FakeAiCredentialStore();
+        var visualProfile = new AiConnectionProfile
+        {
+            Id = Guid.NewGuid().ToString("D"),
+            Name = "画面识别测试",
+            Adapter = AiAdapters.ChatVision,
+            BaseUrl = "https://vision.test/v1",
+            Model = "vision-model",
+            Mode = AiTagModes.Visual,
+            TimeoutSeconds = 90,
+            ReasoningEffort = ""
+        };
+        var profileA = new AiConnectionProfile
+        {
+            Id = Guid.NewGuid().ToString("D"),
+            Name = "研究账号 A",
+            Adapter = AiAdapters.DeepSeekResearch,
+            BaseUrl = "https://research-a.test/v1",
+            Model = "research-a-model",
+            Mode = AiTagModes.Research,
+            TimeoutSeconds = 90,
+            ReasoningEffort = "high"
+        };
+        var profileB = new AiConnectionProfile
+        {
+            Id = Guid.NewGuid().ToString("D"),
+            Name = "视觉账号 B",
+            Adapter = AiAdapters.ChatVision,
+            BaseUrl = "https://vision-b.test/v1",
+            Model = "vision-b-model",
+            Mode = AiTagModes.Visual,
+            TimeoutSeconds = 90,
+            ReasoningEffort = ""
+        };
+        foreach (var p in new[] { visualProfile, profileA, profileB })
+        {
+            Assert(AiCredentialService.TrySave(credentials, p, "sk-" + p.Id, out var err), "保存测试连接 Key：" + err);
         }
-        Assert(library.OpenTagAssignments.Count(x => x.TypeId == urlType.TypeId) == 1, "截断结果不写半份标签");
+
+        var queue = new AiTagQueueService(paths, library);
+        await queue.InitializeAsync();
+        var localState = new AiLocalStateStore(Path.Combine(temp.Path, "ai-local.json"));
+        var visualBinding = AiExecutionBinding.ForProfile(visualProfile);
+        var corrupt = (await queue.EnqueueAsync(new[] { a.ImageId }, AiTagRunReasons.SingleUpdate, visualBinding)).Run!;
+        await File.WriteAllTextAsync(queue.GetOutboxPath(corrupt.RunId),
+            JsonSerializer.Serialize(new { runId = corrupt.RunId.ToString("N"), images = (object?)null }));
+        var valid = (await queue.EnqueueAsync(new[] { b.ImageId }, AiTagRunReasons.SingleUpdate, visualBinding)).Run!;
+        Equal(valid.RunId, (await queue.FindNextRunnableRunAsync(visualBinding))!.RunId,
+            "损坏 images 不阻塞之后的合法任务");
+        Equal(AiTagRunStatuses.Failed, new SqliteCatalogStore(paths.StoreRoot).LoadAiTagRuns()
+            .Single(r => r.RunId == corrupt.RunId).Status, "损坏任务独立归档");
+        var visualEnqueued = await queue.EnqueueAsync(
+            new[] { a.ImageId, b.ImageId, c.ImageId, d.ImageId }, AiTagRunReasons.BatchUpdate, visualBinding);
+        Assert(visualEnqueued.Run is not null, "画面识别批量任务入队");
+        var visualJob = JsonSerializer.Deserialize<TaggingJobDocument>(
+            await File.ReadAllTextAsync(queue.GetOutboxPath(visualEnqueued.Run!.RunId)), TaggingJobCodec.JsonOptions)!;
+        var visualTargets = visualJob.Execution!.TargetTypeKeys[a.ImageId.ToString("N")];
+        Assert(!visualTargets.Contains("source_url", StringComparer.OrdinalIgnoreCase) &&
+               !visualTargets.Contains("coser", StringComparer.OrdinalIgnoreCase) &&
+               !visualTargets.Contains("source_platform", StringComparer.OrdinalIgnoreCase) &&
+               !visualTargets.Contains("fan_artist", StringComparer.OrdinalIgnoreCase) &&
+               !visualTargets.Contains("ip", StringComparer.OrdinalIgnoreCase),
+            "画面模式仅请求封闭类型及开放 ip/character，跳过人工与仅开放自定义类型");
+        Assert(visualTargets.Contains("character", StringComparer.OrdinalIgnoreCase) &&
+               visualTargets.Contains("outfit", StringComparer.OrdinalIgnoreCase) &&
+               visualTargets.Contains("content", StringComparer.OrdinalIgnoreCase),
+            "画面模式请求未人工覆盖的封闭类型与开放 character");
+        Assert(!visualJob.Types.Any(t => t.Key is "source_url" or "source_platform" or "coser" or "fan_artist"),
+            "视觉任务类型定义不包含仅开放或被跳过的类型");
+
+        var visualHandler = new StubHttpMessageHandler((_, body, _) =>
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            var prompt = root.GetProperty("messages")[0].GetProperty("content")[0].GetProperty("text").GetString()!;
+            var currentImageId = ExtractJsonStringValue(prompt, "\"imageId\":\"");
+            Assert(!string.IsNullOrWhiteSpace(ExtractJsonStringValue(prompt, "\"runId\":\"")) &&
+                   !string.IsNullOrWhiteSpace(ExtractJsonStringValue(prompt, "\"libraryVersion\":\"")),
+                "视觉 prompt 含 runId/libraryVersion 输出形状");
+            var imageGuid = Guid.ParseExact(currentImageId, "N");
+            var keys = visualJob.Execution.TargetTypeKeys[currentImageId];
+            var jobForImage = new TaggingJobDocument
+            {
+                RunId = visualJob.RunId,
+                LibraryVersion = visualJob.LibraryVersion,
+                Types = visualJob.Types,
+                Images = new List<TaggingJobImage> { new() { ImageId = currentImageId } }
+            };
+            var one = BuildResultForTargets(jobForImage, library,
+                new TaggingJobImage { ImageId = currentImageId }, keys);
+            Assert(one.Items[0].ImageId == imageGuid.ToString("N"), "视觉模拟结果匹配请求图片");
+            return Task.FromResult(ChatResponse(JsonSerializer.Serialize(one, TaggingJobCodec.JsonOptions)));
+        });
+        using var visualHttp = new HttpClient(visualHandler);
+        using var visualWorker = new BuiltinApiTagWorker(
+            queue, library, new AppSettings
+            {
+                AiTaggingEngine = AiEngines.BuiltinApi,
+                ActiveAiProfileId = visualProfile.Id,
+                AiProfiles = new List<AiConnectionProfile> { visualProfile }
+            },
+            visualHttp, credentials, localState, delay: (_, _) => Task.CompletedTask);
+        Assert(visualWorker.IsAvailable, "视觉 worker 可用：" + visualWorker.DisplayStatus);
+        var visualRun = await visualWorker.FindNextQueuedRunAsync();
+        Equal(visualEnqueued.Run!.RunId, visualRun?.RunId ?? Guid.Empty, "视觉 worker 找到匹配任务");
+        var visualOutcome = await visualWorker.ProcessRunAsync(visualRun!);
+        Assert(visualOutcome.Success, "视觉批量任务（每图独立请求）成功：" + visualOutcome.Error);
+        Equal(4, visualHandler.Requests.Count, "内置 API 每图一项，共四次请求");
+        var firstRequest = visualHandler.Requests[0];
+        Equal("https://vision.test/v1/chat/completions", firstRequest.Uri, "视觉请求到配置根地址 + /chat/completions");
+        Equal("Bearer sk-" + visualProfile.Id, firstRequest.Authorization, "视觉请求使用 Bearer 凭据");
+        using (var doc = JsonDocument.Parse(firstRequest.Body))
+        {
+            var root = doc.RootElement;
+            Assert(!root.TryGetProperty("tools", out _) &&
+                   !root.TryGetProperty("thinking", out _) &&
+                   !root.TryGetProperty("reasoning_effort", out _),
+                "通用视觉请求不声明工具、思考或推理字段");
+            Assert(!root.GetProperty("stream").GetBoolean(), "通用视觉请求非流式");
+            var blocks = root.GetProperty("messages")[0].GetProperty("content").EnumerateArray().ToList();
+            var imageBlock = blocks.Single(x => x.GetProperty("type").GetString() == "image_url")
+                .GetProperty("image_url");
+            Assert(!imageBlock.TryGetProperty("detail", out _), "通用视觉请求不使用图片 detail 参数");
+            var prompt = blocks.Single(x => x.GetProperty("type").GetString() == "text").GetProperty("text").GetString()!;
+            Assert(!prompt.Contains("EVA", StringComparison.Ordinal) &&
+                   !prompt.Contains("a.jpg", StringComparison.Ordinal) &&
+                   !prompt.Contains(gallery, StringComparison.OrdinalIgnoreCase) &&
+                   !prompt.Contains("old.example", StringComparison.Ordinal) &&
+                   !prompt.Contains("existingTags", StringComparison.OrdinalIgnoreCase),
+                "视觉 prompt 不含已有标签值、文件名或本地路径");
+        }
+
+        var visualPoll = await queue.PollAndApplyAsync();
+        Equal(1, visualPoll.AppliedThisPoll, "视觉严格校验结果成功应用");
+        var ipAfter = ActiveOpen(library, a.ImageId, ip.TypeId).Single();
+        Assert(ipAfter.IsManual && ipAfter.Value == "EVA", "画面刷新保留人工 IP");
+        var urlAfter = ActiveOpen(library, a.ImageId, sourceUrl.TypeId).Single();
+        Assert(urlAfter.IsAi && urlAfter.Value == "https://old.example/post/1", "画面刷新保留未请求的旧研究原帖链接");
+        var outfitAfter = library.TagAssignments.Single(x => x.ImageId == a.ImageId && x.TypeId == outfit.TypeId);
+        Assert(outfitAfter.IsAi && outfitAfter.ValueId == outfit.NoneValue.ValueId, "画面刷新更新已请求的旧 AI 服装值");
+
+        // Cancel before send / rewrite job scope cannot bypass strict validation at poll time.
+        var tamperedRun = (await queue.EnqueueAsync(new[] { c.ImageId }, AiTagRunReasons.SingleUpdate, visualBinding)).Run!;
+        var tamperedJob = JsonSerializer.Deserialize<TaggingJobDocument>(
+            await File.ReadAllTextAsync(queue.GetOutboxPath(tamperedRun.RunId)), TaggingJobCodec.JsonOptions)!;
+        var tamperedItem = new TaggingResultDocument
+        {
+            SchemaVersion = 1,
+            RunId = tamperedRun.RunId.ToString("N"),
+            LibraryVersion = library.TagLibrary.Version,
+            Items = new List<TaggingResultItem>
+            {
+                new()
+                {
+                    ImageId = c.ImageId.ToString("N"),
+                    Tags = new List<TaggingResultEntry>
+                    {
+                        new() { Type = "source_url", Value = "https://injected.example/x", Confidence = 0.9 }
+                    }
+                }
+            }
+        };
+        await File.WriteAllTextAsync(queue.GetInboxPath(tamperedRun.RunId),
+            JsonSerializer.Serialize(tamperedItem, TaggingJobCodec.JsonOptions));
+        var tamperedPoll = await queue.PollAndApplyAsync();
+        Equal(1, tamperedPoll.FailedThisPoll, "Poll 阶段拒绝绕过范围的外部 inbox 结果");
+        var tamperedLedger = new SqliteCatalogStore(paths.StoreRoot).LoadAiTagRuns().Single(r => r.RunId == tamperedRun.RunId);
+        Equal(AiTagRunStatuses.Failed, tamperedLedger.Status, "越界结果任务标记 failed");
+        Assert(ActiveOpen(library, c.ImageId, sourceUrl.TypeId).Count == 0, "越界结果未写入任何标签");
+
+        // Binding: queued A work stays queued when only B is active; matching B work proceeds.
+        var bindingA = AiExecutionBinding.ForProfile(profileA);
+        var bindingB = AiExecutionBinding.ForProfile(profileB);
+        var runA = (await queue.EnqueueAsync(new[] { c.ImageId }, AiTagRunReasons.SingleUpdate, bindingA)).Run!;
+        var runB = (await queue.EnqueueAsync(new[] { d.ImageId }, AiTagRunReasons.SingleUpdate, bindingB)).Run!;
+        var jobA = JsonSerializer.Deserialize<TaggingJobDocument>(
+            await File.ReadAllTextAsync(queue.GetOutboxPath(runA.RunId)), TaggingJobCodec.JsonOptions)!;
+        var jobB = JsonSerializer.Deserialize<TaggingJobDocument>(
+            await File.ReadAllTextAsync(queue.GetOutboxPath(runB.RunId)), TaggingJobCodec.JsonOptions)!;
+        var handlerB = new StubHttpMessageHandler((_, _, _) =>
+        {
+            var result = BuildResultForTargets(jobB, library, jobB.Images[0],
+                jobB.Execution!.TargetTypeKeys[d.ImageId.ToString("N")]);
+            return Task.FromResult(ChatResponse(JsonSerializer.Serialize(result, TaggingJobCodec.JsonOptions)));
+        });
+        using var httpB = new HttpClient(handlerB);
+        using var workerB = new BuiltinApiTagWorker(
+            queue, library, new AppSettings
+            {
+                AiTaggingEngine = AiEngines.BuiltinApi,
+                ActiveAiProfileId = profileB.Id,
+                AiProfiles = new List<AiConnectionProfile> { profileB }
+            },
+            httpB, credentials, localState, delay: (_, _) => Task.CompletedTask);
+        var nextB = await workerB.FindNextQueuedRunAsync();
+        Equal(runB.RunId, nextB?.RunId ?? Guid.Empty, "B worker 跳过更早的 A 任务，领取匹配的 B 任务");
+        Equal(0, handlerB.Requests.Count, "查找任务阶段不发送请求");
+        Assert((await workerB.ProcessRunAsync(nextB!)).Success, "B 任务成功");
+        Equal(1, (await queue.PollAndApplyAsync()).AppliedThisPoll, "B 结果应用");
+        Equal(1, handlerB.Requests.Count, "B 只发送自己的请求");
+        var ledgerRuns = new SqliteCatalogStore(paths.StoreRoot).LoadAiTagRuns();
+        Equal(AiTagRunStatuses.Queued, ledgerRuns.Single(r => r.RunId == runA.RunId).Status,
+            "切换连接不改变旧 A 任务目标，仍保持 queued");
+        var handlerA = new StubHttpMessageHandler((_, _, _) =>
+        {
+            var result = BuildResultForTargets(jobA, library, jobA.Images[0],
+                jobA.Execution!.TargetTypeKeys[c.ImageId.ToString("N")]);
+            return Task.FromResult(ChatResponse(JsonSerializer.Serialize(result, TaggingJobCodec.JsonOptions)));
+        });
+        using var httpA = new HttpClient(handlerA);
+        using var workerA = new BuiltinApiTagWorker(
+            queue, library, new AppSettings
+            {
+                AiTaggingEngine = AiEngines.BuiltinApi,
+                ActiveAiProfileId = profileA.Id,
+                AiProfiles = new List<AiConnectionProfile> { profileA }
+            },
+            httpA, credentials, localState, delay: (_, _) => Task.CompletedTask);
+        Equal(runA.RunId, (await workerA.FindNextQueuedRunAsync())?.RunId ?? Guid.Empty,
+            "切回 A 后仍可继续旧目标任务");
+        Assert((await workerA.ProcessRunAsync(runA!)).Success, "A 任务成功");
+        Equal(1, (await queue.PollAndApplyAsync()).AppliedThisPoll, "A 结果应用");
+
+        // Library change cancels queued runs and worker sends zero requests afterward.
+        var staleRun = (await queue.EnqueueAsync(new[] { c.ImageId }, AiTagRunReasons.SingleUpdate, bindingA)).Run!;
+        Equal(1, await queue.CancelQueuedRunsForLibraryChangeAsync(), "标签库变更取消 queued 任务");
+        var staleHandler = new StubHttpMessageHandler((_, _, _) => throw new InvalidOperationException("已取消任务不应发请求"));
+        using var staleHttp = new HttpClient(staleHandler);
+        using var staleWorker = new BuiltinApiTagWorker(
+            queue, library, new AppSettings
+            {
+                AiTaggingEngine = AiEngines.BuiltinApi,
+                ActiveAiProfileId = profileA.Id,
+                AiProfiles = new List<AiConnectionProfile> { profileA }
+            },
+            staleHttp, credentials, localState, delay: (_, _) => Task.CompletedTask);
+        Equal<AiTagRun?>(null, await staleWorker.FindNextQueuedRunAsync(), "已取消任务不再交给 worker");
+        Equal(0, staleHandler.Requests.Count, "已取消任务零请求");
+
+        // Supersede: newer run for same image replaces older queued run.
+        var supersededRun = (await queue.EnqueueAsync(new[] { c.ImageId }, AiTagRunReasons.SingleUpdate, bindingA)).Run!;
+        var newerRun = (await queue.EnqueueAsync(new[] { c.ImageId }, AiTagRunReasons.SingleUpdate, bindingA)).Run!;
+        Equal(newerRun.RunId, (await workerA.FindNextQueuedRunAsync())?.RunId ?? Guid.Empty,
+            "新任务取代旧任务，worker 只领取新任务");
+        // Clean newer run by cancel to keep state tidy.
+        await queue.CancelQueuedRunsForLibraryChangeAsync();
+
+        // All-manual scope produces no outbox job and no request.
+        foreach (var type in library.TagLibrary.Types)
+        {
+            if (type.IsOpen)
+            {
+                await library.SetImageOpenTagsAsync(d.ImageId, type.TypeId, Array.Empty<string>());
+            }
+            else
+            {
+                await library.SetImageTypeTagsAsync(d.ImageId, type.TypeId, new[] { type.NoneValue.ValueId });
+            }
+        }
+        var emptyEnqueue = await queue.EnqueueAsync(new[] { d.ImageId }, AiTagRunReasons.SingleUpdate, bindingA);
+        Assert(emptyEnqueue.Run is null && emptyEnqueue.SkippedAllManualImageIds.Contains(d.ImageId),
+            "全人工或空目标范围不入队且零请求");
+
+        // Strict result validation: exact type set, unique image, finite confidence, versions.
+        var validScope = new Dictionary<string, IReadOnlyList<string>>
+        {
+            [c.ImageId.ToString("N")] = new[] { "content", "rating", "ip", "character" }
+        };
+        TaggingResultDocument StrictDoc(
+            IEnumerable<TaggingResultEntry>? tags = null,
+            string? runId = null,
+            string? libraryVersion = null,
+            IEnumerable<TaggingResultItem>? items = null)
+        {
+            return new TaggingResultDocument
+            {
+                SchemaVersion = 1,
+                RunId = runId ?? "abc",
+                LibraryVersion = libraryVersion ?? library.TagLibrary.Version,
+                Items = items?.ToList() ?? new List<TaggingResultItem>
+                {
+                    new()
+                    {
+                        ImageId = c.ImageId.ToString("N"),
+                        Tags = tags?.ToList() ?? new List<TaggingResultEntry>
+                        {
+                            new() { Type = "content", Value = "photo", Confidence = 0.8 },
+                            new() { Type = "rating", Value = "general", Confidence = 0.8 },
+                            new() { Type = "ip", Value = "EVA", Confidence = 0.8 },
+                            new() { Type = "character", Value = "绫波丽", Confidence = 0.8 }
+                        }
+                    }
+                }
+            };
+        }
+
+        Assert(AiResultValidator.ValidateStrict(StrictDoc(), library.TagLibrary, "abc", library.TagLibrary.Version, validScope).Errors.Count == 0,
+            "严格结果校验接受完整类型集合与有限置信度");
+        Assert(AiResultValidator.ValidateStrict(StrictDoc(tags: new[]
+        {
+            new TaggingResultEntry { Type = "content", Value = "photo", Confidence = 0.8 },
+            new TaggingResultEntry { Type = "rating", Value = "general", Confidence = 0.8 },
+            new TaggingResultEntry { Type = "ip", Value = "EVA", Confidence = 0.8 }
+        }), library.TagLibrary, "abc", library.TagLibrary.Version, validScope).Errors.Count > 0,
+            "严格校验拒绝遗漏请求类型");
+        Assert(AiResultValidator.ValidateStrict(StrictDoc(tags: new[]
+        {
+            new TaggingResultEntry { Type = "content", Value = "photo", Confidence = 0.8 },
+            new TaggingResultEntry { Type = "rating", Value = "general", Confidence = 0.8 },
+            new TaggingResultEntry { Type = "ip", Value = "EVA", Confidence = 0.8 },
+            new TaggingResultEntry { Type = "character", Value = "绫波丽", Confidence = 0.8 },
+            new TaggingResultEntry { Type = "coser", Value = "somebody", Confidence = 0.8 }
+        }), library.TagLibrary, "abc", library.TagLibrary.Version, validScope).Errors.Count > 0,
+            "严格校验拒绝额外未请求类型");
+        Assert(AiResultValidator.ValidateStrict(StrictDoc(tags: new[]
+        {
+            new TaggingResultEntry { Type = "content", Value = "photo", Confidence = 1.1 },
+            new TaggingResultEntry { Type = "rating", Value = "general", Confidence = 0.8 },
+            new TaggingResultEntry { Type = "ip", Value = "EVA", Confidence = 0.8 },
+            new TaggingResultEntry { Type = "character", Value = "绫波丽", Confidence = 0.8 }
+        }), library.TagLibrary, "abc", library.TagLibrary.Version, validScope).Errors.Count > 0,
+            "严格校验拒绝越界置信度");
+        Assert(AiResultValidator.ValidateStrict(StrictDoc(tags: new[]
+        {
+            new TaggingResultEntry { Type = "content", Value = "photo", Confidence = null },
+            new TaggingResultEntry { Type = "rating", Value = "general", Confidence = 0.8 },
+            new TaggingResultEntry { Type = "ip", Value = "EVA", Confidence = 0.8 },
+            new TaggingResultEntry { Type = "character", Value = "绫波丽", Confidence = 0.8 }
+        }), library.TagLibrary, "abc", library.TagLibrary.Version, validScope).Errors.Count > 0,
+            "严格校验拒绝缺失置信度");
+        Assert(AiResultValidator.ValidateStrict(StrictDoc(runId: "other"), library.TagLibrary, "abc", library.TagLibrary.Version, validScope).Errors.Count > 0,
+            "严格校验拒绝错误 runId");
+        Assert(AiResultValidator.ValidateStrict(StrictDoc(libraryVersion: "other"), library.TagLibrary, "abc", library.TagLibrary.Version, validScope).Errors.Count > 0,
+            "严格校验拒绝错误 libraryVersion");
+        Assert(AiResultValidator.ValidateStrict(StrictDoc(items: new List<TaggingResultItem>()), library.TagLibrary, "abc", library.TagLibrary.Version, validScope).Errors.Count > 0,
+            "严格校验拒绝空结果");
+        var duplicate = StrictDoc();
+        duplicate.Items.Add(duplicate.Items[0]);
+        Assert(AiResultValidator.ValidateStrict(duplicate, library.TagLibrary, "abc", library.TagLibrary.Version, validScope).Errors.Count > 0,
+            "严格校验拒绝重复 imageId");
+
+        // Shared JSON extractor accepts one object / single fence and rejects prose or multiple objects.
+        Equal("{\"a\":1}", AiResultJsonParser.ExtractSingleJsonObject("```json\n{\"a\":1}\n```"), "接受单层 JSON 代码围栏");
+        AssertThrows<InvalidDataException>(() => AiResultJsonParser.ExtractSingleJsonObject("{\"a\":1}{\"b\":2}"),
+            "拒绝多个结果对象");
+        AssertThrows<InvalidDataException>(() => AiResultJsonParser.ExtractSingleJsonObject("prefix {\"a\":1}"),
+            "拒绝正文拼接前缀");
+        AssertThrows<InvalidDataException>(() => AiResultJsonParser.ExtractSingleJsonObject("{\"a\":1} suffix"),
+            "拒绝正文拼接后缀");
+        AssertThrows<InvalidDataException>(() => AiResultJsonParser.ExtractSingleJsonObject("```json\n{\"a\":1}\n```\nmore"),
+            "拒绝代码围栏后多余正文");
+
+        // "Save only" pause marker is machine-local and survives worker restart until resumed.
+        var keepPauseKey = profileA.Id + "/" + AiEndpoint.GetEndpointHash(profileA);
+        localState.SetPaused(keepPauseKey, AiPauseReasons.UserKeepPaused);
+        using (var pausedWorker = new BuiltinApiTagWorker(
+                   queue, library, new AppSettings
+                   {
+                       AiTaggingEngine = AiEngines.BuiltinApi,
+                       ActiveAiProfileId = profileA.Id,
+                       AiProfiles = new List<AiConnectionProfile> { profileA }
+                   },
+                   httpClient: null, credentialStore: credentials, localStateStore: localState,
+                   delay: (_, _) => Task.CompletedTask))
+        {
+            Assert(!pausedWorker.IsAvailable && pausedWorker.DisplayStatus.Contains("暂停", StringComparison.Ordinal),
+                "仅保存的暂停标记在 worker 重启后仍生效");
+            Equal<AiTagRun?>(null, await pausedWorker.FindNextQueuedRunAsync(), "暂停状态下不领取任务");
+            pausedWorker.Resume();
+            Assert(pausedWorker.IsAvailable && localState.GetPauseReason(keepPauseKey) is null,
+                "显式恢复清除本机暂停标记并恢复可用");
+        }
+
+        // Synthetic connection test: success verifies color/position and JSON shape; no gallery input.
+        var connectionProfile = visualProfile.Clone();
+        connectionProfile.TimeoutSeconds = 1;
+        var connectionHandler = new StubHttpMessageHandler((_, body, _) =>
+        {
+            using var requestDoc = JsonDocument.Parse(body);
+            var blocks = requestDoc.RootElement.GetProperty("messages")[0].GetProperty("content").EnumerateArray().ToList();
+            var prompt = blocks.Single(x => x.GetProperty("type").GetString() == "text").GetProperty("text").GetString()!;
+            var dataUrl = blocks.Single(x => x.GetProperty("type").GetString() == "image_url")
+                .GetProperty("image_url").GetProperty("url").GetString()!;
+            var jpeg = Convert.FromBase64String(dataUrl["data:image/jpeg;base64,".Length..]);
+            var samples = SampleGridColors(jpeg);
+            var targetMarker = "locate the color ";
+            var targetStart = prompt.IndexOf(targetMarker, StringComparison.Ordinal) + targetMarker.Length;
+            var targetEnd = prompt.IndexOf('.', targetStart);
+            var targetColor = prompt[targetStart..targetEnd].Trim();
+            var positions = new[] { "top-left", "top-right", "bottom-left", "bottom-right" };
+            var targetIndex = Array.FindIndex(samples, s => string.Equals(s, targetColor, StringComparison.OrdinalIgnoreCase));
+            var answer = JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                kind = "meow-connection-test",
+                bottomRightColor = samples[3],
+                targetColor,
+                targetPosition = positions[Math.Max(0, targetIndex)],
+                confidence = 0.97
+            });
+            return Task.FromResult(ChatResponse(answer));
+        });
+        using var connectionHttp = new HttpClient(connectionHandler);
+        var connectionResult = await AiConnectionTester.TestAsync(connectionProfile, "sk-test", connectionHttp);
+        Assert(connectionResult.Success, "合成色块图连接测试成功：" + connectionResult.Message);
+        Equal(1, connectionHandler.Requests.Count, "连接测试只发送一次请求");
+        Assert(connectionHandler.Requests[0].Body.Contains("synthetic", StringComparison.OrdinalIgnoreCase),
+            "连接测试请求使用合成图说明");
+        var authTestHandler = new StubHttpMessageHandler((_, _, _) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized)));
+        using var authTestHttp = new HttpClient(authTestHandler);
+        var authTest = await AiConnectionTester.TestAsync(connectionProfile, "sk-test", authTestHttp);
+        Assert(!authTest.Success && authTest.ErrorCategory == AiErrorCategory.Authentication, "连接测试区分认证错误");
+        var inputTestHandler = new StubHttpMessageHandler((_, _, _) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.BadRequest)));
+        using var inputTestHttp = new HttpClient(inputTestHandler);
+        var inputTest = await AiConnectionTester.TestAsync(connectionProfile, "sk-test", inputTestHttp);
+        Assert(!inputTest.Success && inputTest.ErrorCategory == AiErrorCategory.RejectedInput, "连接测试区分图片输入错误");
+        var formatTestHandler = new StubHttpMessageHandler((_, _, _) =>
+            Task.FromResult(ChatResponse("not a JSON object")));
+        using var formatTestHttp = new HttpClient(formatTestHandler);
+        var formatTest = await AiConnectionTester.TestAsync(connectionProfile, "sk-test", formatTestHttp);
+        Assert(!formatTest.Success && formatTest.ErrorCategory == AiErrorCategory.ResponseFormat, "连接测试区分响应格式错误");
+        var timeoutHandler = new StubHttpMessageHandler(async (_, _, ct) =>
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK);
+        });
+        using var timeoutHttp = new HttpClient(timeoutHandler);
+        var timeoutTest = await AiConnectionTester.TestAsync(connectionProfile, "sk-test", timeoutHttp);
+        Assert(!timeoutTest.Success && timeoutTest.ErrorCategory == AiErrorCategory.Timeout, "连接测试区分超时错误");
+
         library.Shutdown();
     }
 
+    private static string ExtractJsonStringValue(string prompt, string marker)
+    {
+        var start = prompt.IndexOf(marker, StringComparison.Ordinal);
+        if (start < 0)
+        {
+            return string.Empty;
+        }
+
+        start += marker.Length;
+        var end = prompt.IndexOf('"', start);
+        return end > start ? prompt[start..end] : string.Empty;
+    }
+
+    private static string[] SampleGridColors(byte[] jpeg)
+    {
+        using var stream = new MemoryStream(jpeg);
+        var frame = BitmapDecoder.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames[0];
+        var converted = new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
+        var width = converted.PixelWidth;
+        var height = converted.PixelHeight;
+        var stride = width * 4;
+        var pixels = new byte[height * stride];
+        converted.CopyPixels(pixels, stride, 0);
+        var support = new[]
+        {
+            ("red", 235, 35, 35), ("green", 35, 190, 70),
+            ("blue", 35, 80, 235), ("yellow", 240, 205, 25)
+        };
+        var centers = new[] { (width / 4, height / 4), (width * 3 / 4, height / 4),
+            (width / 4, height * 3 / 4), (width * 3 / 4, height * 3 / 4) };
+        return centers.Select(point =>
+        {
+            var offset = point.Item2 * stride + point.Item1 * 4;
+            var b = pixels[offset];
+            var g = pixels[offset + 1];
+            var r = pixels[offset + 2];
+            return support.OrderBy(c => (c.Item2 - r) * (c.Item2 - r) + (c.Item3 - g) * (c.Item3 - g) +
+                                        (c.Item4 - b) * (c.Item4 - b)).First().Item1;
+        }).ToArray();
+    }
+
+    private sealed class FakeAiCredentialStore : IAiCredentialStore
+    {
+        public Dictionary<string, string> Secrets { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool FailReads { get; set; }
+        public bool FailWrites { get; set; }
+        public bool FailDeletes { get; set; }
+
+        public bool TryRead(string targetName, out string secret, out string error)
+        {
+            secret = string.Empty;
+            error = string.Empty;
+            if (FailReads)
+            {
+                error = "simulated read failure";
+                return false;
+            }
+
+            if (Secrets.TryGetValue(targetName, out var value))
+            {
+                secret = value;
+            }
+
+            return true;
+        }
+
+        public bool TryWrite(string targetName, string secret, out string error)
+        {
+            error = string.Empty;
+            if (FailWrites)
+            {
+                error = "simulated write failure";
+                return false;
+            }
+
+            Secrets[targetName] = secret;
+            return true;
+        }
+
+        public bool TryDelete(string targetName, out string error)
+        {
+            error = string.Empty;
+            if (FailDeletes)
+            {
+                error = "simulated delete failure";
+                return false;
+            }
+
+            Secrets.Remove(targetName);
+            return true;
+        }
+    }
+
+    private static void AssertThrows<T>(Action action, string what) where T : Exception
+    {
+        try
+        {
+            action();
+        }
+        catch (T)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"{what}：期望 {typeof(T).Name}，实际 {ex.GetType().Name}");
+        }
+
+        throw new InvalidOperationException($"{what}：未抛出 {typeof(T).Name}");
+    }
     // -----------------------------------------------------------------
     // 13. Multi-select tag types (schema v9): multiple rows per image/type,
     // manual toggles, AI multi-value write-back, per-value expiry, job checks.

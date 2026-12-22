@@ -1,0 +1,25 @@
+<Window x:Class="PicViewer.AiResumeChoiceWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="保存并启用 · 喵喵图库" Width="520" SizeToContent="Height"
+        ResizeMode="NoResize" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        Background="{StaticResource WindowBrush}" Foreground="{StaticResource InkBrush}"
+        FontFamily="{StaticResource AppFont}" UseLayoutRounding="True">
+    <StackPanel Margin="24,20,24,18">
+        <TextBlock Text="该连接有等待中的任务" FontSize="17" FontWeight="Bold" />
+        <TextBlock x:Name="MessageText" Margin="0,10,0,0" FontSize="12.5"
+                   Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap" LineHeight="20" />
+        <TextBlock Margin="0,8,0,0" FontSize="11.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" LineHeight="18"
+                   Text="「仅保存」会在当前电脑保留暂停标记，重启后仍保持暂停且不会发送请求；仍可在模型连接页点击「恢复待处理任务」。" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+            <Button Style="{StaticResource PrimaryButtonStyle}" Content="保存并恢复" Click="Resume_Click"
+                    Height="36" Padding="14,5" Margin="0,0,8,0"
+                    AutomationProperties.Name="保存并恢复等待任务" />
+            <Button Style="{StaticResource SecondaryButtonStyle}" Content="仅保存" Click="SaveOnly_Click"
+                    Height="36" Padding="14,5" Margin="0,0,8,0"
+                    AutomationProperties.Name="仅保存并保持暂停" />
+            <Button Style="{StaticResource SecondaryButtonStyle}" Content="取消" Click="Cancel_Click"
+                    Height="36" Padding="14,5" AutomationProperties.Name="取消保存" />
+        </StackPanel>
+    </StackPanel>
+</Window>

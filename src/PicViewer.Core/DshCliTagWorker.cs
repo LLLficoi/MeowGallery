@@ -92,11 +92,13 @@ public sealed class DshCliTagWorker : IAiTaggingWorker
     private readonly string _sessionsRoot;
     private readonly string _effectiveDshHome;
     private readonly DshCliAvailability _availability;
+    private readonly AiExecutionBinding _binding;
 
     public DshCliTagWorker(AiTagQueueService queue, AppSettings settings)
     {
         _queue = queue;
         _options = DshCliTagWorkerOptions.FromSettings(settings);
+        _binding = AiExecutionBinding.ForDsh(settings);
         _availability = ResolveAvailability(_options);
         _patchPath = Path.Combine(queue.BridgeRoot, "dsh-cli", "meow-headless.patch.yml");
         _sessionsRoot = Path.Combine(queue.BridgeRoot, "dsh-cli", "sessions");
@@ -140,7 +142,8 @@ public sealed class DshCliTagWorker : IAiTaggingWorker
     }
 
     public async Task<AiTagRun?> FindNextQueuedRunAsync(CancellationToken cancellationToken = default)
-        => await _queue.GetNextQueuedRunWithoutInboxAsync(cancellationToken).ConfigureAwait(false);
+        => await _queue.FindNextRunnableRunAsync(_binding, requireBound: true, cancellationToken)
+            .ConfigureAwait(false);
 
     public async Task<AiTagWorkerOutcome> ProcessRunAsync(AiTagRun run, CancellationToken cancellationToken = default)
     {
@@ -476,32 +479,7 @@ public sealed class DshCliTagWorker : IAiTaggingWorker
     }
 
     public static string ExtractResultJson(string stdout)
-    {
-        var text = stdout.Trim().Trim('\uFEFF');
-        if (text.StartsWith("```", StringComparison.Ordinal))
-        {
-            var firstLineEnd = text.IndexOf('\n');
-            if (firstLineEnd >= 0)
-            {
-                text = text[(firstLineEnd + 1)..];
-            }
-
-            var lastFence = text.LastIndexOf("```", StringComparison.Ordinal);
-            if (lastFence >= 0)
-            {
-                text = text[..lastFence];
-            }
-        }
-
-        var start = text.IndexOf('{');
-        var end = text.LastIndexOf('}');
-        if (start < 0 || end <= start)
-        {
-            throw new InvalidDataException("DSH CLI 未返回 JSON 结果。");
-        }
-
-        return text[start..(end + 1)].Trim();
-    }
+        => AiResultJsonParser.ExtractSingleJsonObject(stdout);
 
     private static string SummarizeProcessError(int exitCode, string stderr, string stdout)
     {

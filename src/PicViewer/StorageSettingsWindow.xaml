@@ -120,11 +120,8 @@
                                   FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"
                                   Margin="0,12,0,0"
                                   AutomationProperties.Name="导入新图片时自动由 AI 判断标签" />
-                        <TextBlock FontSize="11.5" Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap"
-                                   LineHeight="19" Margin="0,7,0,0">
-                            开启后只对首次进入图库的新图片生成 AI 任务；已有图片不会自动重跑，可用右侧“批量选择”或单张右键“更新 AI 标签”。
-                            人工 · Override 的类型永远不被覆盖；关闭开关会取消尚未处理的自动导入任务。
-                        </TextBlock>
+                        <TextBlock Text="{Binding AiAutoTagHint}" FontSize="11.5" Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap"
+                                   LineHeight="19" Margin="0,7,0,0" />
                         <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                             <Button Style="{StaticResource SecondaryButtonStyle}" Content="编辑标签库…"
                                     Click="EditTagLibrary_Click" Height="32" Padding="12,5" FontSize="11.5"
@@ -134,41 +131,52 @@
                                        VerticalAlignment="Center" Margin="10,0,0,0" />
                         </StackPanel>
                         <Border Height="1" Background="{StaticResource HairlineBrush}" Margin="0,13,0,11" />
-                        <TextBlock Text="AI 研究 worker" FontSize="12.5" FontWeight="SemiBold" />
-                        <CheckBox x:Name="DeepSeekWorkerCheck" Margin="0,8,0,0"
-                                  Content="使用 DeepSeek API 研究型 worker（deepseek_web_search 图片搜索 + 深度思考 + 网页读取）"
-                                  FontSize="12" Foreground="{StaticResource InkBrush}"
-                                  AutomationProperties.Name="使用 DeepSeek API 研究型 worker" />
-                        <TextBlock FontSize="11" Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap"
-                                   LineHeight="17" Margin="0,5,0,0">
-                            每张图会把本地缩放后的一张 JPEG 和任务提示发给 DeepSeek API，由 deepseek-flash 在服务端做图片搜索/深度研究并读候选网页；原图不会被修改。取消勾选则继续使用本机 DSH CLI。
-                        </TextBlock>
-                        <TextBlock Text="DeepSeek API Key（只保存在本机 settings.json；也支持环境变量 DEEPSEEK_API_KEY；留空并保存会清除本地 key）"
-                                   FontSize="10.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,9,0,4" />
-                        <PasswordBox x:Name="DeepSeekApiKeyBox" FontSize="12" Padding="7,5"
-                                     AutomationProperties.Name="DeepSeek API Key" />
-                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                            <Button Style="{StaticResource SecondaryButtonStyle}" Content="保存 AI 配置并重启 worker"
-                                    Click="ApplyAiSettings_Click" Height="32" Padding="12,5" FontSize="11.5"
-                                    AutomationProperties.Name="保存 AI 配置并重启 worker" />
-                            <TextBlock Text="{Binding AiDeepSeekApiKeyStatus}" FontSize="11"
-                                       Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"
-                                       Margin="10,0,0,0" />
+                        <StackPanel>
+                            <TextBlock Text="模型连接" FontSize="12.5" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding AiEngineSummaryText}" FontSize="11.5" TextWrapping="Wrap"
+                                       Foreground="{StaticResource InkSoftBrush}" LineHeight="19" Margin="0,6,0,0" />
+                            <TextBlock Text="{Binding AiCredentialStatusText}" FontSize="11.5" TextWrapping="Wrap"
+                                       Foreground="{StaticResource InkSoftBrush}" Margin="0,4,0,0" />
+                            <WrapPanel Margin="0,9,0,0">
+                                <Button Style="{StaticResource SecondaryButtonStyle}" Content="管理模型连接…"
+                                        Click="ManageAiSettings_Click" Height="32" Padding="12,5" FontSize="11.5"
+                                        Margin="0,0,8,6" AutomationProperties.Name="管理模型连接与 API Key" />
+                                <Button Style="{StaticResource SecondaryButtonStyle}" Content="恢复待处理任务"
+                                        Click="ResumeAiPending_Click" Height="32" Padding="12,5" FontSize="11.5"
+                                        Margin="0,0,0,6" AutomationProperties.Name="恢复 AI 待处理任务" />
+                            </WrapPanel>
+                            <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="10" Padding="12,9" Margin="0,6,0,0"
+                                    Visibility="{Binding HasAiMigrationWarning, Converter={StaticResource BoolToVisibility}}">
+                                <StackPanel>
+                                    <TextBlock Text="旧版设置迁移提示" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{StaticResource AccentInkBrush}" />
+                                    <TextBlock Text="{Binding AiMigrationWarning}" FontSize="11.5" TextWrapping="Wrap"
+                                               Foreground="{StaticResource AccentInkBrush}" Margin="0,4,0,0" />
+                                    <TextBlock Text="请点击「管理模型连接…」确认并完成迁移；迁移完成前不会发送 API 任务。" FontSize="11"
+                                               TextWrapping="Wrap" Foreground="{StaticResource AccentInkBrush}" Margin="0,4,0,0" />
+                                </StackPanel>
+                            </Border>
+                            <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="10" Padding="12,9" Margin="0,8,0,0"
+                                    Visibility="{Binding DshCredentialCopyExists, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="{Binding DshCredentialCopyWarning}" FontSize="11.5" TextWrapping="Wrap"
+                                           Foreground="{StaticResource AccentInkBrush}" />
+                            </Border>
+                            <Border Background="#F3EDE4" CornerRadius="10" Padding="12,10" Margin="0,10,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding DshCliStatusText}" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{StaticResource InkBrush}" TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding AiQueueStatusText}" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{StaticResource InkBrush}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                    <TextBlock FontSize="11.5" Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap"
+                                               LineHeight="18" Margin="0,5,0,0">
+                                        内置 API 完全在 Meow Gallery 进程中调度，无需安装或登录 DSH；密钥只保存在当前 Windows 用户凭据管理器。
+                                        第三方端点只接收缩放后的 JPEG、任务标识与所需类型定义；不上传原图路径、文件名或已有标签值。
+                                    </TextBlock>
+                                    <TextBlock Text="{Binding AiBridgeDirectoryDisplay}" FontFamily="Consolas" FontSize="11"
+                                               Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0" />
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
-                        <Border Background="#F3EDE4" CornerRadius="10" Padding="12,10" Margin="0,10,0,0">
-                            <StackPanel>
-                                <TextBlock Text="{Binding DshCliStatusText}" FontSize="12.5" FontWeight="SemiBold"
-                                           Foreground="{StaticResource InkBrush}" TextWrapping="Wrap" />
-                                <TextBlock Text="{Binding AiQueueStatusText}" FontSize="12.5" FontWeight="SemiBold"
-                                           Foreground="{StaticResource InkBrush}" Margin="0,4,0,0" />
-                                <TextBlock FontSize="11.5" Foreground="{StaticResource InkSoftBrush}" TextWrapping="Wrap"
-                                           LineHeight="18" Margin="0,5,0,0">
-                                    当前 worker 会自动读取任务、查看图片并生成标签；结果校验后写回 SQLite，失败归档到 failed。可在 settings.json 中调整模型、推理力度/超时等参数。DeepSeek API 研究的模型默认 deepseek-flash、reasoning_effort=high。
-                                </TextBlock>
-                                <TextBlock Text="{Binding AiBridgeDirectoryDisplay}" FontFamily="Consolas" FontSize="11"
-                                           Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0" />
-                            </StackPanel>
-                        </Border>
                     </StackPanel>
                 </Border>
 

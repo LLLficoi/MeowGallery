@@ -114,9 +114,22 @@ public partial class MainWindow : Window
         {
             _vm.ShowToast(_vm.StartupNotice);
         }
+        else if (_vm.HasAiMigrationWarning)
+        {
+            _vm.ShowToast("旧版 AI 配置迁移未完成，请在设置 → 标签与 AI → 模型连接中处理。");
+        }
+        else if (_vm.DshCredentialCopyExists)
+        {
+            _vm.ShowToast("发现旧 DSH 应用私有凭据副本：便携目录可能仍含旧登录信息，可在模型连接中显式清理。");
+        }
         else if (ExternalActions.IsLowIntegrityProcess)
         {
             _vm.ShowToast("当前以低权限沙盒方式运行：打开链接、文件夹和原图会被 Windows 阻止；请从 Windows 资源管理器直接双击 MeowGallery.exe。");
+        }
+
+        if (!string.IsNullOrWhiteSpace(_vm.StartupNotice) && _vm.HasAiMigrationWarning)
+        {
+            _vm.ShowToast(_vm.StartupNotice + " 旧版 AI 配置迁移未完成，请在模型连接中处理。");
         }
 
         SyncListSelection();
@@ -457,10 +470,7 @@ public partial class MainWindow : Window
         }
 
         var confirm = MessageBox.Show(this,
-            $"提交“{photo.FileName}”给 AI 更新标签。\n\n" +
-            "只有未标注或旧的 AI 类型会被更新；人工 · Override 的类型不会改变（包括人工选择的“无”）。\n" +
-            "任务会交给本机 DSH CLI 自动判断（使用当前 DSH 登录的模型），结果校验后写回 SQLite；原图不会被修改。\n\n" +
-            "继续？",
+            _vm.BuildAiSubmissionConfirmation(1, photo.FileName),
             "更新 AI 标签",
             MessageBoxButton.OKCancel,
             MessageBoxImage.Question);
@@ -655,7 +665,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        var message = string.Format(CultureInfo.CurrentCulture, action.ConfirmMessageFormat, _vm.BatchSelectedCount);
+        var message = action.Id == "update-ai-tags"
+            ? _vm.BuildAiBatchConfirmation(_vm.BatchSelectedCount)
+            : string.Format(CultureInfo.CurrentCulture, action.ConfirmMessageFormat, _vm.BatchSelectedCount);
         var confirm = MessageBox.Show(this, message, action.Title, MessageBoxButton.OKCancel,
             action.IsDestructive ? MessageBoxImage.Warning : MessageBoxImage.Question);
         if (confirm != MessageBoxResult.OK)

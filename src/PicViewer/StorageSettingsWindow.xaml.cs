@@ -16,8 +16,6 @@ public partial class StorageSettingsWindow : Window
         InitializeComponent();
         _vm = viewModel;
         DataContext = viewModel;
-        DeepSeekWorkerCheck.IsChecked = viewModel.UseDeepSeekResearchWorker;
-        DeepSeekApiKeyBox.Password = viewModel.AiDeepSeekApiKeyForEditing;
     }
 
     private void Close_Click(object sender, RoutedEventArgs e)
@@ -31,21 +29,25 @@ public partial class StorageSettingsWindow : Window
         window.ShowDialog();
     }
 
-    private async void ApplyAiSettings_Click(object sender, RoutedEventArgs e)
+    private void ManageAiSettings_Click(object sender, RoutedEventArgs e)
     {
-        try
+        var window = new AiSettingsWindow(_vm) { Owner = this };
+        window.ShowDialog();
+    }
+
+    private async void ResumeAiPending_Click(object sender, RoutedEventArgs e)
+    {
+        var result = await _vm.ResumeAiPendingAsync();
+        if (!result.Success)
         {
-            await _vm.ApplyAiSettingsAsync(DeepSeekWorkerCheck.IsChecked == true, DeepSeekApiKeyBox.Password);
-            DeepSeekApiKeyBox.Password = _vm.AiDeepSeekApiKeyForEditing;
-            MessageBox.Show(this,
-                "AI 配置已保存并重启 worker。\n\n" + _vm.DshCliStatusText,
-                "AI 配置", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, result.Error ?? "恢复待处理任务失败。", "AI 标签",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
         }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, "保存 AI 配置失败：\n" + ex.Message,
-                "AI 配置", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
+
+        MessageBox.Show(this, "已清除当前电脑上的暂停标记并唤醒 worker。\n\n" +
+                              _vm.DshCliStatusText + "\n" + _vm.AiQueueStatusText,
+            "恢复待处理任务", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     private async void ChangeLocation_Click(object sender, RoutedEventArgs e)

@@ -1,7 +1,88 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace PicViewer.Core.Models;
+
+/// <summary>
+/// Non-secret execution binding stored with a locally queued job. Offline CLI exports omit it.
+/// </summary>
+public sealed class TaggingJobExecution
+{
+    public string Engine { get; set; } = string.Empty;
+    public string? ProfileId { get; set; }
+    public string Adapter { get; set; } = string.Empty;
+    public string EndpointHash { get; set; } = string.Empty;
+    public string Model { get; set; } = string.Empty;
+    public string Mode { get; set; } = string.Empty;
+    public string PromptVersion { get; set; } = string.Empty;
+    /// <summary>Per imageId target type keys computed from library, mode and manual overrides at enqueue.</summary>
+    public Dictionary<string, List<string>> TargetTypeKeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool Matches(AiExecutionBinding binding)
+    {
+        if (!string.Equals(Engine, binding.Engine, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Adapter, binding.Adapter, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Mode, binding.Mode, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Model, binding.Model, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(PromptVersion, binding.PromptVersion, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(EndpointHash, binding.EndpointHash, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(binding.ProfileId))
+        {
+            return string.IsNullOrWhiteSpace(ProfileId);
+        }
+
+        return string.Equals(ProfileId, binding.ProfileId, StringComparison.OrdinalIgnoreCase);
+    }
+}
+
+public sealed record AiExecutionBinding(
+    string Engine,
+    string? ProfileId,
+    string Adapter,
+    string EndpointHash,
+    string Model,
+    string Mode,
+    string PromptVersion,
+    bool ApplyBuiltinScope)
+{
+    public static AiExecutionBinding ForProfile(AiConnectionProfile profile)
+    {
+        var normalized = AiEndpoint.TryNormalizeBaseUrl(profile.BaseUrl, out var url, out _)
+            ? url
+            : (profile.BaseUrl ?? string.Empty).Trim().TrimEnd('/');
+        return new AiExecutionBinding(
+            AiEngines.BuiltinApi,
+            profile.Id,
+            profile.Adapter.Trim().ToLowerInvariant(),
+            AiEndpoint.ComputeEndpointHash(profile.Adapter, normalized),
+            profile.Model.Trim(),
+            profile.Mode.Trim().ToLowerInvariant(),
+            AiProfileRules.PromptVersion,
+            ApplyBuiltinScope: true);
+    }
+
+    public static AiExecutionBinding ForDsh(AppSettings settings)
+    {
+        var options = DshCliTagWorkerOptions.FromSettings(settings);
+        var destination = AiEndpoint.ComputeEndpointHash(
+            "dsh-cli",
+            $"dsh:{options.Executable}|{options.EntryPath}|{options.DshHome}|{options.Provider}|{options.Model}|{options.ReasoningEffort}|{options.UseStoredAuth}");
+        return new AiExecutionBinding(
+            AiEngines.DshCli,
+            null,
+            "dsh-cli",
+            destination,
+            options.Model,
+            "legacy",
+            "dsh-cli-v1",
+            ApplyBuiltinScope: false);
+    }
+}
 
 /// <summary>File-based AI tagging job: the tag library plus the images and their existing tags.</summary>
 public sealed class TaggingJobDocument
@@ -17,6 +98,8 @@ public sealed class TaggingJobDocument
         "封闭类型遵循 types[].values 与 multiSelect：单选恰好一个 value key；多选返回所有适用 value key，没有适用值时才只返回 isNone=true 的 value，不能与正选混用。openEnded=true 的开放类型 value 为自由文本（none 时用该类型的 none key），必要时可只读联网核实；不确定返回 none，不编造。existingTags 中 source=manual 的标签是人工 Override：该图该类型整个跳过，AI 结果会被忽略。";
     public List<TaggingJobType> Types { get; set; } = new();
     public List<TaggingJobImage> Images { get; set; } = new();
+    /// <summary>Present only for locally bound queue jobs; never present in offline exports.</summary>
+    public TaggingJobExecution? Execution { get; set; }
 }
 
 public sealed class TaggingJobType
@@ -60,6 +143,8 @@ public sealed class TaggingJobExistingTag
 /// <summary>Write-back document produced by an external AI/tagger.</summary>
 public sealed class TaggingResultDocument
 {
+    // A locally constructed result defaults to v1. Wire input must declare its version.
+    [JsonRequired]
     public int SchemaVersion { get; set; } = 1;
     public string? RunId { get; set; }
     public string? LibraryVersion { get; set; }
@@ -87,7 +172,8 @@ public static class TaggingJobCodec
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         PropertyNameCaseInsensitive = true,
         ReadCommentHandling = JsonCommentHandling.Skip,
-        AllowTrailingCommas = true
+        AllowTrailingCommas = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
     public static TaggingJobDocument CreateJob(

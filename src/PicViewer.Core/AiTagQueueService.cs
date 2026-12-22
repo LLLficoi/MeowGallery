@@ -101,6 +101,264 @@ public sealed class AiTagQueueService : IDisposable
     }
 
     /// <summary>
+    /// Find the next queued run whose outbox binding matches the current worker snapshot.
+    /// Mismatched or unbound legacy jobs stay queued without blocking later matching work.
+    /// Missing or corrupt job files fail only their own run with a separate diagnostic.
+    /// </summary>
+    public async Task<AiTagRun?> FindNextRunnableRunAsync(
+        AiExecutionBinding binding,
+        bool requireBound = true,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            foreach (var run in _library.Store.LoadAiTagRuns()
+                         .Where(r => r.Status == AiTagRunStatuses.Queued))
+            {
+                if (File.Exists(GetInboxPath(run.RunId)))
+                {
+                    continue;
+                }
+
+                if (!TryReadJobLocked(run.RunId, out var job, out var jobError, out var jobMissing))
+                {
+                    FailCorruptRunLocked(run.RunId, jobError ?? "任务文件缺失或损坏。");
+                    continue;
+                }
+
+                if (job!.Execution is null)
+                {
+                    if (!requireBound)
+                    {
+                        return run;
+                    }
+
+                    // Legacy unbound job waits for explicit target selection/resubmission.
+                    continue;
+                }
+
+                if (job.Execution.Matches(binding))
+                {
+                    return run;
+                }
+            }
+
+            return null;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<int> CountQueuedRunsMatchingBindingAsync(
+        AiExecutionBinding binding,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var count = 0;
+            foreach (var run in _library.Store.LoadAiTagRuns()
+                         .Where(r => r.Status == AiTagRunStatuses.Queued))
+            {
+                if (File.Exists(GetInboxPath(run.RunId)))
+                {
+                    continue;
+                }
+
+                if (TryReadJobLocked(run.RunId, out var job, out _, out _) &&
+                    job?.Execution is not null && job.Execution.Matches(binding))
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Validate run status, job binding, library version and remaining manual scope before send.</summary>
+    public async Task<AiRunPreparation> PrepareRunForSubmissionAsync(
+        Guid runId,
+        AiExecutionBinding binding,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var run = _library.Store.LoadAiTagRuns().FirstOrDefault(r => r.RunId == runId);
+            if (run is null || run.Status != AiTagRunStatuses.Queued || File.Exists(GetInboxPath(runId)))
+            {
+                return new AiRunPreparation(null, true, false, "任务已被取消或取代，AI 结果未提交。");
+            }
+
+            if (!TryReadJobLocked(runId, out var job, out var jobError, out _))
+            {
+                FailCorruptRunLocked(runId, jobError ?? "任务文件缺失或损坏。");
+                return new AiRunPreparation(null, true, true, jobError);
+            }
+
+            if (job!.Execution is null || !job.Execution.Matches(binding))
+            {
+                return new AiRunPreparation(null, true, false, "任务目标与当前连接不匹配，任务保留等待。");
+            }
+
+            if (!string.Equals(job.LibraryVersion, _library.TagLibrary.Version, StringComparison.Ordinal))
+            {
+                const string reason = "标签库已更新，旧任务已取消；请重新提交。";
+                _library.Store.UpdateAiTagRunStatus(runId, AiTagRunStatuses.Cancelled, error: reason,
+                    completedUtcTicks: DateTimeOffset.UtcNow.UtcTicks);
+                ArchiveRunFiles(runId, SupersededDirectory, reason);
+                return new AiRunPreparation(null, true, false, reason);
+            }
+
+            if (binding.ApplyBuiltinScope && !HasAnyRemainingTargetScope(job))
+            {
+                const string reason = "目标类型已全部变为人工 Override，未发送 AI 请求。";
+                _library.Store.UpdateAiTagRunStatus(runId, AiTagRunStatuses.Superseded, error: reason,
+                    completedUtcTicks: DateTimeOffset.UtcNow.UtcTicks);
+                ArchiveRunFiles(runId, SupersededDirectory, reason);
+                return new AiRunPreparation(null, true, false, reason);
+            }
+
+            return new AiRunPreparation(job, false, false, null);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Re-check before each send/retry; stops without failing when work is no longer valid.</summary>
+    public async Task EnsureRunActiveForSubmissionAsync(
+        Guid runId,
+        AiExecutionBinding binding,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var run = _library.Store.LoadAiTagRuns().FirstOrDefault(r => r.RunId == runId);
+            if (run is null || run.Status != AiTagRunStatuses.Queued)
+            {
+                throw new AiSubmissionStoppedException("任务已被取消或取代，未发送或继续发送 AI 请求。");
+            }
+
+            if (!TryReadJobLocked(runId, out var job, out _, out _) || job!.Execution is null ||
+                !job.Execution.Matches(binding))
+            {
+                throw new AiSubmissionStoppedException("任务目标或文件已变化，未发送 AI 请求。");
+            }
+
+            if (!string.Equals(job.LibraryVersion, _library.TagLibrary.Version, StringComparison.Ordinal))
+            {
+                const string reason = "标签库已更新，旧任务已取消；请重新提交。";
+                _library.Store.UpdateAiTagRunStatus(runId, AiTagRunStatuses.Cancelled, error: reason,
+                    completedUtcTicks: DateTimeOffset.UtcNow.UtcTicks);
+                ArchiveRunFiles(runId, SupersededDirectory, reason);
+                throw new AiSubmissionStoppedException(reason);
+            }
+
+            if (binding.ApplyBuiltinScope && !HasAnyRemainingTargetScope(job))
+            {
+                const string reason = "目标类型已全部变为人工 Override，未发送 AI 请求。";
+                _library.Store.UpdateAiTagRunStatus(runId, AiTagRunStatuses.Superseded, error: reason,
+                    completedUtcTicks: DateTimeOffset.UtcNow.UtcTicks);
+                ArchiveRunFiles(runId, SupersededDirectory, reason);
+                throw new AiSubmissionStoppedException(reason);
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private bool HasAnyRemainingTargetScope(TaggingJobDocument job)
+    {
+        var manualKeys = AiTagScope.GetManualKeys(_library);
+        foreach (var image in job.Images)
+        {
+            if (!Guid.TryParse(image.ImageId, out var imageId))
+            {
+                continue;
+            }
+
+            var targetKeys = job.Execution?.TargetTypeKeys.TryGetValue(image.ImageId, out var keys) == true
+                ? keys
+                : job.Types.Select(t => t.Key).ToList();
+            if (targetKeys.Any(key => AiTagScope.IsTypeStillRequestedForImage(
+                    _library, imageId, job.Execution?.Mode ?? AiTagModes.Visual, key, manualKeys)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool TryReadJobLocked(
+        Guid runId,
+        out TaggingJobDocument? job,
+        out string? error,
+        out bool missing)
+    {
+        job = null;
+        error = null;
+        missing = false;
+        var jobPath = GetOutboxPath(runId);
+        if (!File.Exists(jobPath))
+        {
+            missing = true;
+            error = "AI 标签任务文件缺失，无法恢复待发任务；请重新提交。";
+            return false;
+        }
+
+        try
+        {
+            var json = File.ReadAllText(jobPath, Encoding.UTF8);
+            job = JsonSerializer.Deserialize<TaggingJobDocument>(json, TaggingJobCodec.JsonOptions);
+            if (job is null || !string.Equals(job.RunId, runId.ToString("N"), StringComparison.OrdinalIgnoreCase) ||
+                job.Images is not { Count: > 0 } ||
+                job.Images.Any(i => i is null || !Guid.TryParse(i.ImageId, out _)) ||
+                job.Types is null || job.Types.Any(t => t is null || t.Values is null || t.Values.Any(v => v is null)) ||
+                job.Execution is { } execution && (execution.TargetTypeKeys is null ||
+                    execution.TargetTypeKeys.Values.Any(keys => keys is null || keys.Any(string.IsNullOrWhiteSpace))))
+            {
+                error = "AI 标签任务文件损坏或与任务台账不匹配。";
+                job = null;
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            error = "AI 标签任务文件损坏或无法读取。";
+            job = null;
+            return false;
+        }
+    }
+
+    private void FailCorruptRunLocked(Guid runId, string error)
+    {
+        _library.Store.UpdateAiTagRunStatus(
+            runId, AiTagRunStatuses.Failed, error: error,
+            completedUtcTicks: DateTimeOffset.UtcNow.UtcTicks);
+        ArchiveRunFiles(runId, FailedDirectory, error);
+    }
+
+    /// <summary>
     /// Store a worker-produced result atomically. Returns false when the run was cancelled or
     /// superseded while the worker was computing, so its stale result is not delivered.
     /// </summary>
@@ -163,9 +421,16 @@ public sealed class AiTagQueueService : IDisposable
     /// manual Override are skipped (AI has nothing it may update). Any older queued run containing
     /// one of the images is superseded so stale results can never overwrite newer requests.
     /// </summary>
+    public Task<AiTagEnqueueResult> EnqueueAsync(
+        IReadOnlyList<Guid> imageIds,
+        string reason,
+        CancellationToken cancellationToken = default)
+        => EnqueueAsync(imageIds, reason, null, cancellationToken);
+
     public async Task<AiTagEnqueueResult> EnqueueAsync(
         IReadOnlyList<Guid> imageIds,
         string reason,
+        AiExecutionBinding? binding,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -180,20 +445,34 @@ public sealed class AiTagQueueService : IDisposable
             var distinct = imageIds.Distinct().ToList();
             var existingIds = _library.Images.Select(i => i.ImageId).ToHashSet();
             var existingCandidates = distinct.Where(existingIds.Contains).ToList();
-            var manualKeys = _library.TagAssignments
-                .Where(a => a.IsManual && !TagLibraryRules.IsAssignmentExpired(_library.TagLibrary, a))
-                .Select(a => (a.ImageId, a.TypeId)).ToHashSet();
-            manualKeys.UnionWith(_library.OpenTagAssignments
-                .Where(a => a.IsManual && !TagLibraryRules.IsOpenAssignmentExpired(_library.TagLibrary, a))
-                .Select(a => (a.ImageId, a.TypeId)));
-            var typeIds = _library.TagLibrary.Types.Select(t => t.TypeId).ToList();
-            var skippedAllManual = existingCandidates
-                .Where(id => typeIds.Count > 0 && typeIds.All(typeId => manualKeys.Contains((id, typeId))))
-                .ToList();
-            var targetIds = existingCandidates.Except(skippedAllManual).ToList();
+            var skipped = new List<Guid>();
+            List<Guid> targetIds;
+            Dictionary<string, List<string>>? builtinScope = null;
+            if (binding is { ApplyBuiltinScope: true })
+            {
+                if (!binding.Engine.Equals(AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("只有内置 API 绑定可以计算模式目标范围。");
+                }
+
+                builtinScope = AiTagScope.ComputeScopeForImages(
+                    _library, existingCandidates, binding.Mode, out var skippedScope);
+                skipped.AddRange(skippedScope);
+                targetIds = existingCandidates.Where(id => builtinScope.ContainsKey(id.ToString("N"))).ToList();
+            }
+            else
+            {
+                var manualKeys = AiTagScope.GetManualKeys(_library);
+                var typeIds = _library.TagLibrary.Types.Select(t => t.TypeId).ToList();
+                skipped.AddRange(existingCandidates.Where(id =>
+                    typeIds.Count > 0 && typeIds.All(typeId => manualKeys.Contains((id, typeId)))));
+                targetIds = existingCandidates.Except(skipped).ToList();
+            }
+
+            skipped = skipped.Distinct().ToList();
             if (targetIds.Count == 0)
             {
-                return new AiTagEnqueueResult(null, Array.Empty<Guid>(), skippedAllManual);
+                return new AiTagEnqueueResult(null, Array.Empty<Guid>(), skipped);
             }
 
             var now = DateTimeOffset.UtcNow.UtcTicks;
@@ -220,6 +499,28 @@ public sealed class AiTagQueueService : IDisposable
                 EnsureDirectories();
                 var job = TaggingJobCodec.CreateJob(
                     _library, DateTimeOffset.Now, targetIds, runId.ToString("N"), reason);
+                if (binding is not null)
+                {
+                    if (binding.ApplyBuiltinScope && builtinScope is not null)
+                    {
+                        var requestedKeys = builtinScope.Values
+                            .SelectMany(v => v)
+                            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        job.Types = job.Types
+                            .Where(t => requestedKeys.Contains(t.Key))
+                            .ToList();
+                        job.Execution = CreateExecution(binding, builtinScope);
+                    }
+                    else
+                    {
+                        var scope = targetIds.ToDictionary(
+                            id => id.ToString("N"),
+                            _ => job.Types.Select(t => t.Key).ToList(),
+                            StringComparer.OrdinalIgnoreCase);
+                        job.Execution = CreateExecution(binding, scope);
+                    }
+                }
+
                 var json = JsonSerializer.Serialize(job, TaggingJobCodec.JsonOptions);
                 await WriteAtomicAsync(GetOutboxPath(runId), json, cancellationToken).ConfigureAwait(false);
             }
@@ -231,12 +532,29 @@ public sealed class AiTagQueueService : IDisposable
                 throw;
             }
 
-            return new AiTagEnqueueResult(run, superseded, skippedAllManual);
+            return new AiTagEnqueueResult(run, superseded, skipped);
         }
         finally
         {
             _gate.Release();
         }
+    }
+
+    private static TaggingJobExecution CreateExecution(
+        AiExecutionBinding binding,
+        Dictionary<string, List<string>> scope)
+    {
+        return new TaggingJobExecution
+        {
+            Engine = binding.Engine,
+            ProfileId = binding.ProfileId,
+            Adapter = binding.Adapter,
+            EndpointHash = binding.EndpointHash,
+            Model = binding.Model,
+            Mode = binding.Mode,
+            PromptVersion = binding.PromptVersion,
+            TargetTypeKeys = new Dictionary<string, List<string>>(scope, StringComparer.OrdinalIgnoreCase)
+        };
     }
 
     public async Task<int> CancelQueuedAutoImportRunsAsync(CancellationToken cancellationToken = default)
@@ -319,12 +637,67 @@ public sealed class AiTagQueueService : IDisposable
                     var json = await File.ReadAllTextAsync(resultPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
                     var document = JsonSerializer.Deserialize<TaggingResultDocument>(json, TaggingJobCodec.JsonOptions)
                                    ?? throw new InvalidDataException("结果文件为空或格式错误。");
+                    if (document.Items is null || document.Items.Any(i =>
+                            i is null || i.Tags is null || i.Tags.Any(t => t is null)))
+                    {
+                        throw new InvalidDataException("结果中的图片或标签结构无效。");
+                    }
                     if (!Guid.TryParse(document.RunId, out var resultRunId) || resultRunId != run.RunId)
                     {
                         throw new InvalidDataException("结果 runId 与任务不匹配。");
                     }
 
                     var allowedImageIds = _library.Store.LoadAiTagRunImageIds(run.RunId).ToHashSet();
+                    if (!TryReadJobLocked(run.RunId, out var queuedJob, out var jobError, out _))
+                    {
+                        throw new InvalidDataException(jobError ?? "任务文件缺失或损坏，无法校验结果。");
+                    }
+
+                    var execution = queuedJob!.Execution;
+                    if (execution is not null &&
+                        string.Equals(execution.Engine, AiEngines.BuiltinApi, StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Built-in API results are re-validated against the local outbox scope at poll
+                        // time too, so replacing inbox JSON cannot bypass the requested type scope.
+                        var expectedScope = new Dictionary<string, IReadOnlyList<string>>(
+                            StringComparer.OrdinalIgnoreCase);
+                        foreach (var imageId in allowedImageIds)
+                        {
+                            var key = imageId.ToString("N");
+                            if (execution.TargetTypeKeys.TryGetValue(key, out var keys) && keys.Count > 0)
+                            {
+                                expectedScope[key] = keys;
+                            }
+                        }
+
+                        if (expectedScope.Count != queuedJob.Images.Count ||
+                            queuedJob.Images.Any(i => !expectedScope.ContainsKey(i.ImageId)))
+                        {
+                            throw new InvalidDataException("任务目标范围缺失，无法校验内置 API 结果。");
+                        }
+
+                        var strict = AiResultValidator.ValidateStrict(
+                            document, _library.TagLibrary, queuedJob.RunId ?? run.RunId.ToString("N"),
+                            queuedJob.LibraryVersion, expectedScope);
+                        if (strict.Errors.Count > 0)
+                        {
+                            throw new InvalidDataException(
+                                "内置 API 结果未通过范围/格式校验（InvalidResult）：类型集合、完整性或置信度不符合任务要求。");
+                        }
+
+                        if (strict.Suggestions.Count == 0)
+                        {
+                            throw new InvalidDataException("内置 API 结果为空（InvalidResult），未应用任何标签。");
+                        }
+
+                        await _library.ApplyAiTagRunResultAsync(run.RunId, strict.Suggestions, cancellationToken)
+                            .ConfigureAwait(false);
+                        ArchiveRunFiles(run.RunId, ProcessedDirectory);
+                        appliedThisPoll++;
+                        appliedRunIds.Add(run.RunId);
+                        continue;
+                    }
+
                     foreach (var item in document.Items ?? new List<TaggingResultItem>())
                     {
                         if (!Guid.TryParse(item.ImageId, out var itemImageId) || !allowedImageIds.Contains(itemImageId))

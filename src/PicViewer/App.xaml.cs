@@ -300,6 +300,20 @@ public partial class App : Application
                     await File.WriteAllTextAsync(Path.Combine(captureDirectory, "settings-capture-error.log"), ex.ToString());
                 }
 
+                try
+                {
+                    var aiSettingsWindow = new AiSettingsWindow(viewModel) { Owner = window };
+                    aiSettingsWindow.Show();
+                    await Task.Delay(350);
+                    await SaveWindowPngAsync(aiSettingsWindow, Path.Combine(captureDirectory, "07-ai-connections.png"));
+                    aiSettingsWindow.Close();
+                    await Task.Delay(250);
+                }
+                catch (Exception ex)
+                {
+                    await File.WriteAllTextAsync(Path.Combine(captureDirectory, "ai-settings-capture-error.log"), ex.ToString());
+                }
+
                 viewModel.OpenLightbox();
                 await WaitUntilAsync(() => viewModel.IsLightboxOpen && !viewModel.IsLightboxLoading && viewModel.HasLightboxImage, 8000);
                 await Task.Delay(500);
