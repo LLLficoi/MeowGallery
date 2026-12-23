@@ -27,4 +27,16 @@
     <None Include="..\..\portable.flag" Link="portable.flag" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- A sandbox-managed workspace root carries a Low Mandatory Label that new
+       build output inherits. Windows then runs the Explorer-launched EXE at Low
+       Integrity, blocking Explorer/browser/default-image-viewer launches.
+       Relabel the build output as Medium after every build; a Low build shell
+       cannot raise it and icacls reports the failure as a warning. -->
+  <Target Name="SetMediumIntegrityOnBuildOutput" AfterTargets="Build" Condition="'$(OS)' == 'Windows_NT'">
+    <Exec Command="&quot;$(SystemRoot)\System32\icacls.exe&quot; &quot;$(TargetDir).&quot; /setintegritylevel (OI)(CI)Medium /T /C /Q"
+          ContinueOnError="WarnAndContinue"
+          StandardOutputImportance="low"
+          StandardErrorImportance="high" />
+  </Target>
+
 </Project>
