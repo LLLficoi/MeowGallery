@@ -61,6 +61,7 @@ internal static partial class Program
             ("单文件来源：只索引指定图片、复用、离线、重命名重定位、重叠回退与移除", TestSingleFileSources),
             ("图库删除：仅移除索引、排除记录持久化、文件夹/单文件/重叠来源不复发", TestRemoveImages),
             ("标签系统：类型化标签库/无属性、人工Override/AI回写、持久化与JSON接口", TestTagSystem),
+            ("人工 Override 保留 AI 源：回退/无源/过期/开放标签/v14→v15 迁移", TestManualOverridePreservesAiSource),
             ("AI 队列/文件桥：新图片增量、桥接任务/结果、Override、取代/取消/失败与批量删除", TestAiQueueAndBatch),
             ("自定义标签库：配置校验/JSON 往返、按键保留分配、移除级联/版本、描述进 AI 任务", TestCustomTagLibrary),
             ("多标签：多选类型/Schema v9 多行分配/人工切换/AI 多值回写/按值过期/过滤与任务校验", TestMultiSelectTags),
@@ -1375,6 +1376,167 @@ internal static partial class Program
     // -----------------------------------------------------------------
     // 10. Tag library, manual override, AI write-back, JSON interface
     // -----------------------------------------------------------------
+    private static async Task TestManualOverridePreservesAiSource()
+    {
+        using var temp = new TempDirectory("ai-source");
+        var fixtures = FixtureRoot();
+        var gallery = Path.Combine(temp.Path, "gallery");
+        Directory.CreateDirectory(gallery);
+        var pathA = Path.Combine(gallery, "a.jpg");
+        File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), pathA);
+        var dataRoot = Path.Combine(temp.Path, "data");
+        var library = new LibraryService(new AppPaths(dataRoot),
+            new CountingMetadataReader(new WindowsPropertyMetadataReader()));
+        await library.InitializeAsync();
+        await library.AddSourcesAndScanAsync(new[] { gallery });
+        var a = library.Images.Single();
+        var content = library.TagLibrary.FindType("content")!;
+        var rating = library.TagLibrary.FindType("rating")!;
+        var sourceUrl = library.TagLibrary.FindType("source_url")!;
+        var coser = library.TagLibrary.FindType("coser")!;
+
+        var initialAi = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(a.ImageId, "content", "illustration", 0.91),
+            new TagSuggestion(a.ImageId, "source_url", "https://example.test/post/1", 0.88),
+            new TagSuggestion(a.ImageId, "rating", "general", 0.80)
+        });
+        Equal(3, initialAi.AppliedCount, "初始 AI 写入封闭+开放标签");
+        Assert(library.HasStoredAiSource(a.ImageId, content.TypeId), "AI 写入后保存封闭 AI 源");
+        Assert(library.HasStoredAiSource(a.ImageId, sourceUrl.TypeId), "AI 写入后保存开放 AI 源");
+
+        await library.SetImageTagAsync(a.ImageId, content.TypeId, content.FindValue("photo")!.ValueId);
+        await library.SetImageOpenTagsAsync(a.ImageId, sourceUrl.TypeId, new[] { "https://manual.test/post/2" });
+        Assert(library.TagAssignments.Any(x => x.ImageId == a.ImageId && x.TypeId == content.TypeId &&
+                                               x.IsManual && x.ValueId == content.FindValue("photo")!.ValueId),
+            "人工 Override 成为当前生效值");
+        var storedClosed = library.TagAiSources.Single(x => x.ImageId == a.ImageId && x.TypeId == content.TypeId);
+        Assert(storedClosed.IsAi && storedClosed.ValueId == content.FindValue("illustration")!.ValueId &&
+               Math.Abs((storedClosed.Confidence ?? 0) - 0.91) < 0.0001,
+            "人工 Override 后仍保存原 AI 封闭源信息");
+        var storedOpen = library.OpenTagAiSources.Single(x => x.ImageId == a.ImageId && x.TypeId == sourceUrl.TypeId);
+        Assert(storedOpen.Value == "https://example.test/post/1" && Math.Abs((storedOpen.Confidence ?? 0) - 0.88) < 0.0001,
+            "人工 Override 后仍保存原 AI 开放源信息");
+
+        var laterAi = await library.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(a.ImageId, "content", "anime_frame", 0.77),
+            new TagSuggestion(a.ImageId, "source_url", "https://new.example.test/post/3", 0.66),
+            new TagSuggestion(a.ImageId, "rating", "explicit", 0.55)
+        });
+        Equal(1, laterAi.AppliedCount, "仅非人工类型 rating 更新生效值");
+        Equal(2, laterAi.SkippedManualCount, "人工 content 与 source_url 仍计入 skippedManual");
+        Assert(library.TagAssignments.Any(x => x.ImageId == a.ImageId && x.TypeId == content.TypeId &&
+                                               x.IsManual && x.ValueId == content.FindValue("photo")!.ValueId),
+            "后续 AI 不改变当前人工 content");
+        storedClosed = library.TagAiSources.Single(x => x.ImageId == a.ImageId && x.TypeId == content.TypeId);
+        Assert(storedClosed.ValueId == content.FindValue("anime_frame")!.ValueId &&
+               Math.Abs((storedClosed.Confidence ?? 0) - 0.77) < 0.0001,
+            "人工 Override 下 AI 源仍更新为最新结果与置信度");
+        storedOpen = library.OpenTagAiSources.Single(x => x.ImageId == a.ImageId && x.TypeId == sourceUrl.TypeId);
+        Assert(storedOpen.Value == "https://new.example.test/post/3" &&
+               Math.Abs((storedOpen.Confidence ?? 0) - 0.66) < 0.0001,
+            "人工 Override 下开放 AI 源仍更新为最新结果");
+
+        Assert(await library.RevertImageTagToAiAsync(a.ImageId, content.TypeId), "封闭标签回退 AI 成功");
+        var revertedClosed = library.TagAssignments.Single(x =>
+            x.ImageId == a.ImageId && x.TypeId == content.TypeId);
+        Assert(revertedClosed.IsAi && revertedClosed.ValueId == content.FindValue("anime_frame")!.ValueId &&
+               Math.Abs((revertedClosed.Confidence ?? 0) - 0.77) < 0.0001,
+            "回退后恢复最新 AI 封闭结果及置信度");
+        Assert(library.HasStoredAiSource(a.ImageId, content.TypeId), "回退后 AI 源仍保留");
+
+        Assert(await library.RevertImageTagToAiAsync(a.ImageId, sourceUrl.TypeId), "开放标签回退 AI 成功");
+        var revertedOpen = library.OpenTagAssignments.Single(x =>
+            x.ImageId == a.ImageId && x.TypeId == sourceUrl.TypeId);
+        Assert(revertedOpen.IsAi && revertedOpen.Value == "https://new.example.test/post/3" &&
+               Math.Abs((revertedOpen.Confidence ?? 0) - 0.66) < 0.0001,
+            "回退后恢复最新 AI 开放结果及置信度");
+
+        await library.SetImageOpenTagsAsync(a.ImageId, coser.TypeId, new[] { "OnlyManual" });
+        Assert(!library.HasStoredAiSource(a.ImageId, coser.TypeId), "人工新增类型没有 AI 源");
+        Assert(await library.RevertImageTagToAiAsync(a.ImageId, coser.TypeId), "无 AI 源时也能清除人工 Override");
+        Assert(!library.OpenTagAssignments.Any(x => x.ImageId == a.ImageId && x.TypeId == coser.TypeId),
+            "无 AI 源回退后回到未标注/默认无");
+
+        var renamedTypes = library.TagLibrary.Types
+            .Select(t => t.Key == "content" ? t with { Name = t.Name + "改" } : t)
+            .ToList();
+        await library.ApplyTagLibraryAsync(new TagLibrary(library.TagLibrary.Version, renamedTypes));
+        await library.SetImageTagAsync(a.ImageId, content.TypeId, content.FindValue("photo")!.ValueId);
+        Assert(!library.HasStoredAiSource(a.ImageId, content.TypeId), "过期 AI 源不算有效已保存 AI 源");
+        Assert(await library.RevertImageTagToAiAsync(a.ImageId, content.TypeId), "过期 AI 源时仍可清除人工");
+        Assert(!library.TagAssignments.Any(x => x.ImageId == a.ImageId && x.TypeId == content.TypeId),
+            "过期 AI 源不会在回退时恢复为生效标签");
+
+        library.Shutdown();
+
+        // v14 → v15 migration creates stored-AI tables and backfills only active AI rows.
+        using var temp2 = new TempDirectory("ai-source-migration");
+        var gallery2 = Path.Combine(temp2.Path, "gallery");
+        Directory.CreateDirectory(gallery2);
+        var pathB = Path.Combine(gallery2, "b.jpg");
+        File.Copy(Path.Combine(fixtures, "DCIM", "Camera", "IMG_20250816_143200.jpg"), pathB);
+        var dataRoot2 = Path.Combine(temp2.Path, "data");
+        var original = new LibraryService(new AppPaths(dataRoot2),
+            new CountingMetadataReader(new WindowsPropertyMetadataReader()));
+        await original.InitializeAsync();
+        await original.AddSourcesAndScanAsync(new[] { gallery2 });
+        var b = original.Images.Single();
+        var originalContent = original.TagLibrary.FindType("content")!;
+        var originalRating = original.TagLibrary.FindType("rating")!;
+        await original.ApplyAiTagSuggestionsAsync(new[]
+        {
+            new TagSuggestion(b.ImageId, "content", "illustration", 0.83),
+            new TagSuggestion(b.ImageId, "rating", "general", 0.72)
+        });
+        await original.SetImageTagAsync(b.ImageId, originalRating.TypeId, originalRating.FindValue("explicit")!.ValueId);
+        original.Shutdown();
+
+        using (var downgrade = SqliteConnection.Open(Path.Combine(dataRoot2, "library.sqlite")))
+        {
+            downgrade.BeginImmediate();
+            downgrade.Execute("DROP TABLE image_tag_ai_sources; DROP TABLE image_open_tag_ai_sources;");
+            downgrade.ExecuteNonQuery("UPDATE meta SET value = '14' WHERE key = 'schema_version'");
+            downgrade.Execute("PRAGMA user_version = 14;");
+            downgrade.Commit();
+        }
+
+        var upgraded = new LibraryService(new AppPaths(dataRoot2),
+            new CountingMetadataReader(new WindowsPropertyMetadataReader()));
+        await upgraded.InitializeAsync();
+        using (var check = SqliteConnection.Open(Path.Combine(dataRoot2, "library.sqlite")))
+        {
+            Equal((long)SqliteCatalogStore.SchemaVersion, check.ExecuteScalarInt64("PRAGMA user_version"),
+                "v14→v15 后 user_version 为当前版本");
+            Equal(1L, check.ExecuteScalarInt64(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='image_tag_ai_sources'"),
+                "v15 创建封闭 AI 源表");
+            Equal(1L, check.ExecuteScalarInt64(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='image_open_tag_ai_sources'"),
+                "v15 创建开放 AI 源表");
+        }
+
+        var migrated = upgraded.Images.Single();
+        Assert(upgraded.HasStoredAiSource(migrated.ImageId, originalContent.TypeId),
+            "v14→v15 回填现有 AI 封闭分配为 AI 源");
+        Assert(!upgraded.HasStoredAiSource(migrated.ImageId, originalRating.TypeId),
+            "v14→v15 不为人工 Override 伪造 AI 源");
+        Assert(upgraded.TagAssignments.Single(x =>
+                x.ImageId == migrated.ImageId && x.TypeId == originalRating.TypeId).IsManual,
+            "v14→v15 保留现有 manual 生效分配");
+        await upgraded.SetImageTagAsync(migrated.ImageId, originalContent.TypeId,
+            originalContent.FindValue("photo")!.ValueId);
+        Assert(await upgraded.RevertImageTagToAiAsync(migrated.ImageId, originalContent.TypeId),
+            "迁移后人工 Override 可回退到回填的 AI 源");
+        var restored = upgraded.TagAssignments.Single(x =>
+            x.ImageId == migrated.ImageId && x.TypeId == originalContent.TypeId);
+        Assert(restored.IsAi && restored.ValueId == originalContent.FindValue("illustration")!.ValueId &&
+               Math.Abs((restored.Confidence ?? 0) - 0.83) < 0.0001,
+            "迁移回填的 AI 源保留值与置信度");
+        upgraded.Shutdown();
+    }
+
     private static async Task TestTagSystem()
     {
         using var temp = new TempDirectory("tags");
@@ -2433,6 +2595,12 @@ internal static partial class Program
         Assert(noneIp.Single().IsNone && noneIp.Single().Value.Length == 0, "none 行 value 为空且 is_none=true");
         var retoggledIp = await library.ToggleImageOpenTagAsync(a.ImageId, ip.TypeId, "EVA");
         Assert(retoggledIp.Single().Value == "EVA" && retoggledIp.Single().IsManual, "从 none 点击正选移除 none 并成为人工 EVA");
+        await library.SetImageOpenTagsAsync(a.ImageId, ip.TypeId, new[] { "EVA", "Evangelion" });
+        var editedIp = await library.SetImageOpenTagsAsync(a.ImageId, ip.TypeId, new[] { "EVA", "Neon Genesis Evangelion" });
+        Equal(2, editedIp.Count, "编辑开放标签文本时保留同类型其他值");
+        Assert(editedIp.All(x => x.IsManual) && editedIp.Any(x => x.Value == "Neon Genesis Evangelion"),
+            "编辑后的开放标签文本成为人工 Override");
+        await library.SetImageOpenTagsAsync(a.ImageId, ip.TypeId, new[] { "EVA" });
         await library.SetImageOpenTagsAsync(a.ImageId, character.TypeId, Array.Empty<string>());
         Assert(Active(a.ImageId, character.TypeId).Single().IsNone && Active(a.ImageId, character.TypeId).Single().IsManual,
             "character 人工 none 作为该类型 Override");

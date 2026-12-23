@@ -369,7 +369,7 @@ public sealed partial class LibraryService
         remaining = remaining
             .Where(k => !resolvedKeys.Contains(k))
             .ToList();
-        var (applied, appliedOpen, skippedManual, unknown, assignNow) =
+        var (applied, appliedOpen, aiSources, openAiSources, skippedManual, unknown, assignNow) =
             ResolveAiAssignments(suggestions, cancellationToken);
         var appliedTypeIds = applied.Select(a => a.TypeId)
             .Concat(appliedOpen.Select(a => a.TypeId))
@@ -391,7 +391,9 @@ public sealed partial class LibraryService
             Array.Empty<AiUnverifiedTag>(),
             clearTypes,
             resolvedKeys.ToList(),
-            assignNow);
+            assignNow,
+            aiSources,
+            openAiSources);
         await Task.Run(() => _store.ApplyAiSetReuse(commit), cancellationToken).ConfigureAwait(false);
 
         if (applied.Count > 0)
@@ -402,6 +404,16 @@ public sealed partial class LibraryService
         if (appliedOpen.Count > 0)
         {
             ReplaceMemoryOpenAssignments(appliedOpen);
+        }
+
+        if (aiSources.Count > 0)
+        {
+            ReplaceMemoryAiSources(aiSources);
+        }
+
+        if (openAiSources.Count > 0)
+        {
+            ReplaceMemoryOpenAiSources(openAiSources);
         }
 
         if (clearTypes.Count > 0)

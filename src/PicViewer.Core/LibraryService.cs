@@ -52,6 +52,8 @@ public sealed partial class LibraryService : IDisposable
     private TagLibrary _tagLibrary = TagLibrary.Empty;
     private List<ImageTagAssignment> _tagAssignments = new();
     private List<ImageOpenTagAssignment> _openTagAssignments = new();
+    private List<ImageTagAssignment> _tagAiSources = new();
+    private List<ImageOpenTagAssignment> _openTagAiSources = new();
     private List<AiUnverifiedTag> _unverifiedTags = new();
     private volatile ImmutableList<PhotoAlbum> _albums = ImmutableList<PhotoAlbum>.Empty;
     private volatile ImmutableList<AlbumCandidate> _albumCandidates = ImmutableList<AlbumCandidate>.Empty;
@@ -79,6 +81,8 @@ public sealed partial class LibraryService : IDisposable
     public TagLibrary TagLibrary => _tagLibrary;
     public IReadOnlyList<ImageTagAssignment> TagAssignments => _tagAssignments;
     public IReadOnlyList<ImageOpenTagAssignment> OpenTagAssignments => _openTagAssignments;
+    public IReadOnlyList<ImageTagAssignment> TagAiSources => _tagAiSources;
+    public IReadOnlyList<ImageOpenTagAssignment> OpenTagAiSources => _openTagAiSources;
     public IReadOnlyList<AiUnverifiedTag> UnverifiedTags => _unverifiedTags;
     public IReadOnlyList<PhotoAlbum> Albums => _albums;
     public IReadOnlyList<AlbumCandidate> AlbumCandidates => _albumCandidates;
@@ -143,6 +147,8 @@ public sealed partial class LibraryService : IDisposable
             _tagLibrary = await Task.Run(_store.LoadTagLibrary, cancellationToken).ConfigureAwait(false);
             _tagAssignments = (await Task.Run(_store.LoadTagAssignments, cancellationToken).ConfigureAwait(false)).ToList();
             _openTagAssignments = (await Task.Run(_store.LoadOpenTagAssignments, cancellationToken).ConfigureAwait(false)).ToList();
+            _tagAiSources = (await Task.Run(_store.LoadTagAiSources, cancellationToken).ConfigureAwait(false)).ToList();
+            _openTagAiSources = (await Task.Run(_store.LoadOpenTagAiSources, cancellationToken).ConfigureAwait(false)).ToList();
             _unverifiedTags = (await Task.Run(() => _store.LoadAiUnverifiedTags(), cancellationToken).ConfigureAwait(false)).ToList();
             _albums = (await Task.Run(_store.LoadAlbums, cancellationToken).ConfigureAwait(false)).ToImmutableList();
             _albumCandidates = ConsolidateReviews(await Task.Run(_store.LoadAlbumCandidates, cancellationToken).ConfigureAwait(false));
@@ -807,6 +813,8 @@ public sealed partial class LibraryService : IDisposable
             _tagLibrary = applied;
             _tagAssignments = _store.LoadTagAssignments().ToList();
             _openTagAssignments = _store.LoadOpenTagAssignments().ToList();
+            _tagAiSources = _store.LoadTagAiSources().ToList();
+            _openTagAiSources = _store.LoadOpenTagAiSources().ToList();
             return new TagLibraryUpdateResult(true, applied, summary);
         }
         finally
@@ -830,7 +838,8 @@ public sealed partial class LibraryService : IDisposable
             RemoveExpiredAssignmentsForImages(
                 suggestions.Select(s => s.ImageId).Distinct().ToList(),
                 DateTimeOffset.UtcNow.UtcTicks, cancellationToken);
-            var (applied, appliedOpen, skippedManual, unknown, now) = ResolveAiAssignments(suggestions, cancellationToken);
+            var (applied, appliedOpen, aiSources, openAiSources, skippedManual, unknown, now) =
+                ResolveAiAssignments(suggestions, cancellationToken);
             if (applied.Count > 0 || appliedOpen.Count > 0)
             {
                 if (applied.Count > 0)
@@ -844,6 +853,18 @@ public sealed partial class LibraryService : IDisposable
                     await Task.Run(() => _store.SaveOpenTagAssignments(appliedOpen, now), cancellationToken).ConfigureAwait(false);
                     ReplaceMemoryOpenAssignments(appliedOpen);
                 }
+            }
+
+            if (aiSources.Count > 0)
+            {
+                await Task.Run(() => _store.SaveTagAiSources(aiSources, now), cancellationToken).ConfigureAwait(false);
+                ReplaceMemoryAiSources(aiSources);
+            }
+
+            if (openAiSources.Count > 0)
+            {
+                await Task.Run(() => _store.SaveOpenTagAiSources(openAiSources, now), cancellationToken).ConfigureAwait(false);
+                ReplaceMemoryOpenAiSources(openAiSources);
             }
 
             return new TagApplyResult(applied.Count + appliedOpen.Count, skippedManual, unknown, Array.Empty<string>());
@@ -869,9 +890,10 @@ public sealed partial class LibraryService : IDisposable
             RemoveExpiredAssignmentsForImages(
                 _store.LoadAiTagRunImageIds(runId),
                 DateTimeOffset.UtcNow.UtcTicks, cancellationToken);
-            var (applied, appliedOpen, skippedManual, unknown, now) = ResolveAiAssignments(suggestions, cancellationToken);
+            var (applied, appliedOpen, aiSources, openAiSources, skippedManual, unknown, now) =
+                ResolveAiAssignments(suggestions, cancellationToken);
             await Task.Run(() => _store.ApplyAiTagRunResult(
-                runId, applied, skippedManual, unknown, now, appliedOpen), cancellationToken).ConfigureAwait(false);
+                runId, applied, skippedManual, unknown, now, appliedOpen, aiSources, openAiSources), cancellationToken).ConfigureAwait(false);
             if (applied.Count > 0)
             {
                 ReplaceMemoryAssignments(applied);
@@ -882,6 +904,16 @@ public sealed partial class LibraryService : IDisposable
                 ReplaceMemoryOpenAssignments(appliedOpen);
             }
 
+            if (aiSources.Count > 0)
+            {
+                ReplaceMemoryAiSources(aiSources);
+            }
+
+            if (openAiSources.Count > 0)
+            {
+                ReplaceMemoryOpenAiSources(openAiSources);
+            }
+
             return new TagApplyResult(applied.Count + appliedOpen.Count, skippedManual, unknown, Array.Empty<string>());
         }
         finally
@@ -890,12 +922,16 @@ public sealed partial class LibraryService : IDisposable
         }
     }
 
-    private (List<ImageTagAssignment> Applied, List<ImageOpenTagAssignment> AppliedOpen, int SkippedManual, int Unknown, long NowTicks) ResolveAiAssignments(
+    private (List<ImageTagAssignment> Applied, List<ImageOpenTagAssignment> AppliedOpen,
+        List<ImageTagAssignment> AiSources, List<ImageOpenTagAssignment> OpenAiSources,
+        int SkippedManual, int Unknown, long NowTicks) ResolveAiAssignments(
         IReadOnlyList<TagSuggestion> suggestions,
         CancellationToken cancellationToken)
     {
         // Any active manual row owns its whole (image,type): for a multi-select type that means
-        // the entire manual subset is frozen as the type-level Override.
+        // the entire manual subset is frozen as the type-level Override. AI suggestions for a
+        // manual type are still parsed into the stored AI source tables so the Override can be
+        // reverted later without losing the latest AI recognition.
         var manualKeys = new HashSet<(Guid ImageId, int TypeId)>(
             _tagAssignments.Where(a => a.IsManual && !TagLibraryRules.IsAssignmentExpired(_tagLibrary, a))
                 .Select(a => (a.ImageId, a.TypeId)));
@@ -925,10 +961,10 @@ public sealed partial class LibraryService : IDisposable
             }
 
             var key = (suggestion.ImageId, type.TypeId);
-            if (manualKeys.Contains(key))
+            var isManual = manualKeys.Contains(key);
+            if (isManual)
             {
                 skippedManual++;
-                continue;
             }
 
             var confidence = suggestion.Confidence is { } c && double.IsFinite(c)
@@ -947,7 +983,11 @@ public sealed partial class LibraryService : IDisposable
                 {
                     if (!OpenTagRules.IsValidSource(type.Key, normalized))
                     {
-                        unknown++;
+                        if (!isManual)
+                        {
+                            unknown++;
+                        }
+
                         continue;
                     }
 
@@ -955,7 +995,11 @@ public sealed partial class LibraryService : IDisposable
                 }
                 else
                 {
-                    unknown++;
+                    if (!isManual)
+                    {
+                        unknown++;
+                    }
+
                     continue;
                 }
 
@@ -972,7 +1016,11 @@ public sealed partial class LibraryService : IDisposable
             var value = type.FindValue(suggestion.ValueKey);
             if (value is null)
             {
-                unknown++;
+                if (!isManual)
+                {
+                    unknown++;
+                }
+
                 continue;
             }
 
@@ -986,9 +1034,11 @@ public sealed partial class LibraryService : IDisposable
         }
 
         var applied = new List<ImageTagAssignment>();
+        var aiSources = new List<ImageTagAssignment>();
         foreach (var (key, list) in parsedByImageType)
         {
             var type = list[0].Type;
+            var isManual = manualKeys.Contains(key);
             List<(TagTypeDefinition Type, TagValueDefinition Value, double? Confidence)> chosen;
             if (!type.MultiSelect)
             {
@@ -1011,22 +1061,35 @@ public sealed partial class LibraryService : IDisposable
 
             foreach (var item in chosen)
             {
-                applied.Add(new ImageTagAssignment(
+                var assignment = new ImageTagAssignment(
                     key.ImageId, type.TypeId, item.Value.ValueId, "ai", now, item.Confidence,
-                    TagLibraryRules.ComputeDefinitionHash(type, item.Value)));
+                    TagLibraryRules.ComputeDefinitionHash(type, item.Value));
+                aiSources.Add(assignment);
+                if (!isManual)
+                {
+                    applied.Add(assignment);
+                }
             }
         }
 
         var appliedOpen = new List<ImageOpenTagAssignment>();
+        var openAiSources = new List<ImageOpenTagAssignment>();
         foreach (var (key, list) in parsedOpenByImageType)
         {
             var type = list[0].Type;
+            var isManual = manualKeys.Contains(key);
             var hash = OpenTagRules.ComputeOpenTypeHash(type);
             if (!type.MultiSelect)
             {
                 var last = list[^1];
-                appliedOpen.Add(new ImageOpenTagAssignment(key.ImageId, type.TypeId, last.IsNone ? string.Empty : last.Value,
-                    last.IsNone, "ai", now, last.Confidence, hash));
+                var assignment = new ImageOpenTagAssignment(key.ImageId, type.TypeId,
+                    last.IsNone ? string.Empty : last.Value, last.IsNone, "ai", now, last.Confidence, hash);
+                openAiSources.Add(assignment);
+                if (!isManual)
+                {
+                    appliedOpen.Add(assignment);
+                }
+
                 continue;
             }
 
@@ -1040,8 +1103,14 @@ public sealed partial class LibraryService : IDisposable
             var none = byValue.Values.FirstOrDefault(v => v.IsNone);
             if (none.Value is not null)
             {
-                appliedOpen.Add(new ImageOpenTagAssignment(key.ImageId, type.TypeId, string.Empty, true, "ai", now,
-                    none.Confidence, hash));
+                var assignment = new ImageOpenTagAssignment(key.ImageId, type.TypeId, string.Empty, true, "ai", now,
+                    none.Confidence, hash);
+                openAiSources.Add(assignment);
+                if (!isManual)
+                {
+                    appliedOpen.Add(assignment);
+                }
+
                 continue;
             }
 
@@ -1049,12 +1118,17 @@ public sealed partial class LibraryService : IDisposable
                          .OrderBy(v => v.Value, StringComparer.OrdinalIgnoreCase)
                          .Take(OpenTagRules.MaxValuesPerTypePerImage))
             {
-                appliedOpen.Add(new ImageOpenTagAssignment(key.ImageId, type.TypeId, item.Value, false, "ai", now,
-                    item.Confidence, hash));
+                var assignment = new ImageOpenTagAssignment(key.ImageId, type.TypeId, item.Value, false, "ai", now,
+                    item.Confidence, hash);
+                openAiSources.Add(assignment);
+                if (!isManual)
+                {
+                    appliedOpen.Add(assignment);
+                }
             }
         }
 
-        return (applied, appliedOpen, skippedManual, unknown, now);
+        return (applied, appliedOpen, aiSources, openAiSources, skippedManual, unknown, now);
     }
 
     private void RemoveExpiredAssignmentsForImages(
@@ -1094,6 +1168,32 @@ public sealed partial class LibraryService : IDisposable
                                                   string.Equals(e.Value, a.Value, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
         }
+
+        var expiredAiSources = _tagAiSources
+            .Where(a => targets.Contains(a.ImageId) && TagLibraryRules.IsAssignmentExpired(_tagLibrary, a))
+            .ToList();
+        if (expiredAiSources.Count > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _store.DeleteTagAiSources(expiredAiSources, nowUtcTicks);
+            var expiredKeys = expiredAiSources.Select(a => (a.ImageId, a.TypeId, a.ValueId)).ToHashSet();
+            _tagAiSources = _tagAiSources
+                .Where(a => !expiredKeys.Contains((a.ImageId, a.TypeId, a.ValueId)))
+                .ToList();
+        }
+
+        var expiredOpenAiSources = _openTagAiSources
+            .Where(a => targets.Contains(a.ImageId) && TagLibraryRules.IsOpenAssignmentExpired(_tagLibrary, a))
+            .ToList();
+        if (expiredOpenAiSources.Count > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _store.DeleteOpenTagAiSources(expiredOpenAiSources, nowUtcTicks);
+            _openTagAiSources = _openTagAiSources
+                .Where(a => !expiredOpenAiSources.Any(e => e.ImageId == a.ImageId && e.TypeId == a.TypeId &&
+                                                           string.Equals(e.Value, a.Value, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+        }
     }
 
     private void ReplaceMemoryAssignments(IEnumerable<ImageTagAssignment> updates)
@@ -1114,6 +1214,105 @@ public sealed partial class LibraryService : IDisposable
             .Where(a => !affected.Contains((a.ImageId, a.TypeId)))
             .Concat(list)
             .ToList();
+    }
+
+    private void ReplaceMemoryAiSources(IEnumerable<ImageTagAssignment> updates)
+    {
+        var list = updates.ToList();
+        var affected = list.Select(a => (a.ImageId, a.TypeId)).ToHashSet();
+        _tagAiSources = _tagAiSources
+            .Where(a => !affected.Contains((a.ImageId, a.TypeId)))
+            .Concat(list)
+            .ToList();
+    }
+
+    private void ReplaceMemoryOpenAiSources(IEnumerable<ImageOpenTagAssignment> updates)
+    {
+        var list = updates.ToList();
+        var affected = list.Select(a => (a.ImageId, a.TypeId)).ToHashSet();
+        _openTagAiSources = _openTagAiSources
+            .Where(a => !affected.Contains((a.ImageId, a.TypeId)))
+            .Concat(list)
+            .ToList();
+    }
+
+    public bool HasStoredAiSource(Guid imageId, int typeId)
+        => _tagAiSources.Any(a => a.ImageId == imageId && a.TypeId == typeId &&
+                                  !TagLibraryRules.IsAssignmentExpired(_tagLibrary, a)) ||
+           _openTagAiSources.Any(a => a.ImageId == imageId && a.TypeId == typeId &&
+                                      !TagLibraryRules.IsOpenAssignmentExpired(_tagLibrary, a));
+
+    /// <summary>
+    /// Remove the active manual Override for one (image,type) and restore the latest unexpired
+    /// stored AI source as active AI rows. Returns false when there is no active manual row.
+    /// </summary>
+    public async Task<bool> RevertImageTagToAiAsync(
+        Guid imageId,
+        int typeId,
+        CancellationToken cancellationToken = default)
+    {
+        await _scanGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!_recordsById.ContainsKey(imageId))
+            {
+                throw new InvalidOperationException("图片已不在图库中，无法回退标签。");
+            }
+
+            var type = _tagLibrary.FindType(typeId)
+                       ?? throw new ArgumentException("未知的标签类型。", nameof(typeId));
+            var hasActiveManual = type.IsOpen
+                ? _openTagAssignments.Any(a => a.ImageId == imageId && a.TypeId == typeId && a.IsManual &&
+                                               !TagLibraryRules.IsOpenAssignmentExpired(_tagLibrary, a))
+                : _tagAssignments.Any(a => a.ImageId == imageId && a.TypeId == typeId && a.IsManual &&
+                                           !TagLibraryRules.IsAssignmentExpired(_tagLibrary, a));
+            if (!hasActiveManual)
+            {
+                return false;
+            }
+
+            var closedAi = type.IsOpen
+                ? new List<ImageTagAssignment>()
+                : _tagAiSources
+                    .Where(a => a.ImageId == imageId && a.TypeId == typeId &&
+                                !TagLibraryRules.IsAssignmentExpired(_tagLibrary, a))
+                    .ToList();
+            var openAi = type.IsOpen
+                ? _openTagAiSources
+                    .Where(a => a.ImageId == imageId && a.TypeId == typeId &&
+                                !TagLibraryRules.IsOpenAssignmentExpired(_tagLibrary, a))
+                    .ToList()
+                : new List<ImageOpenTagAssignment>();
+            var now = DateTimeOffset.UtcNow.UtcTicks;
+            var result = await Task.Run(
+                () => _store.RevertTagTypeToAi(imageId, typeId, closedAi, openAi, now),
+                cancellationToken).ConfigureAwait(false);
+            if (!result.ContentChanged)
+            {
+                return false;
+            }
+
+            if (type.IsOpen)
+            {
+                _openTagAssignments = _openTagAssignments
+                    .Where(a => !(a.ImageId == imageId && a.TypeId == typeId))
+                    .Concat(openAi)
+                    .ToList();
+            }
+            else
+            {
+                _tagAssignments = _tagAssignments
+                    .Where(a => !(a.ImageId == imageId && a.TypeId == typeId))
+                    .Concat(closedAi)
+                    .ToList();
+            }
+
+            return true;
+        }
+        finally
+        {
+            _scanGate.Release();
+        }
     }
 
     /// <summary>
@@ -1544,6 +1743,9 @@ public sealed partial class LibraryService : IDisposable
         if (removedImageIds.Count > 0 || removedSourceIds.Count > 0)
         {
             _tagAssignments = _store.LoadTagAssignments().ToList();
+            _openTagAssignments = _store.LoadOpenTagAssignments().ToList();
+            _tagAiSources = _store.LoadTagAiSources().ToList();
+            _openTagAiSources = _store.LoadOpenTagAiSources().ToList();
         }
 
         _albums = _store.LoadAlbums().ToImmutableList();

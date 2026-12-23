@@ -40,6 +40,8 @@ internal static class TagChipPalette
 public sealed class TagOptionViewModel : ObservableObject
 {
     private bool _isSelected;
+    private bool _isEditing;
+    private string _editText = string.Empty;
 
     public int TypeId { get; init; }
     public int ValueId { get; init; }
@@ -51,12 +53,33 @@ public sealed class TagOptionViewModel : ObservableObject
     public string? FreeText { get; init; }
     public bool IsLink => IsOpenType && OpenTagRules.IsHttpUrl(FreeText);
     public string GroupName => $"PhotoTag_{TypeId}";
+    public string ActionToolTip => IsOpenType
+        ? IsNone
+            ? "点击选择“无”，清空该开放式标签类型的全部正选值"
+            : "点击编辑该开放式标签文本；保存后成为人工 Override"
+        : IsMultiSelect
+            ? "多选：点击切换选中；人工选择后本类型整体为 Override；无与其他值互斥"
+            : "人工选择会成为 Override，之后 AI 自动标签不会覆盖这个类型";
 
     public bool IsSelected
     {
         get => _isSelected;
         set => SetProperty(ref _isSelected, value);
     }
+
+    public bool IsEditing
+    {
+        get => _isEditing;
+        set => SetProperty(ref _isEditing, value);
+    }
+
+    public string EditText
+    {
+        get => _editText;
+        set => SetProperty(ref _editText, value ?? string.Empty);
+    }
+
+    public void RefreshSelectionBinding() => OnPropertyChanged(nameof(IsSelected));
 }
 
 public sealed class TagTypeViewModel : ObservableObject
@@ -75,7 +98,9 @@ public sealed class TagTypeViewModel : ObservableObject
         string? sourceToolTip = null,
         bool isMultiSelect = false,
         bool isOpen = false,
-        int paletteIndex = 0)
+        int paletteIndex = 0,
+        string revertToAiLabel = "恢复为 AI",
+        string? revertToAiToolTip = null)
     {
         TypeId = typeId;
         TypeName = typeName;
@@ -84,6 +109,10 @@ public sealed class TagTypeViewModel : ObservableObject
         IsManual = isManual;
         IsAi = isAi;
         IsExpired = isExpired;
+        RevertToAiLabel = revertToAiLabel;
+        RevertToAiToolTip = revertToAiToolTip ?? (isManual
+            ? "移除人工 Override 并恢复为已保存的 AI 识别结果"
+            : "只有人工 Override 可以恢复为 AI 识别结果");
         SourceToolTip = sourceToolTip ?? (IsExpired
             ? "标签库中的类型名称、值名称、说明或“无”属性已修改；旧标签已过期，下次更新这张图片的 AI 标签时会被清除并重新判断"
             : IsManual
@@ -112,8 +141,12 @@ public sealed class TagTypeViewModel : ObservableObject
     public bool IsMultiSelect { get; }
     public bool IsOpen { get; }
     public bool HasSourceBadge => !string.IsNullOrWhiteSpace(SourceLabel);
+    public string RevertToAiLabel { get; }
+    public string RevertToAiToolTip { get; }
+    public bool CanRevertToAi => IsManual && !IsExpired;
     public IReadOnlyList<TagOptionViewModel> AppliedOptions { get; }
     public bool HasAppliedTags => AppliedOptions.Count > 0;
+    public bool HasLinkOptions => AppliedOptions.Any(o => o.IsLink);
     public string AppliedSummaryText => string.Join(" / ", AppliedOptions.Select(o => o.Name));
     public string AppliedSummaryToolTip => $"{TypeName}: {AppliedSummaryText}";
     public Brush TagChipBackground { get; }

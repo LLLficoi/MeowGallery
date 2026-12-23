@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private bool _scrollScheduled;
     private bool _centerScrollPending;
     private PhotoItemViewModel? _contextPhoto;
+    private TagOptionViewModel? _editingOpenTagOption;
     private double _galleryScrollOffset;
 
     public MainWindow(AppViewModel viewModel, IReadOnlyList<string> startupFolders, AppSettings settings)
@@ -681,12 +682,196 @@ public partial class MainWindow : Window
         {
             if (option.IsOpenType)
             {
-                await _vm.TogglePhotoOpenTagAsync(option.TypeId, option.IsNone ? null : option.FreeText);
+                if (option.IsNone)
+                {
+                    await _vm.TogglePhotoOpenTagAsync(option.TypeId, null);
+                }
+                else
+                {
+                    BeginOpenTagEdit(option);
+                }
             }
             else
             {
                 await _vm.SetPhotoTagAsync(option.TypeId, option.ValueId);
             }
+        }
+    }
+
+    private void BeginOpenTagEdit(TagOptionViewModel option)
+    {
+        if (_editingOpenTagOption is not null && !ReferenceEquals(_editingOpenTagOption, option))
+        {
+            CancelOpenTagEdit(_editingOpenTagOption);
+        }
+
+        option.RefreshSelectionBinding();
+        option.EditText = option.FreeText ?? string.Empty;
+        option.IsEditing = true;
+        _editingOpenTagOption = option;
+    }
+
+    private void CancelOpenTagEdit(TagOptionViewModel option)
+    {
+        option.EditText = option.FreeText ?? string.Empty;
+        option.IsEditing = false;
+        option.RefreshSelectionBinding();
+        if (ReferenceEquals(_editingOpenTagOption, option))
+        {
+            _editingOpenTagOption = null;
+        }
+    }
+
+    private void OpenTagEditBox_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (sender is TextBox { IsVisible: true } textBox)
+        {
+            textBox.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            {
+                textBox.Focus();
+                textBox.SelectAll();
+            }));
+        }
+    }
+
+    private async void OpenTagEditBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: TagOptionViewModel option })
+        {
+            return;
+        }
+
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            await SaveOpenTagEditAsync(option);
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            CancelOpenTagEdit(option);
+        }
+    }
+
+    private async void OpenTagEditSave_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagOptionViewModel option })
+        {
+            await SaveOpenTagEditAsync(option);
+        }
+    }
+
+    private async Task SaveOpenTagEditAsync(TagOptionViewModel option)
+    {
+        if (!option.IsEditing)
+        {
+            return;
+        }
+
+        if (await _vm.UpdatePhotoOpenTagAsync(option.TypeId, option.FreeText ?? string.Empty, option.EditText))
+        {
+            CancelOpenTagEdit(option);
+        }
+    }
+
+    private async void OpenTagEditRemove_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagOptionViewModel option } && option.IsEditing)
+        {
+            if (await _vm.RemovePhotoOpenTagAsync(option.TypeId, option.FreeText ?? string.Empty))
+            {
+                CancelOpenTagEdit(option);
+            }
+        }
+    }
+
+    private void OpenTagEditCancel_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagOptionViewModel option })
+        {
+            CancelOpenTagEdit(option);
+        }
+    }
+
+    private void LinkTagContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: TagOptionViewModel { IsLink: true } })
+        {
+            e.Handled = true;
+        }
+    }
+
+    private void CopyLinkTagPath_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagOptionViewModel { IsLink: true } option })
+        {
+            CopyTextToClipboard(option.FreeText ?? string.Empty, "已复制标签路径");
+        }
+    }
+
+    private void OpenLinkTag_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagOptionViewModel { IsLink: true } option })
+        {
+            OpenLinkTag(option);
+        }
+    }
+
+    private void AppliedTagContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: TagTypeViewModel { HasLinkOptions: true } })
+        {
+            e.Handled = true;
+        }
+    }
+
+    private void CopyAppliedLinkTagPath_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagTypeViewModel type })
+        {
+            var link = type.AppliedOptions.Where(o => o.IsLink).Select(o => o.FreeText).FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(link))
+            {
+                CopyTextToClipboard(link, "已复制标签路径");
+            }
+        }
+    }
+
+    private void OpenAppliedLinkTag_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagTypeViewModel type })
+        {
+            var option = type.AppliedOptions.FirstOrDefault(o => o.IsLink);
+            if (option is not null)
+            {
+                OpenLinkTag(option);
+            }
+        }
+    }
+
+    private void OpenLinkTag(TagOptionViewModel option)
+    {
+        if (!option.IsLink)
+        {
+            return;
+        }
+
+        if (!ExternalActions.TryOpenUrl(option.FreeText, out var error))
+        {
+            MessageBox.Show(this, error, "打开链接", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void CopyTextToClipboard(string text, string successMessage)
+    {
+        try
+        {
+            Clipboard.SetText(text);
+            _vm.ShowToast(successMessage);
+        }
+        catch (Exception ex) when (ex is ExternalException or InvalidOperationException or ArgumentException)
+        {
+            _vm.ShowToast($"复制失败：{ex.Message}");
         }
     }
 
@@ -712,6 +897,14 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void RevertTagToAi_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TagTypeViewModel type })
+        {
+            await _vm.RevertPhotoTagToAiAsync(type.TypeId);
+        }
+    }
+
     private async void OpenTagAdd_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: TagTypeViewModel type } && type.IsOpen)
@@ -727,10 +920,7 @@ public partial class MainWindow : Window
     {
         if (sender is FrameworkElement { DataContext: TagOptionViewModel option } && option.IsLink)
         {
-            if (!ExternalActions.TryOpenUrl(option.FreeText, out var error))
-            {
-                MessageBox.Show(this, error, "打开原帖链接", MessageBoxButton.OK, MessageBoxImage.Warning);
-            }
+            OpenLinkTag(option);
         }
     }
 

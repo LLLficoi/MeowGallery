@@ -1504,6 +1504,15 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         foreach (var type in _library.TagLibrary.Types.OrderBy(t => t.DisplayOrder).ThenBy(t => t.TypeId))
         {
             var typePaletteIndex = paletteIndex++;
+            var hasStoredAiSource = _library.HasStoredAiSource(photo.Record.ImageId, type.TypeId);
+            var revertToAiLabel = _isEnglishTagDisplay ? "Revert to AI" : "恢复为 AI";
+            var revertToAiToolTip = hasStoredAiSource
+                ? (_isEnglishTagDisplay
+                    ? "Remove the manual Override and restore the saved AI recognition result."
+                    : "移除人工 Override，并恢复为已保存的 AI 识别结果")
+                : (_isEnglishTagDisplay
+                    ? "Remove the manual Override; no saved AI result exists, so this type returns to unlabeled/none."
+                    : "移除人工 Override；没有已保存的 AI 识别结果，恢复后回到未标注/无");
             if (type.IsOpen)
             {
                 List<ImageOpenTagAssignment>? typeOpen = null;
@@ -1561,7 +1570,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     isAi: isAiOpen && !isExpiredOpen,
                     isExpired: isExpiredOpen, sourceToolTip: sourceTooltipOpen,
                     isMultiSelect: type.MultiSelect, isOpen: true,
-                    paletteIndex: typePaletteIndex);
+                    paletteIndex: typePaletteIndex,
+                    revertToAiLabel: revertToAiLabel, revertToAiToolTip: revertToAiToolTip);
                 SelectedPhotoTags.Add(openTypeViewModel);
                 if (openTypeViewModel.HasAppliedTags)
                 {
@@ -1634,7 +1644,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 isManual: isManual && !isExpired,
                 isAi: isAi && !isExpired,
                 isExpired: isExpired, sourceToolTip: sourceTooltip,
-                isMultiSelect: type.MultiSelect, paletteIndex: typePaletteIndex);
+                isMultiSelect: type.MultiSelect, paletteIndex: typePaletteIndex,
+                revertToAiLabel: revertToAiLabel, revertToAiToolTip: revertToAiToolTip);
             SelectedPhotoTags.Add(typeViewModel);
             if (typeViewModel.HasAppliedTags)
             {
@@ -1969,6 +1980,51 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public TagLibraryChangeSummary PreviewTagLibraryChange(TagLibrary draft)
         => TagLibraryRules.PreviewChange(_library.TagLibrary, draft.Types, _library.TagAssignments, _library.OpenTagAssignments);
 
+    public async Task RevertPhotoTagToAiAsync(int typeId)
+    {
+        var photo = _selectedPhoto;
+        if (photo is null || !IsStorageReady)
+        {
+            return;
+        }
+
+        if (IsRelocating)
+        {
+            ShowToast("正在迁移数据位置，请稍候…");
+            return;
+        }
+
+        try
+        {
+            var type = _library.TagLibrary.FindType(typeId);
+            if (type is null)
+            {
+                return;
+            }
+
+            var hadStoredAiSource = _library.HasStoredAiSource(photo.Record.ImageId, typeId);
+            if (!await _library.RevertImageTagToAiAsync(photo.Record.ImageId, typeId, _lifetimeCts.Token))
+            {
+                ShowToast("当前没有可回退的人工 Override。");
+                return;
+            }
+
+            RefreshAfterTagChange(photo.Record.FilePath);
+            ShowToast(hadStoredAiSource
+                ? (_isEnglishTagDisplay
+                    ? $"Reverted to AI result: {TypeDisplayName(type)}"
+                    : $"已恢复为 AI 识别结果：{TypeDisplayName(type)}")
+                : (_isEnglishTagDisplay
+                    ? $"Cleared manual Override: {TypeDisplayName(type)} (no saved AI result)"
+                    : $"已清除人工 Override：{TypeDisplayName(type)}（无已保存 AI 结果）"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or LibraryStorageException or SqliteException)
+        {
+            RefreshSelectedPhotoTags();
+            ShowToast($"回退标签失败：{ex.Message}");
+        }
+    }
+
     public async Task SetPhotoTagAsync(int typeId, int valueId)
     {
         var photo = _selectedPhoto;
@@ -2067,6 +2123,126 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             ShowToast($"保存标签失败：{ex.Message}");
         }
     }
+
+    public async Task<bool> UpdatePhotoOpenTagAsync(int typeId, string oldValue, string newValue)
+    {
+        var photo = _selectedPhoto;
+        if (photo is null || !IsStorageReady)
+        {
+            return false;
+        }
+
+        if (IsRelocating)
+        {
+            ShowToast("正在迁移数据位置，请稍候…");
+            return false;
+        }
+
+        try
+        {
+            var type = _library.TagLibrary.FindType(typeId);
+            if (type is null || !type.IsOpen)
+            {
+                return false;
+            }
+
+            if (!OpenTagRules.TryNormalizeValue(newValue, out var normalized, out var error))
+            {
+                ShowToast(error);
+                return false;
+            }
+
+            if (OpenTagRules.IsNoneKey(type, normalized))
+            {
+                ShowToast("该值是无属性保留 key，不能作为正向开放标签。");
+                return false;
+            }
+
+            var activeValues = ActiveOpenValues(photo.Record.ImageId, typeId);
+            var index = activeValues.FindIndex(v => string.Equals(v, oldValue, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+            {
+                RefreshSelectedPhotoTags();
+                ShowToast("要编辑的开放标签已不存在，请重试。");
+                return false;
+            }
+
+            if (activeValues.Where((_, i) => i != index)
+                .Any(v => string.Equals(v, normalized, StringComparison.OrdinalIgnoreCase)))
+            {
+                ShowToast($"该类型已存在相同的开放标签：{normalized}");
+                return false;
+            }
+
+            activeValues[index] = normalized;
+            await _library.SetImageOpenTagsAsync(photo.Record.ImageId, typeId, activeValues, _lifetimeCts.Token);
+            RefreshAfterTagChange(photo.Record.FilePath);
+            ShowToast($"已人工更新开放标签：{TypeDisplayName(type)} = {normalized}（Override）");
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or LibraryStorageException or SqliteException)
+        {
+            RefreshSelectedPhotoTags();
+            ShowToast($"保存标签失败：{ex.Message}");
+            return false;
+        }
+    }
+
+    public async Task<bool> RemovePhotoOpenTagAsync(int typeId, string oldValue)
+    {
+        var photo = _selectedPhoto;
+        if (photo is null || !IsStorageReady)
+        {
+            return false;
+        }
+
+        if (IsRelocating)
+        {
+            ShowToast("正在迁移数据位置，请稍候…");
+            return false;
+        }
+
+        try
+        {
+            var type = _library.TagLibrary.FindType(typeId);
+            if (type is null || !type.IsOpen)
+            {
+                return false;
+            }
+
+            var activeValues = ActiveOpenValues(photo.Record.ImageId, typeId);
+            var index = activeValues.FindIndex(v => string.Equals(v, oldValue, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+            {
+                RefreshSelectedPhotoTags();
+                ShowToast("要移除的开放标签已不存在，请重试。");
+                return false;
+            }
+
+            activeValues.RemoveAt(index);
+            await _library.SetImageOpenTagsAsync(photo.Record.ImageId, typeId, activeValues, _lifetimeCts.Token);
+            RefreshAfterTagChange(photo.Record.FilePath);
+            var remaining = activeValues.Count == 0
+                ? ValueDisplayName(type.NoneValue)
+                : string.Join(" / ", activeValues);
+            ShowToast($"已人工移除开放标签：{TypeDisplayName(type)} = {remaining}（Override）");
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or LibraryStorageException or SqliteException)
+        {
+            RefreshSelectedPhotoTags();
+            ShowToast($"保存标签失败：{ex.Message}");
+            return false;
+        }
+    }
+
+    private List<string> ActiveOpenValues(Guid imageId, int typeId)
+        => _library.OpenTagAssignments
+            .Where(a => a.ImageId == imageId && a.TypeId == typeId && !a.IsNone &&
+                        !TagLibraryRules.IsOpenAssignmentExpired(_library.TagLibrary, a))
+            .Select(a => a.Value)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
     public async Task<bool> AddPhotoOpenTagAsync(int typeId, string rawValue)
     {

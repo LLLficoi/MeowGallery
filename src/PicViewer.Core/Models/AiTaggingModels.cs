@@ -340,4 +340,6 @@ public sealed record AiTagStageCommit(
     AiVisualCacheRecord? CacheRecord,
     IReadOnlyList<AiUnverifiedTag> UnverifiedMarks,
     IReadOnlyList<int> ClearUnverifiedTypeIds,
-    long WritebackMilliseconds);
+    long WritebackMilliseconds,
+    IReadOnlyList<ImageTagAssignment>? AiSources = null,
+    IReadOnlyList<ImageOpenTagAssignment>? OpenAiSources = null);

@@ -604,13 +604,16 @@ public sealed partial class SqliteCatalogStore
 
     public void ApplyAiSetReuse(AiSetReuseCommit commit)
     {
+        var aiSources = commit.AiSources ?? Array.Empty<ImageTagAssignment>();
+        var openAiSources = commit.OpenAiSources ?? Array.Empty<ImageOpenTagAssignment>();
         var appliedTotal = commit.Assignments.Count + commit.OpenAssignments.Count;
-        if (appliedTotal > 0 && Revision > 0)
+        var hasTagDataChanges = appliedTotal > 0 || aiSources.Count > 0 || openAiSources.Count > 0;
+        if (hasTagDataChanges && Revision > 0)
         {
             BackupCurrentTo(PreviousDatabasePath);
         }
 
-        var newRevision = appliedTotal > 0 ? Revision + 1 : Revision;
+        var newRevision = hasTagDataChanges ? Revision + 1 : Revision;
         try
         {
             using var connection = OpenConfiguredConnection(create: false);
@@ -668,7 +671,67 @@ public sealed partial class SqliteCatalogStore
                     }
                 }
 
-                if (appliedTotal > 0)
+                if (aiSources.Count > 0)
+                {
+                    using (var deleteSource = connection.Prepare(
+                               "DELETE FROM image_tag_ai_sources WHERE image_id = ? AND type_id = ?"))
+                    {
+                        foreach (var group in aiSources.GroupBy(a => (a.ImageId, a.TypeId)))
+                        {
+                            deleteSource.BindAll(group.Key.ImageId.ToString("N"), group.Key.TypeId);
+                            deleteSource.Step();
+                            deleteSource.Reset();
+                        }
+                    }
+
+                    using var sourceCommand = connection.Prepare("""
+                        INSERT OR REPLACE INTO image_tag_ai_sources
+                            (image_id, type_id, value_id, assigned_utc_ticks, confidence, definition_hash)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """);
+                    foreach (var source in aiSources)
+                    {
+                        sourceCommand.BindAll(
+                            source.ImageId.ToString("N"), source.TypeId, source.ValueId,
+                            source.AssignedUtcTicks, source.Confidence,
+                            source.DefinitionHash ?? string.Empty);
+                        sourceCommand.Step();
+                        sourceCommand.Reset();
+                    }
+                }
+
+                if (openAiSources.Count > 0)
+                {
+                    using (var deleteSource = connection.Prepare(
+                               "DELETE FROM image_open_tag_ai_sources WHERE image_id = ? AND type_id = ?"))
+                    {
+                        foreach (var group in openAiSources.GroupBy(a => (a.ImageId, a.TypeId)))
+                        {
+                            deleteSource.BindAll(group.Key.ImageId.ToString("N"), group.Key.TypeId);
+                            deleteSource.Step();
+                            deleteSource.Reset();
+                        }
+                    }
+
+                    using var sourceCommand = connection.Prepare("""
+                        INSERT OR REPLACE INTO image_open_tag_ai_sources
+                            (image_id, type_id, value, is_none, assigned_utc_ticks, confidence, definition_hash)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """);
+                    foreach (var source in openAiSources)
+                    {
+                        sourceCommand.BindAll(
+                            source.ImageId.ToString("N"), source.TypeId,
+                            source.IsNone ? string.Empty : source.Value,
+                            source.IsNone ? 1 : 0,
+                            source.AssignedUtcTicks, source.Confidence,
+                            source.DefinitionHash ?? string.Empty);
+                        sourceCommand.Step();
+                        sourceCommand.Reset();
+                    }
+                }
+
+                if (hasTagDataChanges)
                 {
                     SetMeta(connection, "revision", newRevision.ToString(CultureInfo.InvariantCulture));
                 }

@@ -1127,7 +1127,16 @@
                                     <Border Background="{Binding TagChipBackground}"
                                             BorderBrush="{Binding TagChipBorderBrush}"
                                             BorderThickness="1" CornerRadius="8" Padding="8,4" Margin="0,0,6,6"
-                                            ToolTip="{Binding AppliedSummaryToolTip}">
+                                            ToolTip="{Binding AppliedSummaryToolTip}"
+                                            ContextMenuOpening="AppliedTagContextMenuOpening">
+                                        <Border.ContextMenu>
+                                            <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                                <MenuItem Header="复制标签路径" Click="CopyAppliedLinkTagPath_Click"
+                                                          AutomationProperties.Name="复制当前链接标签路径" />
+                                                <MenuItem Header="打开链接" Click="OpenAppliedLinkTag_Click"
+                                                          AutomationProperties.Name="打开当前链接标签" />
+                                            </ContextMenu>
+                                        </Border.ContextMenu>
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="{Binding TypeName}" FontSize="10.5" FontWeight="SemiBold"
                                                        Foreground="{Binding TagChipForeground}" VerticalAlignment="Center" />
@@ -1163,36 +1172,46 @@
                                                         </Style>
                                                     </TextBlock.Style>
                                                 </TextBlock>
-                                                <Border HorizontalAlignment="Right" CornerRadius="5"
-                                                        Padding="6,2" ToolTip="{Binding SourceToolTip}"
-                                                        Visibility="{Binding HasSourceBadge, Converter={StaticResource BoolToVisibility}}">
-                                                    <Border.Style>
-                                                        <Style TargetType="{x:Type Border}">
-                                                            <Setter Property="Background" Value="#F2ECE3" />
-                                                            <Setter Property="BorderBrush" Value="Transparent" />
-                                                            <Setter Property="BorderThickness" Value="1" />
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsManual}" Value="True">
-                                                                    <Setter Property="Background" Value="{StaticResource AccentSoftBrush}" />
-                                                                    <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </Border.Style>
-                                                    <TextBlock Text="{Binding SourceLabel}" FontSize="10">
-                                                        <TextBlock.Style>
-                                                            <Style TargetType="{x:Type TextBlock}">
-                                                                <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+                                                <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Border CornerRadius="5"
+                                                            Padding="6,2" ToolTip="{Binding SourceToolTip}"
+                                                            Visibility="{Binding HasSourceBadge, Converter={StaticResource BoolToVisibility}}">
+                                                        <Border.Style>
+                                                            <Style TargetType="{x:Type Border}">
+                                                                <Setter Property="Background" Value="#F2ECE3" />
+                                                                <Setter Property="BorderBrush" Value="Transparent" />
+                                                                <Setter Property="BorderThickness" Value="1" />
                                                                 <Style.Triggers>
                                                                     <DataTrigger Binding="{Binding IsManual}" Value="True">
-                                                                        <Setter Property="Foreground" Value="{StaticResource AccentInkBrush}" />
-                                                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                                                        <Setter Property="Background" Value="{StaticResource AccentSoftBrush}" />
+                                                                        <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
                                                                     </DataTrigger>
                                                                 </Style.Triggers>
                                                             </Style>
-                                                        </TextBlock.Style>
-                                                    </TextBlock>
-                                                </Border>
+                                                        </Border.Style>
+                                                        <TextBlock Text="{Binding SourceLabel}" FontSize="10">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="{x:Type TextBlock}">
+                                                                    <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsManual}" Value="True">
+                                                                            <Setter Property="Foreground" Value="{StaticResource AccentInkBrush}" />
+                                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </Border>
+                                                    <Button Content="{Binding RevertToAiLabel}"
+                                                            Style="{StaticResource LinkButtonStyle}"
+                                                            Click="RevertTagToAi_Click"
+                                                            FontSize="10" Margin="6,0,0,0"
+                                                            VerticalAlignment="Center"
+                                                            Visibility="{Binding CanRevertToAi, Converter={StaticResource BoolToVisibility}}"
+                                                            ToolTip="{Binding RevertToAiToolTip}"
+                                                            AutomationProperties.Name="恢复人工 Override 为 AI 识别结果" />
+                                                </StackPanel>
                                             </Grid>
                                             <ItemsControl ItemsSource="{Binding Options}" Margin="0,7,0,0">
                                                 <ItemsControl.ItemsPanel>
@@ -1203,27 +1222,65 @@
                                                 <ItemsControl.ItemTemplate>
                                                     <DataTemplate>
                                                         <StackPanel Margin="0,0,5,5">
-                                                            <RadioButton Style="{StaticResource SegmentedRadioStyle}"
-                                                                         GroupName="{Binding GroupName}"
-                                                                         Content="{Binding Name}"
-                                                                         IsChecked="{Binding IsSelected, Mode=OneWay}"
-                                                                         Visibility="{Binding IsSingleSelect, Converter={StaticResource BoolToVisibility}}"
-                                                                         Click="PhotoTagValue_Click"
-                                                                         FontSize="11" Padding="8,4" MinHeight="27"
-                                                                         ToolTip="人工选择会成为 Override，之后 AI 自动标签不会覆盖这个类型"
-                                                                         AutomationProperties.Name="{Binding Name}" />
-                                                            <CheckBox Style="{StaticResource SegmentedCheckStyle}"
-                                                                      Content="{Binding Name}"
-                                                                      IsChecked="{Binding IsSelected, Mode=OneWay}"
-                                                                      Visibility="{Binding IsMultiSelect, Converter={StaticResource BoolToVisibility}}"
-                                                                      Click="PhotoTagValue_Click"
-                                                                      ToolTip="多选：点击切换选中；人工选择后本类型整体为 Override；无与其他值互斥"
-                                                                      AutomationProperties.Name="{Binding Name}" />
-                                                            <Button Content="打开链接 ↗" Style="{StaticResource LinkButtonStyle}"
-                                                                    Click="OpenTagLink_Click" Margin="2,3,0,0" FontSize="10.5"
-                                                                    Visibility="{Binding IsLink, Converter={StaticResource BoolToVisibility}}"
-                                                                    ToolTip="{Binding FreeText}"
-                                                                    AutomationProperties.Name="打开开放标签原帖链接" />
+                                                            <StackPanel Visibility="{Binding IsEditing, Converter={StaticResource InverseBoolToVisibility}}"
+                                                                        ContextMenuOpening="LinkTagContextMenuOpening">
+                                                                <StackPanel.ContextMenu>
+                                                                    <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                                                        <MenuItem Header="复制标签路径" Click="CopyLinkTagPath_Click"
+                                                                                  AutomationProperties.Name="复制该链接标签路径" />
+                                                                        <MenuItem Header="打开链接" Click="OpenLinkTag_Click"
+                                                                                  AutomationProperties.Name="打开该链接标签" />
+                                                                    </ContextMenu>
+                                                                </StackPanel.ContextMenu>
+                                                                <RadioButton Style="{StaticResource SegmentedRadioStyle}"
+                                                                             GroupName="{Binding GroupName}"
+                                                                             Content="{Binding Name}"
+                                                                             IsChecked="{Binding IsSelected, Mode=OneWay}"
+                                                                             Visibility="{Binding IsSingleSelect, Converter={StaticResource BoolToVisibility}}"
+                                                                             Click="PhotoTagValue_Click"
+                                                                             FontSize="11" Padding="8,4" MinHeight="27"
+                                                                             ToolTip="{Binding ActionToolTip}"
+                                                                             AutomationProperties.Name="{Binding Name}" />
+                                                                <CheckBox Style="{StaticResource SegmentedCheckStyle}"
+                                                                          Content="{Binding Name}"
+                                                                          IsChecked="{Binding IsSelected, Mode=OneWay}"
+                                                                          Visibility="{Binding IsMultiSelect, Converter={StaticResource BoolToVisibility}}"
+                                                                          Click="PhotoTagValue_Click"
+                                                                          ToolTip="{Binding ActionToolTip}"
+                                                                          AutomationProperties.Name="{Binding Name}" />
+                                                                <Button Content="打开链接 ↗" Style="{StaticResource LinkButtonStyle}"
+                                                                        Click="OpenTagLink_Click" Margin="2,3,0,0" FontSize="10.5"
+                                                                        Visibility="{Binding IsLink, Converter={StaticResource BoolToVisibility}}"
+                                                                        ToolTip="{Binding FreeText}"
+                                                                        AutomationProperties.Name="打开开放标签原帖链接" />
+                                                            </StackPanel>
+                                                            <Border Background="{StaticResource CardBrush}"
+                                                                    BorderBrush="{StaticResource AccentBrush}"
+                                                                    BorderThickness="1" CornerRadius="9" Padding="4,3"
+                                                                    Visibility="{Binding IsEditing, Converter={StaticResource BoolToVisibility}}">
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <TextBox Text="{Binding EditText, UpdateSourceTrigger=PropertyChanged}"
+                                                                             Width="142" FontSize="11.5" Padding="5,3"
+                                                                             BorderThickness="0" Background="Transparent"
+                                                                             VerticalContentAlignment="Center"
+                                                                             ToolTip="编辑开放式标签文本，回车保存，Esc 取消"
+                                                                             AutomationProperties.Name="编辑开放标签文本"
+                                                                             IsVisibleChanged="OpenTagEditBox_IsVisibleChanged"
+                                                                             KeyDown="OpenTagEditBox_KeyDown" />
+                                                                    <Button Content="保存" Style="{StaticResource PrimaryButtonStyle}"
+                                                                            Click="OpenTagEditSave_Click" Height="26" Padding="10,0"
+                                                                            FontSize="10.5" Margin="4,0,0,0"
+                                                                            AutomationProperties.Name="保存开放标签文本" />
+                                                                    <Button Content="移除" Style="{StaticResource LinkButtonStyle}"
+                                                                            Click="OpenTagEditRemove_Click" FontSize="10.5"
+                                                                            Margin="6,0,0,0" VerticalAlignment="Center"
+                                                                            AutomationProperties.Name="移除该开放标签值" />
+                                                                    <Button Content="取消" Style="{StaticResource LinkButtonStyle}"
+                                                                            Click="OpenTagEditCancel_Click" FontSize="10.5"
+                                                                            Margin="6,0,4,0" VerticalAlignment="Center"
+                                                                            AutomationProperties.Name="取消编辑开放标签文本" />
+                                                                </StackPanel>
+                                                            </Border>
                                                         </StackPanel>
                                                     </DataTemplate>
                                                 </ItemsControl.ItemTemplate>

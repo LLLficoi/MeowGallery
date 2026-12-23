@@ -83,7 +83,8 @@ public sealed partial class LibraryService
                 filtered.Add(suggestion);
             }
 
-            var (applied, appliedOpen, skippedManual, unknown, now) = ResolveAiAssignments(filtered, cancellationToken);
+            var (applied, appliedOpen, aiSources, openAiSources, skippedManual, unknown, now) =
+                ResolveAiAssignments(filtered, cancellationToken);
             var appliedTypeIds = applied.Select(a => a.TypeId)
                 .Concat(appliedOpen.Select(a => a.TypeId))
                 .ToHashSet();
@@ -220,7 +221,9 @@ public sealed partial class LibraryService
                 CacheRecord: cacheRecord,
                 UnverifiedMarks: unverifiedMarks,
                 ClearUnverifiedTypeIds: clearUnverifiedTypeIds,
-                WritebackMilliseconds: 0);
+                WritebackMilliseconds: 0,
+                AiSources: aiSources,
+                OpenAiSources: openAiSources);
             await Task.Run(() => _store.ApplyAiTagStageResult(commit), cancellationToken).ConfigureAwait(false);
 
             if (sharePlan.Group is { } shareGroup && childStage is not null)
@@ -245,6 +248,16 @@ public sealed partial class LibraryService
             if (appliedOpen.Count > 0)
             {
                 ReplaceMemoryOpenAssignments(appliedOpen);
+            }
+
+            if (aiSources.Count > 0)
+            {
+                ReplaceMemoryAiSources(aiSources);
+            }
+
+            if (openAiSources.Count > 0)
+            {
+                ReplaceMemoryOpenAiSources(openAiSources);
             }
 
             if (clearUnverifiedTypeIds.Count > 0)

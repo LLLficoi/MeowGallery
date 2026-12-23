@@ -23,7 +23,7 @@ public sealed record ImageExclusion(Guid SourceId, string RelativePath, long Exc
 /// </summary>
 public sealed partial class SqliteCatalogStore
 {
-    public const int SchemaVersion = 14;
+    public const int SchemaVersion = 15;
     public const string AppVersion = "1.1.0";
 
     public string StoreRoot { get; }
@@ -163,6 +163,61 @@ public sealed partial class SqliteCatalogStore
             ON image_open_tags(image_id, type_id) WHERE is_none = 1;
         CREATE INDEX IF NOT EXISTS idx_image_open_tags_type_value
             ON image_open_tags(type_id, value);
+        CREATE TABLE IF NOT EXISTS image_tag_ai_sources (
+            image_id TEXT NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            type_id INTEGER NOT NULL,
+            value_id INTEGER NOT NULL,
+            assigned_utc_ticks INTEGER NOT NULL,
+            confidence REAL,
+            definition_hash TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(image_id, type_id, value_id),
+            FOREIGN KEY(type_id, value_id) REFERENCES tag_values(type_id, value_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_image_tag_ai_sources_value
+            ON image_tag_ai_sources(type_id, value_id);
+        CREATE TABLE IF NOT EXISTS image_open_tag_ai_sources (
+            image_id TEXT NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            type_id INTEGER NOT NULL REFERENCES tag_types(type_id) ON DELETE CASCADE,
+            value TEXT NOT NULL COLLATE NOCASE,
+            is_none INTEGER NOT NULL DEFAULT 0 CHECK(is_none IN (0, 1)),
+            assigned_utc_ticks INTEGER NOT NULL,
+            confidence REAL,
+            definition_hash TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(image_id, type_id, value)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_image_open_tag_ai_sources_one_none
+            ON image_open_tag_ai_sources(image_id, type_id) WHERE is_none = 1;
+        CREATE INDEX IF NOT EXISTS idx_image_open_tag_ai_sources_type_value
+            ON image_open_tag_ai_sources(type_id, value);
+        """;
+
+    private const string TagAiSourceSchemaSql = """
+        CREATE TABLE IF NOT EXISTS image_tag_ai_sources (
+            image_id TEXT NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            type_id INTEGER NOT NULL,
+            value_id INTEGER NOT NULL,
+            assigned_utc_ticks INTEGER NOT NULL,
+            confidence REAL,
+            definition_hash TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(image_id, type_id, value_id),
+            FOREIGN KEY(type_id, value_id) REFERENCES tag_values(type_id, value_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_image_tag_ai_sources_value
+            ON image_tag_ai_sources(type_id, value_id);
+        CREATE TABLE IF NOT EXISTS image_open_tag_ai_sources (
+            image_id TEXT NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            type_id INTEGER NOT NULL REFERENCES tag_types(type_id) ON DELETE CASCADE,
+            value TEXT NOT NULL COLLATE NOCASE,
+            is_none INTEGER NOT NULL DEFAULT 0 CHECK(is_none IN (0, 1)),
+            assigned_utc_ticks INTEGER NOT NULL,
+            confidence REAL,
+            definition_hash TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(image_id, type_id, value)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_image_open_tag_ai_sources_one_none
+            ON image_open_tag_ai_sources(image_id, type_id) WHERE is_none = 1;
+        CREATE INDEX IF NOT EXISTS idx_image_open_tag_ai_sources_type_value
+            ON image_open_tag_ai_sources(type_id, value);
         """;
 
     private const string AiQueueSchemaSql = """
@@ -998,6 +1053,73 @@ public sealed partial class SqliteCatalogStore
         }
     }
 
+    public IReadOnlyList<ImageTagAssignment> LoadTagAiSources()
+    {
+        var list = new List<ImageTagAssignment>();
+        try
+        {
+            using var connection = OpenConfiguredConnection(create: false);
+            using var command = connection.Prepare(
+                "SELECT image_id, type_id, value_id, assigned_utc_ticks, confidence, definition_hash FROM image_tag_ai_sources");
+            while (command.Step())
+            {
+                if (!Guid.TryParse(command.GetString(0), out var imageId))
+                {
+                    throw new InvalidDataException("AI 源标签记录缺少有效 ImageId。");
+                }
+
+                list.Add(new ImageTagAssignment(
+                    imageId,
+                    checked((int)command.GetInt64(1)),
+                    checked((int)command.GetInt64(2)),
+                    "ai",
+                    command.GetInt64(3),
+                    command.GetNullableDouble(4),
+                    command.GetString(5) ?? string.Empty));
+            }
+
+            return list;
+        }
+        catch (SqliteException ex)
+        {
+            throw new StoreCorruptedException(StoreRoot, $"读取 AI 源标签失败：{ex.Message}", ex);
+        }
+    }
+
+    public IReadOnlyList<ImageOpenTagAssignment> LoadOpenTagAiSources()
+    {
+        var list = new List<ImageOpenTagAssignment>();
+        try
+        {
+            using var connection = OpenConfiguredConnection(create: false);
+            using var command = connection.Prepare(
+                "SELECT image_id, type_id, value, is_none, assigned_utc_ticks, confidence, definition_hash FROM image_open_tag_ai_sources");
+            while (command.Step())
+            {
+                if (!Guid.TryParse(command.GetString(0), out var imageId))
+                {
+                    throw new InvalidDataException("AI 源开放标签记录缺少有效 ImageId。");
+                }
+
+                list.Add(new ImageOpenTagAssignment(
+                    imageId,
+                    checked((int)command.GetInt64(1)),
+                    command.GetString(2) ?? string.Empty,
+                    command.GetInt64(3) != 0,
+                    "ai",
+                    command.GetInt64(4),
+                    command.GetNullableDouble(5),
+                    command.GetString(6) ?? string.Empty));
+            }
+
+            return list;
+        }
+        catch (SqliteException ex)
+        {
+            throw new StoreCorruptedException(StoreRoot, $"读取 AI 源开放标签失败：{ex.Message}", ex);
+        }
+    }
+
     /// <summary>
     /// Upsert one or more tag assignments in one transaction. Callers have already applied
     /// the manual-override rule. Tag changes are user data: bump revision and rotate the
@@ -1457,6 +1579,365 @@ public sealed partial class SqliteCatalogStore
         }
     }
 
+    public StoreWriteResult SaveTagAiSources(IReadOnlyList<ImageTagAssignment> sources, long nowUtcTicks)
+    {
+        if (sources.Count == 0)
+        {
+            return new StoreWriteResult(Revision, SavedAtUtcTicks, ContentChanged: false);
+        }
+
+        if (Revision > 0)
+        {
+            BackupCurrentTo(PreviousDatabasePath);
+        }
+
+        var newRevision = Revision + 1;
+        try
+        {
+            using var connection = OpenConfiguredConnection(create: false);
+            connection.BeginImmediate();
+            try
+            {
+                using (var delete = connection.Prepare(
+                           "DELETE FROM image_tag_ai_sources WHERE image_id = ? AND type_id = ?"))
+                {
+                    foreach (var group in sources.GroupBy(a => (a.ImageId, a.TypeId)))
+                    {
+                        delete.BindAll(group.Key.ImageId.ToString("N"), group.Key.TypeId);
+                        delete.Step();
+                        delete.Reset();
+                    }
+                }
+
+                using (var command = connection.Prepare("""
+                    INSERT OR REPLACE INTO image_tag_ai_sources
+                        (image_id, type_id, value_id, assigned_utc_ticks, confidence, definition_hash)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """))
+                {
+                    foreach (var source in sources)
+                    {
+                        command.Bind(1, source.ImageId.ToString("N"));
+                        command.Bind(2, source.TypeId);
+                        command.Bind(3, source.ValueId);
+                        command.Bind(4, source.AssignedUtcTicks);
+                        command.Bind(5, source.Confidence);
+                        command.Bind(6, source.DefinitionHash ?? string.Empty);
+                        command.Step();
+                        command.Reset();
+                    }
+                }
+
+                SetMeta(connection, "saved_at_utc_ticks", nowUtcTicks.ToString(CultureInfo.InvariantCulture));
+                SetMeta(connection, "revision", newRevision.ToString(CultureInfo.InvariantCulture));
+                connection.Commit();
+            }
+            catch
+            {
+                connection.Rollback();
+                throw;
+            }
+
+            Revision = newRevision;
+            SavedAtUtcTicks = nowUtcTicks;
+            return new StoreWriteResult(newRevision, nowUtcTicks, ContentChanged: true);
+        }
+        catch (SqliteException ex)
+        {
+            throw new StoreCorruptedException(StoreRoot, $"写入 AI 源标签失败：{ex.Message}", ex);
+        }
+    }
+
+    public StoreWriteResult SaveOpenTagAiSources(IReadOnlyList<ImageOpenTagAssignment> sources, long nowUtcTicks)
+    {
+        if (sources.Count == 0)
+        {
+            return new StoreWriteResult(Revision, SavedAtUtcTicks, ContentChanged: false);
+        }
+
+        if (Revision > 0)
+        {
+            BackupCurrentTo(PreviousDatabasePath);
+        }
+
+        var newRevision = Revision + 1;
+        try
+        {
+            using var connection = OpenConfiguredConnection(create: false);
+            connection.BeginImmediate();
+            try
+            {
+                using (var delete = connection.Prepare(
+                           "DELETE FROM image_open_tag_ai_sources WHERE image_id = ? AND type_id = ?"))
+                {
+                    foreach (var group in sources.GroupBy(a => (a.ImageId, a.TypeId)))
+                    {
+                        delete.BindAll(group.Key.ImageId.ToString("N"), group.Key.TypeId);
+                        delete.Step();
+                        delete.Reset();
+                    }
+                }
+
+                using (var command = connection.Prepare("""
+                    INSERT OR REPLACE INTO image_open_tag_ai_sources
+                        (image_id, type_id, value, is_none, assigned_utc_ticks, confidence, definition_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """))
+                {
+                    foreach (var source in sources)
+                    {
+                        command.Bind(1, source.ImageId.ToString("N"));
+                        command.Bind(2, source.TypeId);
+                        command.Bind(3, source.IsNone ? string.Empty : source.Value);
+                        command.Bind(4, source.IsNone ? 1 : 0);
+                        command.Bind(5, source.AssignedUtcTicks);
+                        command.Bind(6, source.Confidence);
+                        command.Bind(7, source.DefinitionHash ?? string.Empty);
+                        command.Step();
+                        command.Reset();
+                    }
+                }
+
+                SetMeta(connection, "saved_at_utc_ticks", nowUtcTicks.ToString(CultureInfo.InvariantCulture));
+                SetMeta(connection, "revision", newRevision.ToString(CultureInfo.InvariantCulture));
+                connection.Commit();
+            }
+            catch
+            {
+                connection.Rollback();
+                throw;
+            }
+
+            Revision = newRevision;
+            SavedAtUtcTicks = nowUtcTicks;
+            return new StoreWriteResult(newRevision, nowUtcTicks, ContentChanged: true);
+        }
+        catch (SqliteException ex)
+        {
+            throw new StoreCorruptedException(StoreRoot, $"写入 AI 源开放标签失败：{ex.Message}", ex);
+        }
+    }
+
+    public StoreWriteResult DeleteTagAiSources(IReadOnlyList<ImageTagAssignment> sources, long nowUtcTicks)
+    {
+        if (sources.Count == 0)
+        {
+            return new StoreWriteResult(Revision, SavedAtUtcTicks, ContentChanged: false);
+        }
+
+        if (Revision > 0)
+        {
+            BackupCurrentTo(PreviousDatabasePath);
+        }
+
+        try
+        {
+            using var connection = OpenConfiguredConnection(create: false);
+            connection.BeginImmediate();
+            try
+            {
+                var deleted = 0;
+                using (var command = connection.Prepare(
+                           "DELETE FROM image_tag_ai_sources WHERE image_id = ? AND type_id = ? AND value_id = ?"))
+                {
+                    foreach (var source in sources)
+                    {
+                        command.BindAll(source.ImageId.ToString("N"), source.TypeId, source.ValueId);
+                        command.Step();
+                        deleted += checked((int)connection.ExecuteScalarInt64("SELECT changes()"));
+                        command.Reset();
+                    }
+                }
+
+                if (deleted == 0)
+                {
+                    connection.Rollback();
+                    return new StoreWriteResult(Revision, SavedAtUtcTicks, ContentChanged: false);
+                }
+
+                var newRevision = Revision + 1;
+                SetMeta(connection, "revision", newRevision.ToString(CultureInfo.InvariantCulture));
+                SetMeta(connection, "saved_at_utc_ticks", nowUtcTicks.ToString(CultureInfo.InvariantCulture));
+                connection.Commit();
+                Revision = newRevision;
+                SavedAtUtcTicks = nowUtcTicks;
+                return new StoreWriteResult(newRevision, nowUtcTicks, ContentChanged: true);
+            }
+            catch
+            {
+                connection.Rollback();
+                throw;
+            }
+        }
+        catch (SqliteException ex)
+        {
+            throw new StoreCorruptedException(StoreRoot, $"清除过期 AI 源标签失败：{ex.Message}", ex);
+        }
+    }
+
+    public StoreWriteResult DeleteOpenTagAiSources(IReadOnlyList<ImageOpenTagAssignment> sources, long nowUtcTicks)
+    {
+        if (sources.Count == 0)
+        {
+            return new StoreWriteResult(Revision, SavedAtUtcTicks, ContentChanged: false);
+        }
+
+        if (Revision > 0)
+        {
+            BackupCurrentTo(PreviousDatabasePath);
+        }
+
+        try
+        {
+            using var connection = OpenConfiguredConnection(create: false);
+            connection.BeginImmediate();
+            try
+            {
+                var deleted = 0;
+                using (var command = connection.Prepare(
+                           "DELETE FROM image_open_tag_ai_sources WHERE image_id = ? AND type_id = ? AND value = ? AND is_none = ?"))
+                {
+                    foreach (var source in sources)
+                    {
+                        command.BindAll(source.ImageId.ToString("N"), source.TypeId,
+                            source.IsNone ? string.Empty : source.Value, source.IsNone ? 1 : 0);
+                        command.Step();
+                        deleted += checked((int)connection.ExecuteScalarInt64("SELECT changes()"));
+                        command.Reset();
+                    }
+                }
+
+                if (deleted == 0)
+                {
+                    connection.Rollback();
+                    return new StoreWriteResult(Revision, SavedAtUtcTicks, ContentChanged: false);
+                }
+
+                var newRevision = Revision + 1;
+                SetMeta(connection, "revision", newRevision.ToString(CultureInfo.InvariantCulture));
+                SetMeta(connection, "saved_at_utc_ticks", nowUtcTicks.ToString(CultureInfo.InvariantCulture));
+                connection.Commit();
+                Revision = newRevision;
+                SavedAtUtcTicks = nowUtcTicks;
+                return new StoreWriteResult(newRevision, nowUtcTicks, ContentChanged: true);
+            }
+            catch
+            {
+                connection.Rollback();
+                throw;
+            }
+        }
+        catch (SqliteException ex)
+        {
+            throw new StoreCorruptedException(StoreRoot, $"清除过期 AI 源开放标签失败：{ex.Message}", ex);
+        }
+    }
+
+    /// <summary>
+    /// Atomically remove the active manual Override of one (image,type) and restore the supplied
+    /// unexpired stored AI rows as active AI assignments. Used by the revert-to-AI action.
+    /// </summary>
+    public StoreWriteResult RevertTagTypeToAi(
+        Guid imageId,
+        int typeId,
+        IReadOnlyList<ImageTagAssignment> closedAi,
+        IReadOnlyList<ImageOpenTagAssignment> openAi,
+        long nowUtcTicks)
+    {
+        if (Revision > 0)
+        {
+            BackupCurrentTo(PreviousDatabasePath);
+        }
+
+        try
+        {
+            using var connection = OpenConfiguredConnection(create: false);
+            connection.BeginImmediate();
+            try
+            {
+                var changed = 0;
+                using (var deleteClosed = connection.Prepare(
+                           "DELETE FROM image_tag_assignments WHERE image_id = ? AND type_id = ?"))
+                {
+                    deleteClosed.BindAll(imageId.ToString("N"), typeId);
+                    deleteClosed.Step();
+                    changed += checked((int)connection.ExecuteScalarInt64("SELECT changes()"));
+                }
+
+                using (var deleteOpen = connection.Prepare(
+                           "DELETE FROM image_open_tags WHERE image_id = ? AND type_id = ?"))
+                {
+                    deleteOpen.BindAll(imageId.ToString("N"), typeId);
+                    deleteOpen.Step();
+                    changed += checked((int)connection.ExecuteScalarInt64("SELECT changes()"));
+                }
+
+                if (closedAi.Count > 0)
+                {
+                    using var insert = connection.Prepare("""
+                        INSERT OR REPLACE INTO image_tag_assignments
+                            (image_id, type_id, value_id, assigned_by, assigned_utc_ticks, confidence, definition_hash)
+                        VALUES (?, ?, ?, 'ai', ?, ?, ?)
+                        """);
+                    foreach (var assignment in closedAi)
+                    {
+                        insert.BindAll(imageId.ToString("N"), typeId, assignment.ValueId,
+                            assignment.AssignedUtcTicks, assignment.Confidence,
+                            assignment.DefinitionHash ?? string.Empty);
+                        insert.Step();
+                        insert.Reset();
+                    }
+
+                    changed += closedAi.Count;
+                }
+
+                if (openAi.Count > 0)
+                {
+                    using var insert = connection.Prepare("""
+                        INSERT OR REPLACE INTO image_open_tags
+                            (image_id, type_id, value, is_none, assigned_by, assigned_utc_ticks, confidence, definition_hash)
+                        VALUES (?, ?, ?, ?, 'ai', ?, ?, ?)
+                        """);
+                    foreach (var assignment in openAi)
+                    {
+                        insert.BindAll(imageId.ToString("N"), typeId,
+                            assignment.IsNone ? string.Empty : assignment.Value,
+                            assignment.IsNone ? 1 : 0,
+                            assignment.AssignedUtcTicks, assignment.Confidence,
+                            assignment.DefinitionHash ?? string.Empty);
+                        insert.Step();
+                        insert.Reset();
+                    }
+
+                    changed += openAi.Count;
+                }
+
+                if (changed == 0)
+                {
+                    connection.Rollback();
+                    return new StoreWriteResult(Revision, SavedAtUtcTicks, ContentChanged: false);
+                }
+
+                var newRevision = Revision + 1;
+                SetMeta(connection, "saved_at_utc_ticks", nowUtcTicks.ToString(CultureInfo.InvariantCulture));
+                SetMeta(connection, "revision", newRevision.ToString(CultureInfo.InvariantCulture));
+                connection.Commit();
+                Revision = newRevision;
+                SavedAtUtcTicks = nowUtcTicks;
+                return new StoreWriteResult(newRevision, nowUtcTicks, ContentChanged: true);
+            }
+            catch
+            {
+                connection.Rollback();
+                throw;
+            }
+        }
+        catch (SqliteException ex)
+        {
+            throw new StoreCorruptedException(StoreRoot, $"回退人工 Override 失败：{ex.Message}", ex);
+        }
+    }
+
     public IReadOnlyList<AiTagRun> LoadAiTagRuns(bool queuedOnly = false, Guid? batchId = null, Guid? id = null)
     {
         var list = new List<AiTagRun>();
@@ -1630,23 +2111,28 @@ public sealed partial class SqliteCatalogStore
         int skippedManualCount,
         int unknownCount,
         long nowUtcTicks,
-        IReadOnlyList<ImageOpenTagAssignment>? openAssignments = null)
+        IReadOnlyList<ImageOpenTagAssignment>? openAssignments = null,
+        IReadOnlyList<ImageTagAssignment>? aiSources = null,
+        IReadOnlyList<ImageOpenTagAssignment>? openAiSources = null)
     {
         openAssignments ??= Array.Empty<ImageOpenTagAssignment>();
+        aiSources ??= Array.Empty<ImageTagAssignment>();
+        openAiSources ??= Array.Empty<ImageOpenTagAssignment>();
         var appliedTotal = assignments.Count + openAssignments.Count;
-        if (appliedTotal > 0 && Revision > 0)
+        var hasTagDataChanges = appliedTotal > 0 || aiSources.Count > 0 || openAiSources.Count > 0;
+        if (hasTagDataChanges && Revision > 0)
         {
             BackupCurrentTo(PreviousDatabasePath);
         }
 
-        var newRevision = appliedTotal > 0 ? Revision + 1 : Revision;
+        var newRevision = hasTagDataChanges ? Revision + 1 : Revision;
         try
         {
             using var connection = OpenConfiguredConnection(create: false);
             connection.BeginImmediate();
             try
             {
-                if (appliedTotal > 0)
+                if (hasTagDataChanges)
                 {
                     if (assignments.Count > 0)
                     {
@@ -1706,6 +2192,66 @@ public sealed partial class SqliteCatalogStore
                                 assignment.DefinitionHash ?? string.Empty);
                             openCommand.Step();
                             openCommand.Reset();
+                        }
+                    }
+
+                    if (aiSources.Count > 0)
+                    {
+                        using (var deleteSource = connection.Prepare(
+                                   "DELETE FROM image_tag_ai_sources WHERE image_id = ? AND type_id = ?"))
+                        {
+                            foreach (var group in aiSources.GroupBy(a => (a.ImageId, a.TypeId)))
+                            {
+                                deleteSource.BindAll(group.Key.ImageId.ToString("N"), group.Key.TypeId);
+                                deleteSource.Step();
+                                deleteSource.Reset();
+                            }
+                        }
+
+                        using var sourceCommand = connection.Prepare("""
+                            INSERT OR REPLACE INTO image_tag_ai_sources
+                                (image_id, type_id, value_id, assigned_utc_ticks, confidence, definition_hash)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """);
+                        foreach (var source in aiSources)
+                        {
+                            sourceCommand.BindAll(
+                                source.ImageId.ToString("N"), source.TypeId, source.ValueId,
+                                source.AssignedUtcTicks, source.Confidence,
+                                source.DefinitionHash ?? string.Empty);
+                            sourceCommand.Step();
+                            sourceCommand.Reset();
+                        }
+                    }
+
+                    if (openAiSources.Count > 0)
+                    {
+                        using (var deleteSource = connection.Prepare(
+                                   "DELETE FROM image_open_tag_ai_sources WHERE image_id = ? AND type_id = ?"))
+                        {
+                            foreach (var group in openAiSources.GroupBy(a => (a.ImageId, a.TypeId)))
+                            {
+                                deleteSource.BindAll(group.Key.ImageId.ToString("N"), group.Key.TypeId);
+                                deleteSource.Step();
+                                deleteSource.Reset();
+                            }
+                        }
+
+                        using var sourceCommand = connection.Prepare("""
+                            INSERT OR REPLACE INTO image_open_tag_ai_sources
+                                (image_id, type_id, value, is_none, assigned_utc_ticks, confidence, definition_hash)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """);
+                        foreach (var source in openAiSources)
+                        {
+                            sourceCommand.BindAll(
+                                source.ImageId.ToString("N"), source.TypeId,
+                                source.IsNone ? string.Empty : source.Value,
+                                source.IsNone ? 1 : 0,
+                                source.AssignedUtcTicks, source.Confidence,
+                                source.DefinitionHash ?? string.Empty);
+                            sourceCommand.Step();
+                            sourceCommand.Reset();
                         }
                     }
 
@@ -2030,6 +2576,21 @@ public sealed partial class SqliteCatalogStore
                 }
 
                 connection.Execute(AiSetSchemaSql);
+            }
+
+            if (userVersion < 15)
+            {
+                connection.Execute(TagAiSourceSchemaSql);
+                connection.Execute("""
+                    INSERT OR REPLACE INTO image_tag_ai_sources
+                        (image_id, type_id, value_id, assigned_utc_ticks, confidence, definition_hash)
+                    SELECT image_id, type_id, value_id, assigned_utc_ticks, confidence, definition_hash
+                    FROM image_tag_assignments WHERE assigned_by = 'ai';
+                    INSERT OR REPLACE INTO image_open_tag_ai_sources
+                        (image_id, type_id, value, is_none, assigned_utc_ticks, confidence, definition_hash)
+                    SELECT image_id, type_id, value, is_none, assigned_utc_ticks, confidence, definition_hash
+                    FROM image_open_tags WHERE assigned_by = 'ai';
+                    """);
             }
 
             connection.ExecuteNonQuery("UPDATE meta SET value = ? WHERE key = 'schema_version'",

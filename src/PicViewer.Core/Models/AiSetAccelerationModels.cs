@@ -100,7 +100,9 @@ public sealed record AiSetReuseCommit(
     IReadOnlyList<AiUnverifiedTag> UnverifiedMarks,
     IReadOnlyList<int> ClearUnverifiedTypeIds,
     IReadOnlyList<string> ReusedTypeKeys,
-    long NowUtcTicks);
+    long NowUtcTicks,
+    IReadOnlyList<ImageTagAssignment>? AiSources = null,
+    IReadOnlyList<ImageOpenTagAssignment>? OpenAiSources = null);
 
 /// <summary>Validated result of one provisional numbered-thumbnail screening page.</summary>
 public sealed record AiSetScreenedImage(

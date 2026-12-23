@@ -42,6 +42,63 @@ The sidebar MUST list the distinct active open values for each open type plus �
 - **THEN** only images whose active open `ip` values include `EVA` remain visible
 - **AND** clearing all filters restores all images
 
+### Requirement: Linked open tag context menu and inline open tag editing
+For open tag values whose text is an absolute `http://` or `https://` URL, the right-side tag details and applied tag summary MUST expose a context menu with “复制标签路径” (copy the tag's link text to the clipboard) and “打开链接” (open the URL in the system browser only after an explicit menu selection); non-link tags MUST NOT show this menu. In the tag details editor, left-clicking an active positive open tag value MUST enter inline text editing for that value instead of toggling or clearing it; saving replaces that value with normalized text, preserves sibling values of the type, and marks the type as a manual Override, while cancelling leaves values unchanged. Selecting “无” MUST continue to clear positive values and store a manual none sentinel, `+ 添加` MUST continue to add a value, and edit mode MUST provide an explicit way to remove the edited value.
+
+#### Scenario: Right-click a linked open tag
+- **WHEN** the user right-clicks a link-valued open tag in the tag details or applied tag summary
+- **THEN** a context menu displays “复制标签路径” and “打开链接”
+- **AND** choosing “复制标签路径” copies the link text to the clipboard
+- **AND** choosing “打开链接” opens the URL through the existing external-link action
+- **WHEN** the user right-clicks a non-link tag
+- **THEN** this menu is not displayed
+
+#### Scenario: Left-click an active open tag value
+- **WHEN** the user left-clicks an active positive value of an open tag in the tag details editor
+- **THEN** the value enters inline text editing prefilled with its current text instead of being removed or cleared
+- **WHEN** the user saves a changed text
+- **THEN** the value is replaced with the normalized new text, sibling values are preserved, and the open type becomes a manual Override
+- **WHEN** the user cancels editing
+- **THEN** the original value and sibling values remain unchanged
+
+#### Scenario: Clear or remove open values
+- **WHEN** the user left-clicks the open type's “无” option
+- **THEN** positive values are cleared and a manual none sentinel is stored
+- **WHEN** the user chooses remove while editing an active value
+- **THEN** only that value is removed and the remaining values stay active
+
+### Requirement: Preserve AI source behind manual Override and support reverting to AI
+The system SHALL persist the latest AI-recognized result per `(image,type)` independently from the active effective assignment, including value, confidence, assignment time and definition fingerprint, for both closed and open types. When a `(image,type)` has an active manual Override, applying new AI results MUST still validate and update the stored AI source without changing the active manual assignment and while preserving existing `skippedManual` accounting. Manual selection, manual editing and manual removal MUST NOT delete the stored AI source. Expired stored AI source rows MUST NOT become active on revert and MUST be cleaned together with expired assignments on the next AI update. Schema v15 MUST store stored AI sources in `image_tag_ai_sources` and `image_open_tag_ai_sources`; upgrading from v14 MUST create these tables and backfill them from existing `assigned_by='ai'` rows.
+
+The system MUST provide a per-`(image,type)` revert operation that removes the active manual Override and restores the unexpired stored AI source rows as active AI assignments, preserving their confidence and timestamps; if no stored AI source exists, the type returns to unlabeled/default none. After a revert the stored AI source remains available for future manual overrides. The tag details UI MUST expose a “恢复为 AI” / “Revert to AI” action on active manual Override types and report whether AI source was restored or the manual Override was cleared.
+
+#### Scenario: Manual override preserves and refreshes stored AI source
+- **WHEN** AI assigns `content=illustration` and the user manually sets `content=photo`
+- **THEN** the active assignment remains manual `photo`
+- **AND** the stored AI source still records `illustration` with its confidence and timestamp
+- **WHEN** a later AI result assigns `content=anime_frame` for the same image
+- **THEN** `skippedManual` still counts that type and the active assignment remains manual `photo`
+- **AND** the stored AI source is updated to `anime_frame`
+
+#### Scenario: Revert manual Override to AI source
+- **WHEN** the user activates “恢复为 AI” for that type
+- **THEN** the manual assignment is removed and the stored unexpired AI `anime_frame` becomes the active AI assignment
+- **AND** the stored AI source remains preserved
+- **WHEN** the user manually overrides the type again and reverts with no stored AI source available
+- **THEN** the manual assignment is removed and the type returns to unlabeled/default none
+
+#### Scenario: Open tags and expired stored AI source
+- **WHEN** a manual open `source_url` or `ip` override exists while AI returns new open values
+- **THEN** the active open values remain manual and the stored AI open values are updated
+- **WHEN** the tag library definition changes so stored AI source rows are expired and the user reverts
+- **THEN** expired stored AI rows are not restored as active AI assignments
+- **AND** the next AI update removes expired stored AI rows and expired assignments
+
+#### Scenario: Migrate v14 stored AI source
+- **WHEN** a v14 database with active `assigned_by='ai'` rows upgrades to v15
+- **THEN** the stored AI source tables exist and contain copies of those AI rows
+- **AND** existing manual rows remain active without inventing stored AI source
+
 ### Requirement: Single-select and multi-select assignment semantics
 For a single-select type the system MUST keep at most one current assignment per image/type; selecting a value replaces the previous value and selecting `none` is a valid manual override. For a multi-select type the system MUST allow several rows per image/type; selecting a positive value adds it, selecting an already-selected value removes it, removing the last positive value falls back to `none`, selecting `none` clears all other values, and `none` MUST NOT coexist with positive values.
 

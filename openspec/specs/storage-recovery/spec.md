@@ -7,16 +7,16 @@
 ## Requirements
 
 ### Requirement: SQLite index and schema evolution
-The system MUST persist library, tag and AI-queue state in SQLite (`library.sqlite`, WAL mode) using Windows `winsqlite3.dll` with no additional NuGet database dependency. The current schema version is 13. Upgrading an older healthy schema MUST run automatically in one transaction and preserve existing data and identities; schema v13 adds nullable `target_album_id` and `target_revision` to `album_candidates` for incremental review.
+The system MUST persist library, tag and AI-queue state in SQLite (`library.sqlite`, WAL mode) using Windows `winsqlite3.dll` with no additional NuGet database dependency. The current schema version is 15. Upgrading an older healthy schema MUST run automatically in one transaction and preserve existing data and identities; schema v15 adds `image_tag_ai_sources` / `image_open_tag_ai_sources` for stored AI sources behind manual Overrides and backfills them from existing active AI rows.
 
 #### Scenario: Open a healthy old schema
 - **WHEN** the app opens a v7 library database
-- **THEN** schema upgrades run to v13 in one transaction
+- **THEN** schema upgrades run to v15 in one transaction
 - **AND** existing images, sources, assignments and their tags remain available
-- **AND** `PRAGMA user_version` is 13
+- **AND** `PRAGMA user_version` is 15
 
 ### Requirement: Core schema content
-Schema v10 MUST include typed tag tables (`tag_types` with `multi_select` and `is_open`, `tag_values`), per-image multi-row closed assignments with primary key `(image_id, type_id, value_id)` and `definition_hash`, per-image open assignments in `image_open_tags` keyed by `(image_id, type_id, value)` with `is_none`, `assigned_by`, assigned ticks, confidence and type-level `definition_hash`, AI run ledger (`ai_tag_runs`, `ai_tag_run_images`), and persistent `exclusions`. WAL/SHM files, locks and backups are runtime data and MUST NOT be committed.
+Schema v10 MUST include typed tag tables (`tag_types` with `multi_select` and `is_open`, `tag_values`), per-image multi-row closed assignments with primary key `(image_id, type_id, value_id)` and `definition_hash`, per-image open assignments in `image_open_tags` keyed by `(image_id, type_id, value)` with `is_none`, `assigned_by`, assigned ticks, confidence and type-level `definition_hash`, AI run ledger (`ai_tag_runs`, `ai_tag_run_images`), and persistent `exclusions`; v15 adds `image_tag_ai_sources` and `image_open_tag_ai_sources` for stored AI source rows behind manual Overrides. WAL/SHM files, locks and backups are runtime data and MUST NOT be committed.
 
 #### Scenario: Tag assignment storage
 - **WHEN** a multi-select type stores several values for one image
