@@ -20,7 +20,8 @@ public sealed record SourcePost(string Platform, string Id, string Author = "", 
         var stem = Path.GetFileNameWithoutExtension(name);
         var x = Regex.Match(stem, @"^([A-Za-z0-9_]{1,15})-([1-9][0-9]{14,19})-0?([1-4])(?: ?\([0-9]+\))?$");
         if (x.Success) return new("X", x.Groups[2].Value, x.Groups[1].Value, int.Parse(x.Groups[3].Value) - 1);
-        var p = Regex.Match(stem, @"^([1-9][0-9]{4,9})_p([0-9]{1,4})(?:_master1200)?(?: ?\([0-9]+\))?$");
+        // Downloaders may append "-Title (copy number)". Only the ID and page are lookup hints.
+        var p = Regex.Match(stem, @"^([1-9][0-9]{4,9})_p([0-9]{1,4})(?:_master1200)?(?:- *\S.*| ?\([0-9]+\))?$");
         return p.Success ? new("Pixiv", p.Groups[1].Value, Page: int.Parse(p.Groups[2].Value)) : null;
     }
 
@@ -51,6 +52,9 @@ public sealed record SourcePost(string Platform, string Id, string Author = "", 
 public sealed record SourceCheck(string Url, string Status, string? Origin = null)
 {
     public bool Matched => Status is "sha256" or "visual";
+    public double? ModelConfidence { get; init; }
+    public string? FailureStage { get; init; }
+    public long? ElapsedMs { get; init; }
 }
 
 /// <summary>Dedicated anonymous client. Never follow arbitrary model URLs or reuse provider credentials.</summary>
@@ -84,7 +88,9 @@ public sealed class SourcePostVerifier
                     if (_matches.TryGetValue(key, out var cached) && cached.Expires > Environment.TickCount64)
                         return cached.Result;
             }
-            var check = await CompareAsync(record, post, token).ConfigureAwait(false);
+            var started = Environment.TickCount64;
+            var result = await CompareAsync(record, post, token).ConfigureAwait(false);
+            var check = result with { ElapsedMs = Environment.TickCount64 - started };
             if (check.Matched && record.ImageId != Guid.Empty && AiImageVersion.MatchesDisk(record))
             {
                 lock (_matches)
@@ -103,16 +109,19 @@ public sealed class SourcePostVerifier
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(12));
         var ct = timeout.Token;
+        var stage = "post";
         try
         {
             var (media, incompatible) = await GetMediaAsync(record, post, ct).ConfigureAwait(false);
-            if (media.Count == 0) return new(post.Url, incompatible ? "aspect" : "unavailable");
+            if (media.Count == 0) return new(post.Url, incompatible ? "aspect" : "unavailable") { FailureStage = stage };
             byte[]? hash = null;
             VisualSample? local = null;
             foreach (var url in media)
             {
+                stage = "media";
                 var bytes = await ReadAsync(url, 12 * 1024 * 1024, ct, post.Platform == "Pixiv" ? post.Url : null)
                     .ConfigureAwait(false);
+                stage = "compare";
                 if (bytes.Length == record.FileSize)
                 {
                     if (hash is null)
@@ -127,13 +136,13 @@ public sealed class SourcePostVerifier
                 local ??= VisualSample.Create(ImageDecodeHelper.DecodeOriented(record, 512, verifySignature: true));
                 if (local.Matches(VisualSample.Decode(bytes))) return new(post.Url, "visual");
             }
-            return new(post.Url, "mismatch");
+            return new(post.Url, "mismatch") { FailureStage = stage };
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             token.ThrowIfCancellationRequested();
             // Lookup, unexpected metadata and WIC errors must not discard unrelated tags.
-            return new(post.Url, timeout.IsCancellationRequested ? "timeout" : "unavailable");
+            return new(post.Url, timeout.IsCancellationRequested ? "timeout" : "unavailable") { FailureStage = stage };
         }
     }
 

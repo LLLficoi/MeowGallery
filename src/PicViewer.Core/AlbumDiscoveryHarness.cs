@@ -205,8 +205,7 @@ public sealed class AlbumDiscoveryHarness : IDisposable
             Include exactly ONE group kind in evidence, using these rules:
             - portrait_shoot: real portraits or cosplay from one shoot. Also require same_set_design, matching_props, matching_backdrop or shot_continuity. Distinctive props, setting, lighting and camera continuity can support faceless views and detail crops. Shared person or clothing alone is insufficient.
             - illustration_variant: default to standalone. Only variants of the SAME drawing with aligned framing, subject contours, pose, placement and perspective. Allow masked local changes and whole-image restyling. Reject a new pose or composition even with the same artist, character, outfit, palette or background.
-            - same_game_screenshots: actual gameplay or in-game interface from the exact same game. Scenes and characters may differ. Verify distinctive UI, logo or world details. Exclude static CG, generic UI and other titles in a franchise.
-            - official_cg_set: static game CG only when local clues explicitly link ALL members to one official set release and the art corroborates it. Never infer provenance from style or game alone.
+            - same_game: group gameplay, in-game menus, cutscenes, character art, game CG and wallpapers from the exact same game, including unofficial images. They can mix across scenes, characters and compositions. Use distinctive characters, locations, world details, logos or UI together with local title clues. No HUD, official source or common release is required. Exclude generic UI and other titles in a franchise.
             - same_comic_work: pages or panels of the exact same comic work across scenes or chapters. A shared author, franchise, character or style alone is insufficient.
             All other kinds, including non-portrait photos, animation frames, ordinary screenshots, memes and text, must remain ungrouped. File order, time and labels alone never prove membership.
             """);
@@ -448,7 +447,7 @@ public sealed class AlbumDiscoveryHarness : IDisposable
                 throw new InvalidDataException("evidence 包含非字符串项。");
             }
 
-            var code = (item.GetString() ?? string.Empty).Trim().ToLowerInvariant();
+            var code = AlbumEvidenceCodes.Normalize((item.GetString() ?? string.Empty).Trim().ToLowerInvariant());
             if (!AlbumEvidenceCodes.IsKnown(code))
             {
                 throw new InvalidDataException($"未知的 evidence 编码：{code}");

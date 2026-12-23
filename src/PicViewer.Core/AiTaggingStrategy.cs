@@ -257,6 +257,7 @@ public static class AiTaggingStrategyRules
             {
                 var target = Uri.TryCreate(research.BaseUrl, UriKind.Absolute, out var rUri) ? rUri.Authority : research.BaseUrl;
                 lines.Add($"联网研究上传：{research.Name} · 模型 {research.Model} · 发送到 {target}（缩放 JPEG 最长边 1600 px）");
+                lines.Add("研究来源会逐站查找微博、X、Pixiv、Bilibili、小红书的原帖，保留多平台链接。补查可能增加最多 5 次文字搜索和 1 次图片上传，产生额外费用。");
             }
             else
             {
@@ -270,7 +271,7 @@ public static class AiTaggingStrategyRules
             var options = new List<string>();
             if (settings.AiSmartRecheckCoser) options.Add("Coser");
             if (settings.AiSmartRecheckSourcePlatform) options.Add("来源平台");
-            if (settings.AiSmartRecheckSourceUrl) options.Add("原帖及官方 CG 套图链接");
+            if (settings.AiSmartRecheckSourceUrl) options.Add("原帖");
             lines.Add("来源补查：" + (options.Count == 0 ? "全部关闭" : string.Join("、", options)) + "。");
             if (settings.AiSmartSetAcceleration)
             {

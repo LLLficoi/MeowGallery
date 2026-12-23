@@ -44,7 +44,10 @@ public sealed record AiTagPollResult(
     int FailedThisPoll,
     int FailedTotal,
     int AppliedTotal,
-    IReadOnlyList<Guid> AppliedRunIds);
+    IReadOnlyList<Guid> AppliedRunIds)
+{
+    public IReadOnlyList<Guid> AppliedImageIds { get; init; } = Array.Empty<Guid>();
+}
 
 public sealed record AiTagQueueSummary(
     int QueuedCount,

@@ -223,6 +223,8 @@ public sealed record AiTagBatchSummary(
     public int SetReusedFieldCount { get; init; }
     public int SetFallbackCount { get; init; }
     public bool SetAccelerationEnabled { get; init; }
+    public int CancelledOrSupersededCount { get; init; }
+    public int ResolvedCount => CompletedCount + FailedCount + CancelledOrSupersededCount;
 }
 
 public sealed record AiTaggingStrategyDraft(

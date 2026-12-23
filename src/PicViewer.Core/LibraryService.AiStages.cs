@@ -269,6 +269,7 @@ public sealed partial class LibraryService
                 _unverifiedTags = _unverifiedTags
                     .Where(u => !(u.ImageId == stage.ImageId && clearUnverifiedTypeIds.Contains(u.TypeId)))
                     .ToList();
+                PublishUnverifiedTagLookup();
             }
 
             if (unverifiedMarks.Count > 0)
@@ -278,6 +279,7 @@ public sealed partial class LibraryService
                     .Where(u => !replaced.Contains((u.ImageId, u.TypeId)))
                     .Concat(unverifiedMarks)
                     .ToList();
+                PublishUnverifiedTagLookup();
             }
 
             var updatedOperation = _store.LoadAiTagOperations(operationId: stage.OperationId).SingleOrDefault() ?? operation;

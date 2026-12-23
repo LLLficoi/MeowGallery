@@ -6,7 +6,7 @@
 
 - 技术栈：C# / .NET 10 / WPF / SQLite（Windows `winsqlite3.dll`）/ x64。
 - 主项目：`src/PicViewer/PicViewer.csproj`（程序集名 `MeowGallery`）；核心库：`src/PicViewer.Core/`；测试：`tests/PicViewer.Core.Tests/`。
-- 当前基线：`SchemaVersion=15`（含相册集、待确认套图、AI 阶段记录、智能套图加速临时分组与人工 Override 背后的 AI 源信息保存/回退），内置标签库 `builtin-v8`（18 类型 / 209 值，12 个封闭类型和 6 个开放式类型），核心测试 34 组。
+- 当前基线：`SchemaVersion=15`（含相册集、待确认套图、AI 阶段记录、智能套图加速临时分组与人工 Override 背后的 AI 源信息保存/回退），内置标签库 `builtin-v9`（18 类型 / 208 值，12 个封闭类型和 6 个开放式类型），核心测试 34 组。
 
 ## 文档优先级
 

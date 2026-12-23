@@ -630,6 +630,101 @@ public sealed partial class AiTagQueueService : IDisposable
     }
 
     /// <summary>
+    /// Cancel every unfinished operation in the displayed batch. In-flight requests may still
+    /// finish on the remote side, but their results are rejected because the runs are cancelled.
+    /// </summary>
+    public async Task<int> CancelBatchAsync(
+        Guid batchId,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var message = string.IsNullOrWhiteSpace(reason) ? "用户已取消 AI 标签更新。" : reason.Trim();
+            if (message.Length > 200)
+            {
+                message = message[..200];
+            }
+
+            var now = DateTimeOffset.UtcNow.UtcTicks;
+            var operations = _library.Store.LoadAiTagOperations(batchId: batchId);
+            var queuedRuns = _library.Store.LoadAiTagRuns(queuedOnly: true, batchId: batchId);
+            var activeOperations = operations
+                .Where(o => !AiTagOperationStatuses.IsTerminal(o.Status))
+                .ToList();
+            foreach (var operation in activeOperations)
+            {
+                _library.Store.SupersedeAiTagOperation(
+                    operation.OperationId, AiTagOperationStatuses.Cancelled, message, now);
+            }
+
+            foreach (var run in queuedRuns)
+            {
+                _library.Store.UpdateAiTagRunStatus(
+                    run.RunId, AiTagRunStatuses.Cancelled, error: message, completedUtcTicks: now);
+                ArchiveRunFiles(run.RunId, SupersededDirectory, message);
+            }
+
+            if (activeOperations.Count > 0 || queuedRuns.Count > 0 ||
+                _library.Store.LoadAiSetBatch(batchId) is not null)
+            {
+                _library.Store.CancelAiSetBatch(batchId, message, now);
+                _library.Store.ReleaseOrphanedSetWaiters();
+                lock (_claimSync)
+                {
+                    _setPrepClaims.Remove(batchId);
+                }
+            }
+
+            return activeOperations.Select(o => o.ImageId).Distinct().Count();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Cancel waiting legacy (non-staged) bridge runs such as DSH CLI compatibility jobs.</summary>
+    public async Task<int> CancelLegacyQueuedRunsAsync(
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var message = string.IsNullOrWhiteSpace(reason) ? "用户已取消 AI 标签更新。" : reason.Trim();
+            if (message.Length > 200)
+            {
+                message = message[..200];
+            }
+
+            var now = DateTimeOffset.UtcNow.UtcTicks;
+            var cancelled = 0;
+            foreach (var run in _library.Store.LoadAiTagRuns(queuedOnly: true))
+            {
+                if (_library.Store.LoadAiTagStageRecord(run.RunId) is not null)
+                {
+                    continue;
+                }
+
+                _library.Store.UpdateAiTagRunStatus(
+                    run.RunId, AiTagRunStatuses.Cancelled, error: message, completedUtcTicks: now);
+                ArchiveRunFiles(run.RunId, SupersededDirectory, message);
+                cancelled++;
+            }
+
+            return cancelled;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
     /// Validate and apply inbox results for queued runs. Each run's assignments and applied
     /// status commit atomically. Invalid/stale results are moved to failed and never retried.
     /// </summary>
@@ -643,6 +738,7 @@ public sealed partial class AiTagQueueService : IDisposable
             var appliedThisPoll = 0;
             var failedThisPoll = 0;
             var appliedRunIds = new List<Guid>();
+            var appliedImageIds = new List<Guid>();
             var queuedRuns = _library.Store.LoadAiTagRuns(queuedOnly: true);
             foreach (var run in queuedRuns)
             {
@@ -680,6 +776,7 @@ public sealed partial class AiTagQueueService : IDisposable
                         ArchiveRunFiles(run.RunId, ProcessedDirectory);
                         appliedThisPoll++;
                         appliedRunIds.Add(run.RunId);
+                        appliedImageIds.Add(stage.ImageId);
                         continue;
                     }
 
@@ -733,6 +830,7 @@ public sealed partial class AiTagQueueService : IDisposable
                         ArchiveRunFiles(run.RunId, ProcessedDirectory);
                         appliedThisPoll++;
                         appliedRunIds.Add(run.RunId);
+                        appliedImageIds.AddRange(allowedImageIds);
                         continue;
                     }
 
@@ -759,6 +857,7 @@ public sealed partial class AiTagQueueService : IDisposable
                     ArchiveRunFiles(run.RunId, ProcessedDirectory);
                     appliedThisPoll++;
                     appliedRunIds.Add(run.RunId);
+                    appliedImageIds.AddRange(allowedImageIds);
                 }
                 catch (OperationCanceledException)
                 {
@@ -799,7 +898,10 @@ public sealed partial class AiTagQueueService : IDisposable
                 failedThisPoll,
                 counts.FailedCount,
                 counts.AppliedCount,
-                appliedRunIds);
+                appliedRunIds)
+            {
+                AppliedImageIds = appliedImageIds.Distinct().ToList()
+            };
         }
         finally
         {

@@ -176,7 +176,7 @@ The settings window MUST provide a structured tag-library editor with type list 
 - **AND** after restarting the English choice persists
 
 ### Requirement: Game captures and official CG release evidence
-The built-in library SHALL distinguish gameplay screenshots from game CG and provide a research-only open URL for a verified official release grouping the specific CG. Existing assignments in pristine v5 MUST survive upgrade and custom libraries MUST remain unchanged.
+The built-in library SHALL classify gameplay screenshots, game menus, game CG and game wallpapers as game regardless of official status and retain an optional open URL for a verified official release grouping the specific CG. The link MUST NOT be required to assign the game label or group images. Existing assignments in pristine v5 MUST survive upgrade and custom libraries MUST remain unchanged.
 
 #### Scenario: No release found
 - **WHEN** research finds only a repost or game homepage

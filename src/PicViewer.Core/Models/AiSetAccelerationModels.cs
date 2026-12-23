@@ -116,9 +116,8 @@ public enum AiSetScreenKind
 {
     Portrait,
     Illustration,
-    GameScreenshot,
-    GameCg,
-    Comic,
+    Game,
+    Comic = 4, // Preserve the numeric values of previously persisted non-game kinds.
     Other,
     Unknown
 }
@@ -132,8 +131,7 @@ public static class AiSetScreenKinds
         {
             "portrait" or "photo" or "cosplay" => Set(AiSetScreenKind.Portrait, out kind),
             "illustration" => Set(AiSetScreenKind.Illustration, out kind),
-            "game_screenshot" or "screenshot" or "game" => Set(AiSetScreenKind.GameScreenshot, out kind),
-            "game_cg" or "cg" => Set(AiSetScreenKind.GameCg, out kind),
+            "game" or "game_screenshot" or "screenshot" or "game_cg" or "cg" => Set(AiSetScreenKind.Game, out kind),
             "comic" or "manga" => Set(AiSetScreenKind.Comic, out kind),
             "other" => Set(AiSetScreenKind.Other, out kind),
             "unknown" or "" or null => Set(AiSetScreenKind.Unknown, out kind),
@@ -151,8 +149,7 @@ public static class AiSetScreenKinds
     {
         AiSetScreenKind.Portrait => "portrait",
         AiSetScreenKind.Illustration => "illustration",
-        AiSetScreenKind.GameScreenshot => "game_screenshot",
-        AiSetScreenKind.GameCg => "game_cg",
+        AiSetScreenKind.Game => "game",
         AiSetScreenKind.Comic => "comic",
         AiSetScreenKind.Other => "other",
         _ => "unknown"
@@ -162,8 +159,7 @@ public static class AiSetScreenKinds
     {
         AiSetScreenKind.Portrait => AlbumEvidenceCodes.PortraitShoot,
         AiSetScreenKind.Illustration => AlbumEvidenceCodes.IllustrationVariant,
-        AiSetScreenKind.GameScreenshot => AlbumEvidenceCodes.SameGame,
-        AiSetScreenKind.GameCg => AlbumEvidenceCodes.OfficialCg,
+        AiSetScreenKind.Game => AlbumEvidenceCodes.SameGame,
         AiSetScreenKind.Comic => AlbumEvidenceCodes.SameComic,
         _ => null
     };
@@ -172,8 +168,7 @@ public static class AiSetScreenKinds
     {
         AlbumEvidenceCodes.PortraitShoot => AiSetScreenKind.Portrait,
         AlbumEvidenceCodes.IllustrationVariant => AiSetScreenKind.Illustration,
-        AlbumEvidenceCodes.SameGame => AiSetScreenKind.GameScreenshot,
-        AlbumEvidenceCodes.OfficialCg => AiSetScreenKind.GameCg,
+        AlbumEvidenceCodes.SameGame => AiSetScreenKind.Game,
         AlbumEvidenceCodes.SameComic => AiSetScreenKind.Comic,
         _ => AiSetScreenKind.Unknown
     };
@@ -182,8 +177,7 @@ public static class AiSetScreenKinds
     {
         "photo" => AiSetScreenKind.Portrait,
         "illustration" => AiSetScreenKind.Illustration,
-        "game_screenshot" => AiSetScreenKind.GameScreenshot,
-        "game_cg" => AiSetScreenKind.GameCg,
+        "game" or "game_screenshot" or "game_cg" => AiSetScreenKind.Game,
         "comic" => AiSetScreenKind.Comic,
         null or "" => AiSetScreenKind.Unknown,
         _ => AiSetScreenKind.Other

@@ -46,6 +46,7 @@ public sealed class AiRequestException : Exception
     public string? RequestId { get; }
     public TimeSpan? RetryAfter { get; }
     public bool RetryAfterIsExplicit { get; }
+    internal string? ResultDiagnostic { get; init; }
 
     public string ToDiagnostic()
     {
@@ -60,6 +61,8 @@ public sealed class AiRequestException : Exception
             builder.Append(" · 请求 ").Append(RequestId);
         }
 
+        if (ResultDiagnostic is not null)
+            builder.Append(" · ").Append(ResultDiagnostic);
         return builder.ToString();
     }
 }
@@ -111,7 +114,26 @@ public sealed class AiApiTransport
             throw new AiRequestException(AiErrorCategory.Configuration, urlError);
         }
 
-        var endpoint = normalized + CompletionPath;
+        return await SendAsync(profile, apiKey, normalized + CompletionPath, requestJson,
+            cancellationToken, allowRateLimitRetries, beforeAttempt).ConfigureAwait(false);
+    }
+
+    internal static bool SupportsSearch(AiConnectionProfile profile) =>
+        AiEndpoint.TryNormalizeBaseUrl(profile.BaseUrl, out var root, out _) &&
+        root is AiEndpoint.OfficialDeepSeekBaseUrl or AiEndpoint.OfficialDeepSeekBaseUrl + "/v1";
+
+    internal Task<string> SearchAsync(AiConnectionProfile profile, string apiKey, string query,
+        CancellationToken token, Func<CancellationToken, Task>? beforeAttempt)
+    {
+        if (!SupportsSearch(profile)) throw new InvalidOperationException("仅官方连接可调用 DeepSeek 搜索接口。");
+        return SendAsync(profile, apiKey, AiEndpoint.OfficialDeepSeekBaseUrl + "/v1/tools/search",
+            JsonSerializer.Serialize(new { query, count = 8, need_content = false }), token, false, beforeAttempt);
+    }
+
+    private async Task<string> SendAsync(AiConnectionProfile profile, string apiKey, string endpoint,
+        string requestJson, CancellationToken cancellationToken, bool allowRateLimitRetries,
+        Func<CancellationToken, Task>? beforeAttempt)
+    {
         var maxRetries = allowRateLimitRetries ? _maxRateLimitRetries : 0;
         var attempt = 0;
         while (true)

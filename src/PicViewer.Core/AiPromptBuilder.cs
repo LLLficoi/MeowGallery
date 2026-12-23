@@ -6,23 +6,33 @@ namespace PicViewer.Core;
 public static class AiPromptBuilder
 {
     public const string PromptVersion = AiProfileRules.PromptVersion;
+    internal const string SourceComparisonRule =
+        "Use reverse image search results and image indexes as clues to the artist's original post, including cross-posts. " +
+        "Compare the supplied artwork against the candidate image or its indexed preview. Allow resizing and JPEG recompression. " +
+        "Score each URL independently for confidence that the post contains this exact image. " +
+        "Reserve high confidence for a convincing visual match supported by the attribution. Never inflate confidence.";
 
     public static string BuildPrompt(
         string adapter,
         IReadOnlyList<TaggingJobType> requestedTypes,
         string runId,
         string libraryVersion,
-        string imageId)
+        string imageId,
+        string? sourceFollowUp = null)
     {
         return string.Equals(adapter, AiAdapters.DeepSeekResearch, StringComparison.OrdinalIgnoreCase)
-            ? BuildResearchPrompt(requestedTypes, runId, libraryVersion, imageId)
+            ? BuildResearchPrompt(requestedTypes, runId, libraryVersion, imageId, sourceFollowUp)
             : BuildVisualPrompt(requestedTypes, runId, libraryVersion, imageId);
     }
 
     private static void AppendTypeDefinitions(StringBuilder builder, IReadOnlyList<TaggingJobType> types)
     {
         builder.AppendLine("TAG TYPE DEFINITIONS (authoritative; define exactly the requested scope):");
-        if (types.Any(t => t.Key == "content" && t.Values.Any(v => v.Key == "game_screenshot")))
+        if (types.Any(t => t.Key == "content" && t.Values.Any(v => v.Key == "game")))
+        {
+            builder.AppendLine("- content: game includes gameplay, in-game menus, cutscenes, character art, game CG and game wallpapers, official or unofficial. No HUD or source proof is required. Use ui_screenshot for non-game UI and illustration for standalone fan drawings.");
+        }
+        else if (types.Any(t => t.Key == "content" && t.Values.Any(v => v.Key == "game_screenshot")))
         {
             builder.AppendLine("- content: game_screenshot = actual gameplay captures including in-game menus and HUD. Distinguish static game artwork (game_cg), fan illustrations (illustration) and non-game UI (ui_screenshot).");
         }
@@ -62,8 +72,10 @@ public static class AiPromptBuilder
         builder.AppendLine("- Open-ended: one entry per distinct normalized value (or only the type's none key); at most 16 positive values per type.");
         builder.AppendLine("- Finish with ONLY one raw JSON object, without markdown fences, commentary or trailing text.");
         builder.AppendLine("Required exact shape:");
+        var query = requestedTypes.Any(t => t.OpenEnded && t.Key is "source_platform" or "source_url")
+            ? "\"sourceQuery\":\"<short public artwork search keywords>\"," : "";
         builder.AppendLine("{\"schemaVersion\":1,\"runId\":\"" + runId + "\",\"libraryVersion\":\"" + libraryVersion +
-                           "\",\"items\":[{\"imageId\":\"" + imageId +
+                           "\"," + query + "\"items\":[{\"imageId\":\"" + imageId +
                            "\",\"tags\":[{\"type\":\"<requested type key>\",\"value\":\"<value key OR open free text OR none key>\",\"confidence\":0.0}]}]}");
         return builder.ToString();
     }
@@ -104,7 +116,8 @@ public static class AiPromptBuilder
         IReadOnlyList<TaggingJobType> requestedTypes,
         string runId,
         string libraryVersion,
-        string imageId)
+        string imageId,
+        string? sourceFollowUp)
     {
         var builder = new StringBuilder();
         builder.AppendLine("You are Meow Gallery's scoped knowledge research tagging worker. This is an unattended task.");
@@ -120,7 +133,8 @@ public static class AiPromptBuilder
         var requestedKeys = requestedTypes.Select(t => t.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (requestedKeys.Contains("source_platform") || requestedKeys.Contains("source_url"))
         {
-            builder.AppendLine("- When researching provenance, prioritize searching 微博, X, Pixiv, Bilibili and 小红书 first, while still considering other platforms because the image may originate elsewhere. Use visible watermarks, handles, UI and titles as clues, and verify the candidate page matches this exact image.");
+            builder.AppendLine(sourceFollowUp ?? SourcePlatformSearch.Instructions);
+            builder.AppendLine("- Always supply sourceQuery, even for no matches. Use 2-8 plain search terms derived from the image (public artist, title, character and distinctive visual details). No URLs, search operators, personal information or task identifiers.");
         }
         if (requestedTypes.Any(t => t.OpenEnded))
         {
@@ -149,6 +163,7 @@ public static class AiPromptBuilder
 
         if (requestedKeys.Contains("source_url"))
         {
+            builder.AppendLine("- " + SourceComparisonRule);
             builder.AppendLine("- source_url: only directly locatable original-post URLs beginning with http:// or https:// verified to point to this original image/post; never return profile pages, search pages, image CDN URLs, repost aggregators or fabricated URLs; each value is one URL; otherwise none. Prefer posts on 微博, X, Pixiv, Bilibili or 小红书 when found, while still accepting other platforms. Compare pose, crop, background, watermark and composition with the actual post media. A shared character, creator, title or style alone is insufficient. If you can only see text or a related artwork, return none.");
         }
 

@@ -51,7 +51,7 @@ internal static partial class Program
             }
 
             int screens = 0, comparisons = 0, visuals = 0, research = 0;
-            var kind = portrait ? "portrait" : "game_screenshot";
+            var kind = portrait ? "portrait" : "game";
             using var http = new HttpClient(new StubHttpMessageHandler(async (_, body, _) =>
             {
                 var prompt = ExtractPromptText(body);
@@ -74,7 +74,7 @@ internal static partial class Program
                     if (scenario == "existing")
                         Assert(prompt.Contains("existing album references"), "先匹配已有集且不上传范围外的参考图");
                     var evidence = portrait ? new[] { "portrait_shoot", "matching_backdrop" } :
-                        new[] { "same_game_screenshots" };
+                        new[] { "same_game" };
                     return ChatResponse(JsonSerializer.Serialize(new
                     {
                         schemaVersion = 1, requestId = ExtractRequestId(body),

@@ -8,7 +8,7 @@
 | SQLite 存储、备份、恢复与迁移 | [storage-recovery/spec.md](storage-recovery/spec.md) |
 | 主界面、浏览、预览与元数据 | [browsing-metadata/spec.md](browsing-metadata/spec.md) |
 | 类型化标签系统与标签库 | [tag-system/spec.md](tag-system/spec.md) |
-| 内置标签库 builtin-v8 | [builtin-taxonomy/spec.md](builtin-taxonomy/spec.md) |
+| 内置标签库 builtin-v9 | [builtin-taxonomy/spec.md](builtin-taxonomy/spec.md) |
 | 套图识别 | [album-discovery/spec.md](album-discovery/spec.md) |
 | AI 自动标签与 DSH CLI 队列 | [ai-tagging/spec.md](ai-tagging/spec.md) |
 

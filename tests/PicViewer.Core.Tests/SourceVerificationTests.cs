@@ -17,12 +17,19 @@ internal static partial class Program
         const string name = "sample_art-" + id + "-02(1).jpg";
         const string xUrl = "https://x.com/sample_art/status/" + id;
         const string pixiv = "https://www.pixiv.net/artworks/12345678";
+        const string titledName = "12345678_p0-Title(1).jpg";
         var hint = SourcePost.FromFileName(name)!;
         Assert(hint.Url == xUrl && hint.Page == 1, "X 帖子及从 1 开始的图片序号");
         Assert(SourcePost.FromFileName("12345678_p12_master1200 (2).jpg") is { Page: 12, Url: pixiv },
             "Pixiv 多页下载命名");
+        Assert(SourcePost.FromFileName(titledName) is { Page: 0, Url: pixiv } &&
+               SourcePost.FromFileName("12345678_p12-作品 名称-春.png") is { Page: 12, Url: pixiv },
+            "Pixiv 标题和副本编号不改变作品号与页码");
         Assert(SourcePost.FromFileName("IMG_12345678.jpg") is null &&
                SourcePost.FromFileName("12345678.jpg") is null &&
+               SourcePost.FromFileName("12345678_p0-.jpg") is null &&
+               SourcePost.FromFileName("12345678_p12345-Title.jpg") is null &&
+               SourcePost.FromFileName("12345678_p0Title.jpg") is null &&
                SourcePost.FromUrl("https://x.com.evil.test/user/status/123") is null &&
                SourcePost.FromUrl("https://x.com@localhost/user/status/123") is null &&
                SourcePost.FromUrl("https://www.pixiv.net:8080/artworks/123") is null,
@@ -51,12 +58,13 @@ internal static partial class Program
         var other = Art(256, true);
         File.WriteAllBytes(Path.Combine(gallery, name), original);
         File.WriteAllBytes(Path.Combine(gallery, "ordinary.jpg"), other);
+        File.WriteAllBytes(Path.Combine(gallery, titledName), original);
         var paths = new AppPaths(Path.Combine(temp.Path, "data"));
         var library = new LibraryService(paths, new WindowsPropertyMetadataReader());
         await library.InitializeAsync();
         await library.AddSourcesAndScanAsync([gallery]);
         var image = library.Images.Single(i => i.FileName == name);
-        var second = library.Images.Single(i => i.FileName != name);
+        var second = library.Images.Single(i => i.FileName == "ordinary.jpg");
         // A renamed download can keep an embedded author, XMP source, Internet shortcut
         // and the NTFS download record at the same time.
         var renamed = Path.Combine(temp.Path, "renamed.jpg");
@@ -109,6 +117,7 @@ internal static partial class Program
                 })),
                 "www.pixiv.net" => new StringContent(JsonSerializer.Serialize(new
                     { body = new[] { new { urls = new { regular = media } } } })),
+                "pbs.twimg.com" when req.RequestUri.AbsolutePath == "/media/other.jpg" => new ByteArrayContent(other),
                 "pbs.twimg.com" when req.RequestUri.AbsolutePath == "/media/right.jpg" => new ByteArrayContent(original),
                 "i.pximg.net" => new ByteArrayContent(scaled),
                 _ => throw new Exception("Unexpected lookup")
@@ -125,7 +134,8 @@ internal static partial class Program
         var count = transport.Requests.Count;
         Assert((await verifier.CheckAsync(image, p, default)).Matched && transport.Requests.Count == count,
             "短期重复核验同一图片和同一原帖时复用通过结果");
-        Assert(!(await verifier.CheckAsync(image with { ImageId = Guid.NewGuid() }, p, default)).Matched &&
+        Assert((await verifier.CheckAsync(image with { ImageId = Guid.NewGuid() }, p, default))
+            is { Matched: false, FailureStage: "post", ElapsedMs: >= 0 } &&
             transport.Requests.Count == count + 1, "不请求恶意 CDN URL");
         badHost = false;
         using var cancelled = new CancellationTokenSource();
@@ -135,23 +145,37 @@ internal static partial class Program
 
         var job = TaggingJobCodec.CreateJob(library, DateTimeOffset.Now, runId: Guid.NewGuid().ToString("N"));
         var firstInput = job.Images.Single(i => i.FileName == name);
-        var secondInput = job.Images.Single(i => i.FileName != name);
+        var secondInput = job.Images.Single(i => i.FileName == second.FileName);
+        var titledInput = job.Images.Single(i => i.FileName == titledName);
+        const string bili = "https://www.bilibili.com/opus/1234567890123456789";
+        var aiScore = 0.90;
+        var aiLink = bili;
+        var invalidReply = false;
+        var urlOnly = true;
         var model = new StubHttpMessageHandler((_, body, _) =>
         {
-            var fallback = body.Contains("source_url", StringComparison.Ordinal);
+            var input = job.Images.Single(i => body.Contains(i.ImageId, StringComparison.Ordinal));
             var result = new TaggingResultDocument
             {
                 RunId = job.RunId, LibraryVersion = job.LibraryVersion,
                 Items = [new TaggingResultItem
                 {
-                    ImageId = fallback ? secondInput.ImageId : firstInput.ImageId,
-                    Tags = fallback
-                        ? [new() { Type = "source_url", Value = pixiv, Confidence = 1 },
-                           new() { Type = "source_platform", Value = "Pixiv", Confidence = 1 }]
-                        : [new() { Type = "character", Value = "Test", Confidence = 0.9 }],
-                    SourceChecks = [new(pixiv, "sha256")]
+                    ImageId = input.ImageId,
+                    Tags = input == secondInput
+                        ? [new() { Type = "source_url", Value = pixiv, Confidence = 0.89 },
+                           new() { Type = "source_platform", Value = "Pixiv", Confidence = 0.80 }]
+                        : [new() { Type = "character", Value = "Test", Confidence = 0.9 },
+                           new() { Type = "source_url", Value = aiLink, Confidence = aiScore },
+                           new() { Type = "source_platform", Value = "none", Confidence = 0.5 }],
+                    SourceChecks = [new(pixiv, "sha256")], ModelSourceUrlCount = 99
                 }]
             };
+            if (urlOnly) result.Items[0].Tags.RemoveAll(t => t.Type != "source_url");
+            if (invalidReply)
+            {
+                result.Items[0].Tags = [new() { Type = "source_url", Value = "private-value", Confidence = 1 },
+                    new() { Type = "private-type", Value = "private-value", Confidence = 1 }];
+            }
             return Task.FromResult(new HttpResponseMessage { Content = new StringContent(JsonSerializer.Serialize(new
             {
                 choices = new[] { new { finish_reason = "stop", message = new
@@ -162,21 +186,65 @@ internal static partial class Program
         using var harness = new TaggingHarness(library, http, verifier: verifier);
         var profile = AiConnectionProfile.CreateDeepSeekResearchPreset();
         var local = await harness.TagImageAsync(profile, "mock", job, firstInput, ["source_url"]);
-        Assert(model.Requests.Count == 0 && local.Items.Single().Tags.Single().Value == xUrl,
-            "仅请求原帖且已命中，不发送模型请求或越界补平台");
+        Assert(model.Requests.Count == 1 && local.Items.Single().Tags.All(t => t.Type == "source_url") &&
+            local.Items.Single().Tags.Select(t => t.Value).ToHashSet().SetEquals([xUrl, bili]),
+            "仅请求原帖时本地命中仍搜索其他平台，不越界补平台");
+        urlOnly = false;
+        count = transport.Requests.Count;
         var mixed = await harness.TagImageAsync(profile, "mock", job, firstInput,
             ["source_url", "source_platform", "character"]);
-        Assert(mixed.Items.Single().Tags.Select(t => t.Value).ToHashSet().SetEquals([xUrl, "X", "Test"]) &&
-            !model.Requests.Single().Body.Contains(id) && !model.Requests.Single().Body.Contains("source_url") &&
-            !model.Requests.Single().Body.Contains("source_platform"), "部分命中只请求其余类型，恢复完整范围");
+        Assert(mixed.Items.Single().Tags.Select(t => t.Value).ToHashSet().SetEquals([bili, "Bilibili", "Test", xUrl, "X"]) &&
+            mixed.Items.Single().SourceChecks!.Single(c => c.Url == bili) is { Status: "ai", ModelConfidence: 0.9, Matched: false } &&
+            mixed.Items.Single().ModelSourceUrlCount == 1 && transport.Requests.Count == count &&
+            !model.Requests.Last().Body.Contains(id) && model.Requests.Last().Body.Contains("source_url") &&
+            model.Requests.Last().Body.Contains("source_platform") && model.Requests.Last().Body.Contains("indexed preview"),
+            "混合研究保留本地核验的 X 原帖和高置信度的 B 站原帖");
+        aiScore = 0.899;
+        var fallbackResult = await harness.TagImageAsync(profile, "mock", job, firstInput,
+            ["source_url", "source_platform", "character"]);
+        Assert(fallbackResult.Items.Single().Tags.Select(t => t.Value).ToHashSet().SetEquals([xUrl, "X", "Test"]),
+            "低于门槛时使用本地文件名核验补查");
+        aiLink = "none";
+        var titledResult = await harness.TagImageAsync(profile, "mock", job, titledInput,
+            ["source_url", "source_platform", "character"]);
+        var titled = titledResult.Items.Single();
+        Assert(titled.ModelSourceUrlCount == 0 &&
+               titled.SourceChecks!.Single() is { Origin: "下载文件名", Status: "visual", Url: pixiv } &&
+               titled.Tags.Single(t => t.Type == "source_url").Value == pixiv &&
+               titled.Tags.Single(t => t.Type == "source_platform").Value == "Pixiv",
+            "模型没有候选时通过带标题文件名核验同图并回填 Pixiv 和原帖");
+        aiLink = "https://www.bilibili.com@localhost/opus/123";
+        aiScore = 1;
+        var unsafeResult = await harness.TagImageAsync(profile, "mock", job, firstInput,
+            ["source_url", "source_platform", "character"]);
+        Assert(unsafeResult.Items.Single().Tags.All(t => t.Value != aiLink), "高置信度不能放行带用户信息的本地链接");
         File.WriteAllText(second.FilePath + ".url", "[InternetShortcut]\nURL=" + pixiv + "?s=private");
         var mismatch = await harness.TagImageAsync(profile, "mock", job, secondInput, ["source_url", "source_platform"]);
         Assert(mismatch.Items.Single().Tags.All(t => t.Value == "none") &&
-               mismatch.Items.Single().SourceChecks!.Single() is { Status: "mismatch", Origin: "下载链接 · URL" } &&
+               mismatch.Items.Single().SourceChecks!.Single() is
+                   { Status: "mismatch", Origin: "下载链接 · URL", FailureStage: "compare" } &&
+               mismatch.Items.Single().ModelSourceUrlCount == 1 &&
                !model.Requests.Last().Body.Contains("private") && !model.Requests.Last().Body.Contains(pixiv),
-            "模型置信度 1 和伪造的证据均不能覆盖实际图片冲突");
+            "低置信度和模型伪造的证据不能覆盖图片冲突");
         Assert(transport.Requests.All(r => string.IsNullOrEmpty(r.Authorization) && r.Body.Length == 0),
             "核验不发送凭证或本机数据");
+
+        await TestPlatformSearchAsync(library, verifier, job, titledInput);
+
+        invalidReply = true;
+        try
+        {
+            await harness.TagImageAsync(profile, "mock", job, secondInput, ["source_url", "source_platform"]);
+            throw new Exception("不能接受越界模型结果");
+        }
+        catch (AiRequestException ex) when (ex.Category == AiErrorCategory.InvalidResult)
+        {
+            var diagnostic = ex.ToDiagnostic();
+            Assert(diagnostic.Contains("模型结果") && diagnostic.Contains("mismatch") &&
+                diagnostic.Contains("source_platform") &&
+                !diagnostic.Contains("private") && !diagnostic.Contains(id) && !diagnostic.Contains(name),
+                "保留原帖核验与模型越界、缺项诊断，不输出原始响应、地址或路径");
+        }
 
         var type = library.TagLibrary.FindType("source_url")!;
         await library.ApplyAiTagSuggestionsAsync([new(image.ImageId, "source_url", pixiv, 0.99),
@@ -204,8 +272,115 @@ internal static partial class Program
             SourceReview.FindSuspects(library, type).Contains(image.ImageId), "待确认候选持久化且可以筛选");
         await DeliverAsync(mixed);
         Assert(queue.GetUnverifiedTags(image.ImageId).Count == 0 &&
+            ActiveOpenTags(library, image.ImageId, "source_url").Select(t => t.Value).ToHashSet().SetEquals([bili, xUrl]) &&
+            ActiveOpenTags(library, image.ImageId, "source_platform").Select(t => t.Value).ToHashSet().SetEquals(["Bilibili", "X"]) &&
+            ActiveOpenTags(library, image.ImageId, "source_url").Single(t => t.Value == bili).Confidence == 0.90,
+            "多平台同图证据离线回写，保持原始置信度并清除旧候选");
+        mixed.Items.Single().Tags.RemoveAll(t => t.Value == xUrl || t.Value == "X");
+        mixed.Items.Single().Tags.Single(t => t.Value == bili).Confidence = 0.89;
+        await DeliverAsync(mixed);
+        Assert(queue.GetUnverifiedTags(image.ImageId).Any(t => t.ValueKey == bili),
+            "离线轮询重新检查置信度，不凭历史 AI 标记采纳");
+        await DeliverAsync(fallbackResult);
+        Assert(queue.GetUnverifiedTags(image.ImageId).Count == 0 &&
             library.OpenTagAssignments.Single(t => t.ImageId == image.ImageId && t.TypeId == type.TypeId).Value == xUrl &&
             !SourceReview.FindSuspects(library, type).Contains(image.ImageId), "匹配结果离线回写并移除旧候选");
         library.Shutdown();
+    }
+
+    private static async Task TestPlatformSearchAsync(LibraryService library, SourcePostVerifier verifier,
+        TaggingJobDocument job, TaggingJobImage input)
+    {
+        const string pixiv = "https://www.pixiv.net/artworks/12345678";
+        const string bili = "https://www.bilibili.com/opus/1234567890123456789";
+        const string weibo = "https://weibo.com/12345678/AbCdef";
+        const string note = "https://www.xiaohongshu.com/explore/1234567890123456789";
+        const string x = "https://x.com/sample_art/status/1234567890123456789";
+        string[] domains = ["weibo.com", "x.com", "pixiv.net", "bilibili.com", "xiaohongshu.com"];
+        var observed = 0;
+        var chats = 0;
+        var partialFailure = false;
+        var queries = new List<string>();
+        var handler = new StubHttpMessageHandler((req, body, _) =>
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (req.RequestUri!.AbsolutePath == "/v1/tools/search")
+            {
+                var query = doc.RootElement.GetProperty("query").GetString()!;
+                queries.Add(query);
+                if (partialFailure && query.EndsWith("site:weibo.com"))
+                    return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
+                Assert(req.RequestUri.Host == "api.deepseek.com" && !body.Contains("base64") &&
+                    !body.Contains(input.FileName) && !body.Contains(input.ImageId), "补查只发送公开关键词");
+                var url = query.Split("site:").Last() switch
+                {
+                    "weibo.com" => weibo, "x.com" => x, "pixiv.net" => pixiv,
+                    "bilibili.com" => bili, "xiaohongshu.com" => note, _ => throw new Exception(query)
+                };
+                return Task.FromResult(new HttpResponseMessage { Content = new StringContent(JsonSerializer.Serialize(
+                    new { results = new[] { new { url = url + "?token=discard" }, new { url = "https://localhost/evil" } } })) });
+            }
+
+            var prompt = doc.RootElement.GetProperty("messages")[0].GetProperty("content")[0].GetProperty("text").GetString()!;
+            var first = ++chats == 1;
+            if (!first && queries.Count > 0)
+                Assert(prompt.Contains(note) && !prompt.Contains("discard") && !prompt.Contains("localhost"),
+                    "合并复核仅发送过滤后的候选");
+            var tags = new List<TaggingResultEntry> { new() { Type = "source_platform", Value = "none", Confidence = 0 } };
+            foreach (var url in first ? new[] { bili } : new[] { bili, weibo, note, x })
+            {
+                if (partialFailure && url != bili) continue;
+                tags.Add(new() { Type = "source_url", Value = url, Confidence = 0.95 });
+            }
+            var content = JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1, job.RunId, job.LibraryVersion, sourceQuery = "Artist Title",
+                items = new[] { new { input.ImageId, tags, sourceSearches = new[] { new SourceSearch("伪造", "ok") } } }
+            }, TaggingJobCodec.JsonOptions);
+            var calls = new[] { new { type = "deepseek_web_search", status = "completed",
+                action = new { type = "search", queries = domains.Take(observed).Select(d => "Artist site:" + d)
+                    .Append("Artwork site:pixiv.net.evil.test").ToArray() } } };
+            return Task.FromResult(new HttpResponseMessage { Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                choices = new[] { new { finish_reason = "stop", message = new { content, server_tool_calls = new[] { new { calls } } } } }
+            })) });
+        });
+        using var http = new HttpClient(handler);
+        using var harness = new TaggingHarness(library, http, verifier: verifier);
+        var profile = AiConnectionProfile.CreateDeepSeekResearchPreset();
+        async Task<TaggingResultItem> RunAsync(int covered)
+        {
+            observed = covered;
+            queries.Clear();
+            chats = 0;
+            int sends = 0;
+            var doc = await harness.TagImageAsync(profile, "mock", job, input, ["source_url", "source_platform"],
+                explicitSourceResearch: true, onTiming: t => sends = t.HttpAttempts);
+            Equal(queries.Count + chats, sends, "搜索与复核均计入请求次数");
+            return doc.Items.Single();
+        }
+        var all = await RunAsync(0);
+        Assert(queries.SequenceEqual(domains.Select(d => "Artist Title site:" + d)) && chats == 2 &&
+            all.SourceSearches is { Count: 5 } && all.SourceSearches.All(s => s.Status == "search-api") &&
+            !JsonSerializer.Serialize(all).Contains("Artist Title"), "逐站补查，忽略伪造记录且不保存关键词");
+        Assert(all.Tags.Count == 10 && all.Tags.Select(t => t.Value).ToHashSet().SetEquals(
+            [x, weibo, note, bili, pixiv, "X", "微博", "小红书", "Bilibili", "Pixiv"]),
+            "合并两轮和本地同图证据，五个平台和原帖各保留一次");
+        var partial = await RunAsync(2);
+        Assert(queries.Count == 3 && partial.SourceSearches!.Count(s => s.Status == "server-tool") == 2,
+            "仅补查缺少服务端搜索记录的站点");
+        await RunAsync(5);
+        Assert(queries.Count == 0 && chats == 1, "五站已有搜索记录时不再额外请求");
+        partialFailure = true;
+        var recovered = await RunAsync(0);
+        Assert(queries.Count == 5 && recovered.SourceSearches!.Single(s => s.Platform == "微博").Status == "failed" &&
+            recovered.SourceChecks!.Any(c => c.Url == x && c.Origin == "逐站搜索" && c.Matched) &&
+            recovered.Tags.All(t => t.Value != note) && recovered.Tags.Any(t => t.Value == bili),
+            "单站失败后继续，模型漏报的 X 候选须经本机同图比对，未核验的小红书链接不写入");
+        partialFailure = false;
+        profile.BaseUrl = "https://custom.example/v1";
+        var custom = await RunAsync(0);
+        Assert(queries.Count == 0 && chats == 2 && custom.SourceSearches!.All(s => s.Status == "unconfirmed") &&
+            handler.Requests.TakeLast(2).All(r => r.Uri.StartsWith(profile.BaseUrl)), "自定义连接不跨站发送密钥或误报搜索完成");
     }
 }

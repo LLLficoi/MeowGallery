@@ -188,33 +188,32 @@ public sealed partial class AlbumDiscoveryService
             }
         }
 
-        // Nominate the same exact title or release across directories, regardless of colour,
+        // Nominate the same exact title across directories, regardless of colour,
         // filename, scene or save time. Bound even a very large title to a sliding window.
         var works = new Dictionary<(string Kind, string Key), List<Guid>>();
         foreach (var id in readableIds)
         {
             var signals = features[id].Signals;
             var kind = signals.Kind;
-            if (kind is not (AlbumEvidenceCodes.SameGame or AlbumEvidenceCodes.SameComic or AlbumEvidenceCodes.OfficialCg))
+            if (kind is not (AlbumEvidenceCodes.SameGame or AlbumEvidenceCodes.SameComic))
                 continue;
 
-            var official = kind == AlbumEvidenceCodes.OfficialCg;
-            foreach (var value in official ? signals.Releases : signals.Titles)
+            foreach (var value in signals.Titles)
             {
-                var key = (kind, official ? value : value.ToUpperInvariant());
+                var key = (kind, value.ToUpperInvariant());
                 if (!works.TryGetValue(key, out var bucket)) works[key] = bucket = [];
                 bucket.Add(id);
             }
         }
 
-        foreach (var ((kind, _), bucket) in works)
+        foreach (var bucket in works.Values)
         {
             bucket.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(recordsById[a].FilePath, recordsById[b].FilePath));
             for (var i = 0; i < bucket.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 for (var j = i + 1; j < Math.Min(bucket.Count, i + AlbumDiscoveryBudget.MaxImagesPerPage); j++)
-                    AddLink(bucket[i], bucket[j], kind == AlbumEvidenceCodes.OfficialCg ? "release" : "work", 5);
+                    AddLink(bucket[i], bucket[j], "work", 5);
             }
         }
 
@@ -642,12 +641,14 @@ public sealed partial class AlbumDiscoveryService
     {
         var links = preparation.Links;
         var cues = new List<(double Score, string Cue)>();
-        // Only relative membership is sent. Never send the underlying title or URL.
-        var releases = imageIds.SelectMany((id, index) => preparation.Features[id].Signals.Releases
-            .Select(url => (url, slot: index + 1))).GroupBy(item => item.url, StringComparer.Ordinal);
-        foreach (var release in releases.Where(group => group.Count() > 1))
-            cues.Add((100, "slots " + string.Join(", ", release.Select(item => item.slot)) +
-                " share one verified official CG set release"));
+        // A single clue covers the whole page even when the pairwise cue budget is exhausted.
+        // Never send the underlying title or URL.
+        var games = imageIds.Select((id, index) => (Signal: preparation.Features[id].Signals, Slot: index + 1))
+            .Where(item => item.Signal.Kind == AlbumEvidenceCodes.SameGame && item.Signal.Titles.Count > 0)
+            .ToList();
+        if (games.Count > 1 && games[0].Signal.Titles.Any(title => games.All(g => g.Signal.Titles.Contains(title))))
+            cues.Add((100, "slots " + string.Join(", ", games.Select(g => g.Slot)) +
+                " share a game title clue across screenshots, CG or wallpapers"));
 
         for (var i = 0; i < imageIds.Count; i++)
         {

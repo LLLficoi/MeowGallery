@@ -229,8 +229,7 @@ public sealed partial class AppViewModel
         {
             AlbumEvidenceCodes.PortraitShoot => "同场人像 / Cos 拍摄",
             AlbumEvidenceCodes.IllustrationVariant => "同构图插画差分",
-            AlbumEvidenceCodes.SameGame => "同一游戏截图",
-            AlbumEvidenceCodes.OfficialCg => "同一官方 CG 套图发布页",
+            AlbumEvidenceCodes.SameGame => "同一游戏",
             AlbumEvidenceCodes.SameComic => "同一漫画作品",
             AlbumEvidenceCodes.SameSetDesign => "同套服装/纹样",
             AlbumEvidenceCodes.MatchingProps => "道具一致",
@@ -277,6 +276,7 @@ public sealed partial class AppViewModel
         }
 
         _displayPhotos = items;
+        _displayPhotoIds = items.Select(vm => vm.Record.ImageId).ToHashSet();
         OnPropertyChanged(nameof(Photos));
         BuildRows();
 
@@ -1308,7 +1308,7 @@ public sealed partial class AppViewModel
         return $"将执行「识别套图」（本机初筛已完成，尚未上传）。\n\n" +
                $"范围：{preparation.ScopeCount} 张 · {scopeKind}\n" +
                $"可用：{preparation.ReadableCount} 张 · 已过滤或无法读取：{preparation.SkippedCount} 张 · 未成套：{preparation.UnmatchedCount} 张\n" +
-               "仅建议同场人像 / Cos、同构图插画、同游戏截图、同作品漫画及有共同官方套图链接的游戏 CG。\n" +
+               "仅建议同场人像 / Cos、同构图插画、同一游戏的截图、CG 和壁纸，以及同作品漫画。\n" +
                (preparation.ReferenceImageCount > 0
                    ? $"优先匹配已有相册集。将使用其中 {preparation.ReferenceImageCount} 张参考图（可能未勾选）上传比较，匹配后只审阅新增图片。\n"
                    : string.Empty) +

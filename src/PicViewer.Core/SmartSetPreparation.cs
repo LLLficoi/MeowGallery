@@ -60,7 +60,7 @@ internal sealed class SmartSetPreparation : IDisposable
         var albums = _library.Albums.ToList();
         var references = albums.Select(a => (Album: a, Refs: a.ImageIds.Prepend(a.CoverImageId)
             .Distinct().Take(_budget.MaxReferenceImagesPerAlbum).ToArray())).ToList();
-        // References outside the batch may nominate matches by local title or release only.
+        // References outside the batch may nominate matches by local title only.
         // They never enter records, slots or the set of writable operations.
         var signals = local.ReadSignals(records.Keys.Concat(references.SelectMany(a => a.Refs)).Distinct());
         var unknown = records.Keys.Where(id => signals[id].Kind is null)
@@ -97,10 +97,8 @@ internal sealed class SmartSetPreparation : IDisposable
             var id = operation.ImageId;
             if (!records.TryGetValue(id, out var record)) continue;
             var signal = signals[id];
-            // Unverified CGs go through the normal, individually authorized source checks.
             // A portrait without a checkable provenance field has no safely shareable target.
             if (signal.Kind is null or AlbumSignals.Excluded ||
-                signal.Kind == AlbumEvidenceCodes.OfficialCg && signal.Releases.Count == 0 ||
                 signal.Kind == AlbumEvidenceCodes.PortraitShoot && !operation.SmartRecheckSourcePlatform)
                 continue;
             var feature = AlbumDiscoveryService.ExtractFeature(record, signal);
@@ -125,9 +123,6 @@ internal sealed class SmartSetPreparation : IDisposable
             var cues = new List<string>();
             if (referencesOnPage is not null)
                 cues.Add($"The first {ids.Count(referencesOnPage.Contains)} slots are existing album references. Link only visually verified additions.");
-            if (signals[ids[0]].Kind == AlbumEvidenceCodes.OfficialCg &&
-                AlbumDiscoveryService.SupportsGroup(ids, AlbumEvidenceCodes.OfficialCg, features))
-                cues.Add("All slots share one verified official CG set release.");
             var request = new AlbumGroupingPageRequest($"smart-set-{Guid.NewGuid():N}", slots, cues,
                 "Temporary research groups only. Omit uncertain matches.");
             AlbumGroupingPageResult result;
@@ -165,8 +160,7 @@ internal sealed class SmartSetPreparation : IDisposable
         var assigned = albums.SelectMany(a => a.ImageIds).ToHashSet();
         var byReference = references.SelectMany(a => a.Refs.Select(id => (id, a.Album.AlbumId)))
             .ToLookup(x => x.id, x => x.AlbumId);
-        IEnumerable<string> Keys(Guid id) => signals[id].Releases.Select(url => "r:" + url)
-            .Concat(signals[id].Titles.Select(title => "t:" + title.ToUpperInvariant()));
+        IEnumerable<string> Keys(Guid id) => signals[id].Titles.Select(title => title.ToUpperInvariant());
         var byKey = references.SelectMany(a => a.Refs.SelectMany(Keys)
             .Select(key => (key, a.Album.AlbumId))).ToLookup(x => x.key, x => x.AlbumId);
         var nominations = new Dictionary<Guid, List<Guid>>();

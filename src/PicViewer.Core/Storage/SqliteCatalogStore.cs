@@ -1131,7 +1131,8 @@ public sealed partial class SqliteCatalogStore
     /// their assignments. Runs in one transaction with one previous-revision backup and a new
     /// tag_library_version. Draft ids are ignored.
     /// </summary>
-    public TagLibrary ApplyTagLibrary(TagLibrary draft, string newVersion, long nowUtcTicks)
+    public TagLibrary ApplyTagLibrary(TagLibrary draft, string newVersion, long nowUtcTicks,
+        TagTypeDefinition? legacyContent = null)
     {
         if (Revision > 0)
         {
@@ -1248,6 +1249,11 @@ public sealed partial class SqliteCatalogStore
                         setNone.Step();
                     }
 
+                    // Remap before removing old values, which would cascade-delete both assignments
+                    // and AI sources hidden by manual overrides. Only pristine upgrades opt in.
+                    if (legacyContent?.FindValue("game_cg") != null)
+                        UpgradeGameContent(connection, legacyContent, draft.FindType("content")!);
+
                     var currentValues = new List<int>();
                     using (var cmd = connection.Prepare("SELECT value_id FROM tag_values"))
                     {
@@ -1304,6 +1310,33 @@ public sealed partial class SqliteCatalogStore
         catch (SqliteException ex)
         {
             throw new StoreCorruptedException(StoreRoot, $"保存自定义标签库失败：{ex.Message}", ex);
+        }
+    }
+
+    private static void UpgradeGameContent(SqliteConnection connection, TagTypeDefinition previous,
+        TagTypeDefinition current)
+    {
+        // The description participates in every content hash. Preserve valid non-game
+        // labels too, without reactivating previously expired assignments.
+        foreach (var old in previous.Values)
+        {
+            var key = old.Key is "game_screenshot" or "game_cg" ? "game" : old.Key;
+            if (current.FindValue(key) is not { } value) continue;
+            var valueId = connection.ExecuteScalarInt64(
+                "SELECT value_id FROM tag_values WHERE type_id = ? AND key = ?", previous.TypeId, key);
+            var oldHash = TagLibraryRules.ComputeDefinitionHash(previous, old);
+            var newHash = TagLibraryRules.ComputeDefinitionHash(current, value);
+            foreach (var table in new[] { "image_tag_assignments", "image_tag_ai_sources" })
+            {
+                using var update = connection.Prepare($"""
+                    UPDATE {table} SET value_id = ?,
+                        definition_hash = CASE WHEN definition_hash = '' OR definition_hash = ? COLLATE NOCASE
+                            THEN ? ELSE definition_hash END
+                    WHERE type_id = ? AND value_id = ?
+                    """);
+                update.BindAll(valueId, oldHash, newHash, previous.TypeId, old.ValueId);
+                update.Step();
+            }
         }
     }
 
@@ -2647,7 +2680,8 @@ public sealed partial class SqliteCatalogStore
         // get a friendlier human English label.
         connection.ExecuteNonQuery("UPDATE tag_types SET name_en = key WHERE name_en = ''");
         connection.ExecuteNonQuery("UPDATE tag_values SET name_en = key WHERE name_en = ''");
-        foreach (var seedType in BuiltInTagLibrary.LegacyV1Definitions.Concat(BuiltInTagLibrary.Definitions))
+        foreach (var seedType in BuiltInTagLibrary.LegacyV1Definitions.Concat(BuiltInTagLibrary.LegacyV8Definitions)
+                     .Concat(BuiltInTagLibrary.Definitions))
         {
             using (var typeUpdate = connection.Prepare(
                        "UPDATE tag_types SET name_en = ? WHERE key = ? AND name = ? AND name_en = key"))

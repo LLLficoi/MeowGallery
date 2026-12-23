@@ -171,7 +171,7 @@ public static class AlbumRules
         var result = new List<string>();
         foreach (var raw in evidence)
         {
-            var code = (raw ?? string.Empty).Trim().ToLowerInvariant();
+            var code = AlbumEvidenceCodes.Normalize((raw ?? string.Empty).Trim().ToLowerInvariant());
             if (code.Length == 0)
             {
                 continue;
@@ -221,12 +221,14 @@ public static class AlbumEvidenceCodes
 {
     public const string PortraitShoot = "portrait_shoot";
     public const string IllustrationVariant = "illustration_variant";
-    public const string SameGame = "same_game_screenshots";
-    public const string OfficialCg = "official_cg_set";
+    public const string SameGame = "same_game";
     public const string SameComic = "same_comic_work";
 
+    internal static string Normalize(string code)
+        => code is "same_game_screenshots" or "official_cg_set" ? SameGame : code;
+
     internal static bool IsGroupKind(string code) => code is PortraitShoot or IllustrationVariant
-        or SameGame or OfficialCg or SameComic;
+        or SameGame or SameComic;
 
     public const string SameSetDesign = "same_set_design";
     public const string MatchingProps = "matching_props";
@@ -241,7 +243,7 @@ public static class AlbumEvidenceCodes
 
     private static readonly HashSet<string> Known = new(StringComparer.Ordinal)
     {
-        PortraitShoot, IllustrationVariant, SameGame, OfficialCg, SameComic,
+        PortraitShoot, IllustrationVariant, SameGame, SameComic,
         SameSetDesign,
         MatchingProps,
         SaveSequence,

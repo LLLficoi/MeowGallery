@@ -81,11 +81,11 @@ internal static partial class Program
 
         var library = new LibraryService(paths, new WindowsPropertyMetadataReader());
         await library.InitializeAsync();
-        Equal("builtin-v8", library.TagLibrary.Version, "原版 v5 自动升级");
+        Equal("builtin-v9", library.TagLibrary.Version, "原版 v5 自动升级");
         Assert(!TagLibraryRules.IsAssignmentExpired(library.TagLibrary, library.TagAssignments.Single()) &&
                !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, library.OpenTagAssignments.Single()),
             "升级保留旧内容与作品标签");
-        var json = File.ReadAllText(Path.Combine(FixtureRoot(), "..", "..", "tag-library", "builtin-v8.json"));
+        var json = File.ReadAllText(Path.Combine(FixtureRoot(), "..", "..", "tag-library", "builtin-v9.json"));
         Assert(TagLibraryCodec.TryDeserialize(json, out var exported, out _) &&
                TagLibraryRules.DefinitionsEqual(library.TagLibrary, exported!.Types), "发布的标签库与内置定义一致");
         content = library.TagLibrary.FindType("content")!;
@@ -94,9 +94,9 @@ internal static partial class Program
         async Task Label(int index, string key, params string[] values) =>
             await library.SetImageOpenTagsAsync(ids[index], library.TagLibrary.FindType(key)!.TypeId, values);
         for (var i = 1; i < 4; i++) await Tag(i, "illustration");
-        for (var i = 4; i < 6; i++) await Tag(i, "game_screenshot");
+        for (var i = 4; i < 6; i++) await Tag(i, "game");
         for (var i = 6; i < 8; i++) await Tag(i, "comic");
-        for (var i = 8; i < 10; i++) await Tag(i, "game_cg");
+        for (var i = 8; i < 10; i++) await Tag(i, "game");
         for (var i = 10; i < 14; i++) await Tag(i, "meme");
         for (var i = 1; i < 10; i++) await Label(i, "ip", "PrivateTitle");
 
@@ -132,7 +132,7 @@ internal static partial class Program
 
         Equal(0, (await Plan(0, 3)).PlannedGroupPages, "同 IP 同色但主体位置不同，初筛不上传");
         Equal(0, (await Plan(10, 11)).PlannedGroupPages, "其他类型不比较");
-        Equal(5, (await Plan(0, 1, 8, 9, 10, 11, 12)).SkippedCount, "缺官方来源的 CG 和其他类型跳过解码");
+        Equal(3, (await Plan(0, 1, 8, 9, 10, 11, 12)).SkippedCount, "游戏无需来源，仅跳过其他类型");
         var untagged = new LibraryService(new AppPaths(Path.Combine(temp.Path, "unlabelled")), new WindowsPropertyMetadataReader());
         await untagged.InitializeAsync();
         await untagged.AddSourcesAndScanAsync([gallery]);
@@ -160,27 +160,58 @@ internal static partial class Program
         await Label(7, "ip", "DifferentTitle");
         Equal(0, (await Plan(6, 7)).PlannedGroupPages, "不同漫画拒绝");
 
-        const string url = "https://game.test/releases/A";
-        foreach (var i in new[] { 8, 9 }) await Label(i, "source_url", url);
-        Equal(0, (await Plan(8, 9)).PlannedGroupPages, "普通原帖、同 IP 不证明官方同套");
-        await Label(8, "official_cg_url", url);
-        await Label(9, "official_cg_url", "https://game.test/releases/a");
-        Equal(0, (await Plan(8, 9)).PlannedGroupPages, "同站不同发布页拒绝，路径保留大小写");
-        await Label(9, "official_cg_url", url);
-        evidence = AlbumEvidenceCodes.OfficialCg;
-        var cg = await Plan(8, 9);
-        await Label(9, "official_cg_url");
-        Equal(0, await Discover(cg), "来源失效阻止陈旧候选入库");
-        await Label(9, "official_cg_url", url);
-        Equal(1, await Discover(await Plan(8, 9)), "同一官方发布页与模型证据同时成立");
-        Assert(lastPrompt.Contains("share one verified official CG set release"), "只发送共同来源关系");
-        Equal(4, library.AlbumCandidates.Count, "四类候选独立保存");
+        evidence = AlbumEvidenceCodes.SameGame;
+        var mixed = await Plan(8, 9);
+        Equal(1, mixed.PlannedGroupPages, "无官方链接也比较游戏图片");
+        await Label(8, "official_cg_url", "https://game.test/releases/A");
+        await Label(9, "official_cg_url", "https://game.test/releases/B");
+        Equal(1, await Discover(mixed), "不同官方发布页不阻止同一游戏归组");
+        Assert(lastPrompt.Contains("same_game:") && lastPrompt.Contains("share a game title clue") &&
+               !lastPrompt.Contains("official_cg_set"),
+            "比较页只要求同一游戏");
+        Equal(4, library.AlbumCandidates.Count, "独立候选分别保存");
         library.Shutdown();
+
+        var migration = new AppPaths(Path.Combine(temp.Path, "v8"));
+        using (var old = new LibraryService(migration, new WindowsPropertyMetadataReader()))
+        {
+            await old.InitializeAsync();
+            await old.AddSourcesAndScanAsync([gallery]);
+            await old.ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLegacyV8Library(), BuiltInTagLibrary.LegacyV8Version);
+            var oldContent = old.TagLibrary.FindType("content")!;
+            var images = old.Images.Take(3).ToArray();
+            await old.ApplyAiTagSuggestionsAsync([
+                new(images[0].ImageId, "content", "game_cg", 0.91),
+                new(images[1].ImageId, "content", "game_screenshot", 0.87),
+                new(images[2].ImageId, "content", "photo", 0.95)]);
+            await old.SetImageTagAsync(images[0].ImageId, oldContent.TypeId, oldContent.FindValue("game_screenshot")!.ValueId);
+        }
+        using (var upgraded = new LibraryService(migration, new WindowsPropertyMetadataReader()))
+        {
+            await upgraded.InitializeAsync();
+            var type = upgraded.TagLibrary.FindType("content")!;
+            Assert(type.FindValue("game_cg") == null && type.FindValue("game_screenshot") == null &&
+                   type.FindValue("game")?.Name == "游戏", "旧游戏分类彻底合并");
+            var gameId = type.FindValue("game")!.ValueId;
+            Assert(upgraded.TagAssignments.Count == 3 && upgraded.TagAiSources.Count == 3 &&
+                   upgraded.TagAssignments.Concat(upgraded.TagAiSources).All(a =>
+                       !TagLibraryRules.IsAssignmentExpired(upgraded.TagLibrary, a)), "升级保留所有有效内容与 AI 源");
+            Assert(upgraded.TagAssignments.Single(a => a.IsManual).ValueId == gameId &&
+                   upgraded.TagAssignments.Any(a => a.ValueId == gameId && a.Confidence == 0.87) &&
+                   upgraded.TagAiSources.Any(a => a.ValueId == gameId && a.Confidence == 0.91),
+                "原版 v8 游戏截图、CG 和人工覆盖背后的 AI 源迁移到游戏");
+            using var migratedService = new AlbumDiscoveryService(upgraded, http);
+            var plan = await migratedService.PrepareAsync(new AlbumDiscoveryRequest {
+                SelectedImageIds = upgraded.TagAssignments.Where(a => a.ValueId == gameId).Select(a => a.ImageId).ToList()
+            });
+            Equal(1, (await migratedService.ExecuteAsync(plan, profile, "sk-test")).CreatedCandidates,
+                "未提供来源的两种旧分类可组成同一候选");
+        }
 
         using var f = await CreateAcceleratedFixtureAsync(temp.Path, "long", 16, AiTaggingStrategies.Quick, true, false);
         await f.Library.ApplyAiTagSuggestionsAsync(f.Images.SelectMany(i => new[]
         {
-            new TagSuggestion(i.ImageId, "content", "game_screenshot", 0.97),
+            new TagSuggestion(i.ImageId, "content", "game", 0.97),
             new TagSuggestion(i.ImageId, "ip", "PrivateTitle", 0.96)
         }).ToArray());
         var verify = false;

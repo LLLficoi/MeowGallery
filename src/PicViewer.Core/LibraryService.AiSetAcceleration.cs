@@ -74,7 +74,7 @@ public sealed partial class LibraryService
         // A shared shoot cannot establish who appears in each image. Official CG URLs
         // are per-image proof and must never be supplied by the representative.
         if (group.Kind is AlbumEvidenceCodes.SameGame or AlbumEvidenceCodes.SameComic or
-            AlbumEvidenceCodes.IllustrationVariant or AlbumEvidenceCodes.OfficialCg)
+            AlbumEvidenceCodes.IllustrationVariant)
             keys.Add("ip");
 
         if (group.Evidence.Contains(AlbumEvidenceCodes.SharedSource, StringComparer.OrdinalIgnoreCase))
@@ -88,25 +88,14 @@ public sealed partial class LibraryService
     private bool VisualMatchesGroupKind(
         string groupKind, Guid imageId, IReadOnlyList<TagSuggestion>? appliedSuggestions)
     {
-        var expected = groupKind switch
-        {
-            AlbumEvidenceCodes.PortraitShoot => "photo",
-            AlbumEvidenceCodes.IllustrationVariant => "illustration",
-            AlbumEvidenceCodes.SameGame => "game_screenshot",
-            AlbumEvidenceCodes.OfficialCg => "game_cg",
-            AlbumEvidenceCodes.SameComic => "comic",
-            _ => null
-        };
-        if (expected is null)
-        {
-            return false;
-        }
+        var expected = AiSetScreenKinds.FromAlbumKind(groupKind);
+        if (expected == AiSetScreenKind.Unknown) return false;
 
         var contentKey = appliedSuggestions?
             .LastOrDefault(s => string.Equals(s.TypeKey, "content", StringComparison.OrdinalIgnoreCase) &&
                                 s.ImageId == imageId)?.ValueKey;
         contentKey ??= ActiveContentKey(imageId);
-        return contentKey is not null && string.Equals(contentKey, expected, StringComparison.OrdinalIgnoreCase);
+        return AiSetScreenKinds.FromContentKey(contentKey) == expected;
     }
 
     private string? ActiveContentKey(Guid imageId)
@@ -459,11 +448,6 @@ public sealed partial class LibraryService
                 .Select(a => new Uri(a.Value).AbsoluteUri).ToHashSet(StringComparer.Ordinal);
         }
 
-        if (group.Kind == AlbumEvidenceCodes.OfficialCg &&
-            !VerifiedLinks(source, "official_cg_url", 0.90).Overlaps(
-                VerifiedLinks(recipient.ImageId, "official_cg_url", 0.90)))
-            return false;
-
         if (key == "source_platform")
             return VerifiedLinks(source, "source_url", 0.90).Overlaps(
                 VerifiedLinks(recipient.ImageId, "source_url", 0.90));
@@ -474,7 +458,7 @@ public sealed partial class LibraryService
             .Select(a => a.Value.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         // A new conflicting title, even an uncertain one, deserves its own research.
         return positives.Count == 0
-            ? group.Kind is AlbumEvidenceCodes.SameGame or AlbumEvidenceCodes.SameComic or AlbumEvidenceCodes.OfficialCg
+            ? group.Kind is AlbumEvidenceCodes.SameGame or AlbumEvidenceCodes.SameComic
             : positives.SetEquals(fields.Select(f => f.Value));
     }
 

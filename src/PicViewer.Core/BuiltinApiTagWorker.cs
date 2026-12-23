@@ -593,8 +593,10 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
                             attemptEncode = timing.EncodeMilliseconds;
                             attemptHttp = timing.HttpMilliseconds;
                             attemptValidation = timing.ValidationMilliseconds;
+                            attempts += Math.Max(0, timing.HttpAttempts - 1);
                         },
-                        allowRateLimitRetries: false)
+                        allowRateLimitRetries: false,
+                        explicitSourceResearch: stage.OperationKind == AiTagOperations.ResearchSources)
                     .ConfigureAwait(false);
                 attemptWatch.Stop();
                 if (attemptHttp == 0)

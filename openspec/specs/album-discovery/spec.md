@@ -16,16 +16,15 @@ Discovery MUST restrict candidates and cross-page unions to one supported kind. 
 
 #### Scenario: Game and comic identity
 - **WHEN** scenes change within a game or pages change within a comic
-- **THEN** screenshots may group by the same game and comic pages by the same work, with explicit model evidence and no conflicting local identities
+- **THEN** screenshots, game menus, CG and game wallpapers may group by the same game and comic pages by the same work, with explicit model evidence and no conflicting local identities
 
-#### Scenario: Official CG only
-- **WHEN** CG images lack a verified common official set URL
-- **THEN** the system MUST reject them even with shared game, platform or ordinary post tags
-- **AND** discovery never performs a search or changes the tag queue
-- **AND** only active manual links or verified research release links with confidence at least 0.90 qualify, with a common URL across the entire group
+#### Scenario: Mixed game images
+- **WHEN** gameplay, CG and wallpapers show the same game
+- **THEN** membership, additions and smart grouping MUST NOT require official status or a common release URL
+- **AND** title conflicts MUST still prevent merging. Discovery MUST NOT search for provenance or change tags.
 
 ### Requirement: Consolidated incremental review
-Overlapping suggestions MUST form one review across pages and scans, including indirect overlap. Discovery SHALL compare unassigned images against compatible existing albums first. Existing members MUST serve only as references. Upload confirmation MUST disclose the additional reference scope. Manual album overlaps MUST remain intact. Per unassigned image, discovery may check up to three locally ranked albums, using up to two available reference images each, within the scan budget. The model MUST link at least one reference to the addition. Existing title, composition and provenance rules still apply. Target changes during requests MUST invalidate results.
+Overlapping suggestions MUST form one review across pages and scans, including indirect overlap. Discovery SHALL compare unassigned images against compatible existing albums first. Existing members MUST serve only as references. Upload confirmation MUST disclose the additional reference scope. Manual album overlaps MUST remain intact. Per unassigned image, discovery may check up to three locally ranked albums, using up to two available reference images each, within the scan budget. The model MUST link at least one reference to the addition. Existing title and composition rules still apply. Target changes during requests MUST invalidate results.
 
 #### Scenario: Connected groups
 - **WHEN** suggestions contain AB, CD and BC

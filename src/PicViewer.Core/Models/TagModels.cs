@@ -80,7 +80,8 @@ public sealed record TagApplyResult(
 
 public static class BuiltInTagLibrary
 {
-    public const string Version = "builtin-v8";
+    public const string Version = "builtin-v9";
+    public const string LegacyV8Version = "builtin-v8";
     public const string LegacyV7Version = "builtin-v7";
     public const string LegacyV6Version = "builtin-v6";
     public const string LegacyV5Version = "builtin-v5";
@@ -444,10 +445,20 @@ public static class BuiltInTagLibrary
         .ToArray();
 
     // builtin-v8: treat 微博、X、Pixiv、Bilibili and 小红书 as equal preferred platforms while allowing others.
-    public static IReadOnlyList<SeedType> Definitions { get; } = LegacyV7Definitions
+    public static IReadOnlyList<SeedType> LegacyV8Definitions { get; } = LegacyV7Definitions
         .Select(type => type.Key == "source_platform" ? type with
         {
             Description = "开放式多选：根据原帖链接、可见水印或可靠检索结果标注图片来源平台；优先使用 微博、X、Pixiv、Bilibili、小红书 这些名称，检索时优先查找这五个平台，但图片也可能来自其他平台，应按实际来源写简短通用名；可以多平台；不要仅凭画风猜平台。无法确认时只输出 none。"
+        } : type)
+        .ToArray();
+
+    public static IReadOnlyList<SeedType> Definitions { get; } = LegacyV8Definitions
+        .Select(type => type.Key == "content" ? type with
+        {
+            Values = type.Values.Where(v => v.Key != "game_screenshot")
+                .Select(v => v.Key == "game_cg" ? new SeedValue("game", "游戏", NameEn: "Game") : v).ToArray(),
+            Description = type.Description.Replace("game_cg=游戏立绘/CG",
+                "game=游戏截图、游戏内界面、立绘、过场、游戏 CG 和游戏壁纸，不限官方或非官方")
         } : type)
         .ToArray();
 
@@ -475,6 +486,12 @@ public static class BuiltInTagLibrary
     };
 
     public static TagLibrary CreateLibrary() => CreateLibrary(Definitions, Version);
+
+    public static TagLibrary CreateLegacyV8Library() => CreateLibrary(LegacyV8Definitions, LegacyV8Version);
+
+    public static bool IsPristineLegacyV8(TagLibrary library)
+        => string.Equals(library.Version, LegacyV8Version, StringComparison.OrdinalIgnoreCase) &&
+           TagLibraryRules.DefinitionsEqual(library, CreateLegacyV8Library().Types);
 
     public static TagLibrary CreateLegacyV7Library() => CreateLibrary(LegacyV7Definitions, LegacyV7Version);
 

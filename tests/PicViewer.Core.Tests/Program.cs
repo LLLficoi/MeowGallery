@@ -66,8 +66,8 @@ internal static partial class Program
             ("AI 队列/文件桥：新图片增量、桥接任务/结果、Override、取代/取消/失败与批量删除", TestAiQueueAndBatch),
             ("自定义标签库：配置校验/JSON 往返、按键保留分配、移除级联/版本、描述进 AI 任务", TestCustomTagLibrary),
             ("多标签：多选类型/Schema v9 多行分配/人工切换/AI 多值回写/按值过期/过滤与任务校验", TestMultiSelectTags),
-            ("开放标签：builtin-v8/自由文本/none/Override/AI 校验/队列事务/过期与 JSON", TestOpenEndedTags),
-            ("开放标签迁移：schema9→10 与 pristine builtin-v4→v8 保留封闭标签", TestOpenTagMigrationAndV4Upgrade),
+            ("开放标签：builtin-v9/自由文本/none/Override/AI 校验/队列事务/过期与 JSON", TestOpenEndedTags),
+            ("开放标签迁移：schema9→10 与 pristine builtin-v4→v9 保留封闭标签", TestOpenTagMigrationAndV4Upgrade),
             ("内置 AI 研究 worker：端口/工具/思考请求、JPEG 脱元数据、范围校验、凭据暂停与恢复、429/截断", TestDeepSeekApiWorker),
             ("便携 AI 设置与凭据迁移：默认内置/连接隔离/端点绑定/明文迁移/冲突/DSH 副本提示", TestAiProfilesAndCredentialMigration),
             ("本机 API 快速配置：首次保存、暂停持久化、凭据与配置回滚、损坏状态保护", TestLocalAiProfileChanges),
@@ -76,14 +76,14 @@ internal static partial class Program
             ("相册集：重叠来源移除与取消、候选原子替换、写入失败回滚与快照", TestAlbumTransactions),
             ("套图识别：范围快照、本机初筛分页、严格协议、脱元数据请求与候选确认", TestAlbumDiscovery),
             ("增量套图：跨批次合并、单图匹配、追加审阅、事务回滚与旧库迁移", TestIncrementalAlbums),
-            ("套图分类：构图差分、游戏、漫画、官方来源与跨页复核", TestContentAlbums),
+            ("套图分类：构图差分、游戏合并、漫画、旧标签迁移与跨页复核", TestContentAlbums),
             ("加速 AI 策略：连接映射、阈值决策、补全排除与 1024/1600 输入", TestTaggingStrategiesAndScope),
             ("AI 目标保护：策略切换、操作披露与旧凭据迁移", TestAiStrategyIsolation),
             ("AI 队列保护：跨引擎取代、失败重试、批次隔离与损坏结果", TestAiQueueIsolation),
             ("AI 发送前校验：领取及准备后原图变化", TestAiDiskVersionGuards),
             ("加速 AI 流程：分阶段写回、精确复用、智能补查、离线恢复、重试与取代", TestAcceleratedTaggingPipeline),
             ("加速 AI 调度：有界并发、研究上限、429 退避恢复与 401 暂停隔离", TestAcceleratedConcurrencyAndBackoff),
-            ("智能套图复用：可选加速、编号预判、临时分组、代表图研究、回退与 CG 阈值", TestSmartSetReuseAcceleration),
+            ("智能套图复用：可选加速、编号预判、临时分组、代表图研究、回退与游戏分组", TestSmartSetReuseAcceleration),
             ("智能套图安全：绑定、取代、逐图证据、重试计数与中断恢复", TestSmartSetGuards)
         };
 
@@ -316,7 +316,7 @@ internal static partial class Program
         Equal(0, upgradeReopened.LoadExclusions().Count, "v1 schema 升级后排除表为空");
         var upgradedV1Tags = upgradeReopened.LoadTagLibrary();
         Equal(BuiltInTagLibrary.Version, upgradedV1Tags.Version, "v1 schema 升级后标签库种子已写入");
-        Equal(18, upgradedV1Tags.Types.Count, "v1 schema 升级后默认标签库有 18 类（builtin-v8）");
+        Equal(18, upgradedV1Tags.Types.Count, "v1 schema 升级后默认标签库有 18 类（builtin-v9）");
         Assert(upgradedV1Tags.Types.All(t => t.Values.Count(v => v.IsNone) == 1), "每个默认标签类型恰有一个“无”");
         foreach (var versionCheck in Directory.GetFiles(upgradeRoot, "library.sqlite"))
         {
@@ -1572,7 +1572,7 @@ internal static partial class Program
         Equal("无法判断", contentType.NoneValue.Name, "内容无属性名称");
         Equal("无", closeupType.NoneValue.Name, "特写无属性名称");
         Assert(contentType.FindValue("photo") is not null && contentType.FindValue("illustration") is not null &&
-               contentType.FindValue("anime_frame") is not null && contentType.FindValue("game_cg") is not null &&
+               contentType.FindValue("anime_frame") is not null && contentType.FindValue("game") is not null &&
                contentType.FindValue("comic") is not null && contentType.FindValue("sketch") is not null &&
                contentType.FindValue("render_3d") is not null && contentType.FindValue("ui_screenshot") is not null &&
                contentType.FindValue("meme") is not null && contentType.FindValue("text") is not null,
@@ -1903,7 +1903,7 @@ internal static partial class Program
         var v3Library = new LibraryService(v2UpgradePaths, new WindowsPropertyMetadataReader());
         await v3Library.InitializeAsync();
         Equal(BuiltInTagLibrary.Version, v3Library.TagLibrary.Version, "重新初始化自动把完备的 builtin-v2 升级为 builtin-v4");
-        Equal(18, v3Library.TagLibrary.Types.Count, "v2→v8 后共 18 个类型");
+        Equal(18, v3Library.TagLibrary.Types.Count, "v2→v9 后共 18 个类型");
         var v3Content = v3Library.TagLibrary.FindType("content")!;
         var v3Rating = v3Library.TagLibrary.FindType("rating")!;
         var v3Closeup = v3Library.TagLibrary.FindType("closeup")!;
@@ -1951,7 +1951,7 @@ internal static partial class Program
         var v4Library = new LibraryService(v3UpgradePaths, new WindowsPropertyMetadataReader());
         await v4Library.InitializeAsync();
         Equal(BuiltInTagLibrary.Version, v4Library.TagLibrary.Version, "重新初始化自动把完备的 builtin-v3 升级为 builtin-v4");
-        Equal(18, v4Library.TagLibrary.Types.Count, "v3→v8 后共 18 个类型");
+        Equal(18, v4Library.TagLibrary.Types.Count, "v3→v9 后共 18 个类型");
         var v4Content = v4Library.TagLibrary.FindType("content")!;
         var v4Closeup = v4Library.TagLibrary.FindType("closeup")!;
         var v4Accessories = v4Library.TagLibrary.FindType("accessories")!;
@@ -2514,7 +2514,7 @@ internal static partial class Program
     }
 
     // -----------------------------------------------------------------
-    // 5b. Open-ended research tags (builtin-v8)
+    // 5b. Open-ended research tags (builtin-v9)
     // -----------------------------------------------------------------
     private static async Task TestOpenEndedTags()
     {
@@ -2530,11 +2530,11 @@ internal static partial class Program
         var library = new LibraryService(dataPaths, new WindowsPropertyMetadataReader());
         await library.InitializeAsync();
         await library.AddSourcesAndScanAsync(new[] { gallery });
-        Equal(BuiltInTagLibrary.Version, library.TagLibrary.Version, "默认标签库版本为 builtin-v8");
-        Equal(18, library.TagLibrary.Types.Count, "builtin-v8 共 18 个类型");
-        Equal(209, library.TagLibrary.Types.Sum(t => t.Values.Count), "builtin-v8 共 209 个值（203 封闭 + 6 开放 none）");
-        Equal(6, library.TagLibrary.Types.Count(t => t.IsOpen), "builtin-v8 共 6 个开放类型");
-        Equal(12, library.TagLibrary.Types.Count(t => !t.IsOpen), "builtin-v8 共 12 个封闭类型");
+        Equal(BuiltInTagLibrary.Version, library.TagLibrary.Version, "默认标签库版本为 builtin-v9");
+        Equal(18, library.TagLibrary.Types.Count, "builtin-v9 共 18 个类型");
+        Equal(208, library.TagLibrary.Types.Sum(t => t.Values.Count), "builtin-v9 共 208 个值（202 封闭 + 6 开放 none）");
+        Equal(6, library.TagLibrary.Types.Count(t => t.IsOpen), "builtin-v9 共 6 个开放类型");
+        Equal(12, library.TagLibrary.Types.Count(t => !t.IsOpen), "builtin-v9 共 12 个封闭类型");
         foreach (var key in new[] { "ip", "character", "coser", "source_platform", "source_url", "official_cg_url" })
         {
             var openType = library.TagLibrary.FindType(key) ?? throw new TestFailureException("缺少开放类型 " + key);
@@ -2567,7 +2567,7 @@ internal static partial class Program
         var serialized = TagLibraryCodec.Serialize(library.TagLibrary);
         Assert(serialized.Contains("\"isOpen\": true", StringComparison.Ordinal), "标签库 JSON 导出包含 isOpen");
         var decodedErrors = new List<string>();
-        Assert(TagLibraryCodec.TryDeserialize(serialized, out var decodedLib, out decodedErrors), "builtin-v8 JSON 可解析：" + string.Join(" ", decodedErrors));
+        Assert(TagLibraryCodec.TryDeserialize(serialized, out var decodedLib, out decodedErrors), "builtin-v9 JSON 可解析：" + string.Join(" ", decodedErrors));
         Equal(18, decodedLib!.Types.Count, "JSON 往返保留 18 个类型");
         Assert(decodedLib.FindType("ip")!.IsOpen && decodedLib.FindType("ip")!.Values.Single().IsNone, "JSON 往返保留开放类型与唯一 none");
 
@@ -2760,7 +2760,7 @@ internal static partial class Program
         v6Library.Shutdown();
         var upgradedV6 = new LibraryService(v6Paths, new WindowsPropertyMetadataReader());
         await upgradedV6.InitializeAsync();
-        Equal(BuiltInTagLibrary.Version, upgradedV6.TagLibrary.Version, "pristine builtin-v6 自动升级为 builtin-v8");
+        Equal(BuiltInTagLibrary.Version, upgradedV6.TagLibrary.Version, "pristine builtin-v6 自动升级为 builtin-v9");
         Assert(upgradedV6.TagLibrary.FindType("source_platform")!.Description.Contains("微博、X、Pixiv、Bilibili、小红书", StringComparison.Ordinal),
             "自动升级后来源平台并列优先五个平台");
         upgradedV6.Shutdown();
@@ -2773,7 +2773,7 @@ internal static partial class Program
         v7Library.Shutdown();
         var upgradedV7 = new LibraryService(v7Paths, new WindowsPropertyMetadataReader());
         await upgradedV7.InitializeAsync();
-        Equal(BuiltInTagLibrary.Version, upgradedV7.TagLibrary.Version, "pristine builtin-v7 自动升级为 builtin-v8");
+        Equal(BuiltInTagLibrary.Version, upgradedV7.TagLibrary.Version, "pristine builtin-v7 自动升级为 builtin-v9");
         Assert(upgradedV7.TagLibrary.FindType("source_platform")!.Description.Contains("优先查找这五个平台", StringComparison.Ordinal),
             "v7 自动升级后修正来源平台配置");
         upgradedV7.Shutdown();
@@ -2792,6 +2792,8 @@ internal static partial class Program
         await library.InitializeAsync();
         await library.AddSourcesAndScanAsync(new[] { gallery });
         var a = library.Images.Single();
+        var v4Result = await library.ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLegacyV4Library(), BuiltInTagLibrary.LegacyV4Version);
+        Assert(v4Result.Changed, "降为 pristine builtin-v4");
         var content = library.TagLibrary.FindType("content")!;
         var outfit = library.TagLibrary.FindType("outfit")!;
         await library.SetImageTagAsync(a.ImageId, content.TypeId, content.FindValue("photo")!.ValueId);
@@ -2799,8 +2801,6 @@ internal static partial class Program
         {
             outfit.FindValue("sailor_uniform")!.ValueId, outfit.FindValue("maid")!.ValueId
         });
-        var v4Result = await library.ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLegacyV4Library(), BuiltInTagLibrary.LegacyV4Version);
-        Assert(v4Result.Changed, "降为 pristine builtin-v4");
         Equal("builtin-v4", library.TagLibrary.Version, "测试准备：builtin-v4");
         Equal(12, library.TagLibrary.Types.Count, "builtin-v4 有 12 类型");
         Equal(3, library.TagAssignments.Count(x => x.ImageId == a.ImageId && !TagLibraryRules.IsAssignmentExpired(library.TagLibrary, x)),
@@ -2823,14 +2823,14 @@ internal static partial class Program
 
         var upgraded = new LibraryService(dataPaths, new WindowsPropertyMetadataReader());
         await upgraded.InitializeAsync();
-        Equal(BuiltInTagLibrary.Version, upgraded.TagLibrary.Version, "v4→v8 自动升级后版本为 builtin-v8");
-        Equal(18, upgraded.TagLibrary.Types.Count, "v4→v8 后 18 个类型");
-        Equal(209, upgraded.TagLibrary.Types.Sum(t => t.Values.Count), "v4→v8 后 209 个值");
-        Equal(6, upgraded.TagLibrary.Types.Count(t => t.IsOpen), "v4→v8 新增 6 个开放类型");
+        Equal(BuiltInTagLibrary.Version, upgraded.TagLibrary.Version, "v4→v9 自动升级后版本为 builtin-v9");
+        Equal(18, upgraded.TagLibrary.Types.Count, "v4→v9 后 18 个类型");
+        Equal(208, upgraded.TagLibrary.Types.Sum(t => t.Values.Count), "v4→v9 后 208 个值");
+        Equal(6, upgraded.TagLibrary.Types.Count(t => t.IsOpen), "v4→v9 新增 6 个开放类型");
         Assert(new[] { "ip", "character", "coser", "source_platform", "source_url", "official_cg_url" }.All(k => upgraded.TagLibrary.FindType(k) is { IsOpen: true }),
-            "v4→v8 新增全部开放类型");
+            "v4→v9 新增全部开放类型");
         var preserved = upgraded.TagAssignments.Where(x => x.ImageId == a.ImageId && !TagLibraryRules.IsAssignmentExpired(upgraded.TagLibrary, x)).ToList();
-        Equal(3, preserved.Count, "schema9→10 + v4→v8 保留 3 条封闭有效分配");
+        Equal(3, preserved.Count, "schema9→10 + v4→v9 保留 3 条封闭有效分配");
         Assert(preserved.All(x => x.IsManual), "封闭手动 Override 在升级后仍为 manual");
         Assert(upgraded.TagAssignments.All(x => !TagLibraryRules.IsAssignmentExpired(upgraded.TagLibrary, x)), "v4 封闭定义哈希全部保持有效");
         Equal(0, upgraded.OpenTagAssignments.Count, "升级不伪造开放标签");
@@ -3035,7 +3035,8 @@ internal static partial class Program
             using var bitmapStream = new MemoryStream(imageBytes);
             var frame = BitmapDecoder.Create(bitmapStream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames[0];
             Assert(Math.Max(frame.PixelWidth, frame.PixelHeight) <= 1600, "上传派生图最长边有界 <=1600");
-            foreach (var term in new[] { "deepseek_web_search", "deepseek_read_url", "source_url", "raw JSON", "requested scope", "character", "Bilibili", "小红书", "prioritize" })
+            foreach (var term in new[] { "deepseek_web_search", "deepseek_read_url", "source_url", "raw JSON", "requested scope", "character", "Bilibili", "小红书",
+                "site:weibo.com", "site:x.com", "site:pixiv.net", "site:bilibili.com", "site:xiaohongshu.com", "ALL verified original cross-posts" })
             {
                 Assert(textPrompt.Contains(term, StringComparison.OrdinalIgnoreCase), "研究 prompt 包含：" + term);
             }
@@ -5543,12 +5544,12 @@ internal static partial class Program
             });
         Assert(!sourceFilled.Contains("source_url"), "有效 AI 来源无也视为已填不再补查");
         var cg = AiTagScope.DecideSmartResearchTypes(library, sourceImage.ImageId, withUrl, visualKeys,
-            [new TagSuggestion(sourceImage.ImageId, "content", "game_cg", 0.96)]);
-        Assert(cg.SequenceEqual(["official_cg_url"]), "游戏 CG 仅补查缺失的官方套图来源");
+            [new TagSuggestion(sourceImage.ImageId, "content", "game", 0.96)]);
+        Assert(!cg.Contains("official_cg_url"), "游戏类不自动补查官方链接");
         var contentType = library.TagLibrary.FindType("content")!;
-        await library.SetImageTagAsync(sourceImage.ImageId, contentType.TypeId, contentType.FindValue("game_cg")!.ValueId);
+        await library.SetImageTagAsync(sourceImage.ImageId, contentType.TypeId, contentType.FindValue("game")!.ValueId);
         Assert(AiTagScope.DecideSmartResearchTypes(library, sourceImage.ImageId, withUrl, [], [])
-            .SequenceEqual(["official_cg_url"]), "人工指定为 CG 也支持来源补查");
+            .Count == 0, "人工指定游戏不触发官方来源补查");
 
         foreach (var type in library.TagLibrary.Types)
         {
@@ -5896,6 +5897,29 @@ internal static partial class Program
             "历史失败不影响当前批次统计");
         Assert(ledger.LoadAiTagStageRecords(queuedOnly: true).Count == 0 &&
                await worker.FindNextQueuedRunAsync() is null, "空队列不领取历史任务");
+
+        var cancelBatch = await f.Queue.EnqueueScopedAsync(f.Settings, new AiTagOperationRequest(
+            f.Images.Select(i => i.ImageId).ToList(), AiTagRunReasons.BatchUpdate, AiTagOperations.Update));
+        var beforeCancel = f.Queue.GetBatchSummary(cancelBatch.BatchId);
+        Assert(beforeCancel.ImageCount == 2 && beforeCancel.ResolvedCount == 0 && beforeCancel.CancelledOrSupersededCount == 0,
+            "取消前进度统计等待全部图片");
+        var cancelStages = f.Queue.GetStageRecords(batchId: cancelBatch.BatchId);
+        Equal(2, await f.Queue.CancelBatchAsync(cancelBatch.BatchId, "测试取消当前批次"), "批量取消统计图片数");
+        Assert(f.Queue.GetOperations(cancelBatch.BatchId).All(o => o.Status == AiTagOperationStatuses.Cancelled),
+            "批量取消将所有未完成操作标为已取消");
+        Assert(cancelStages.All(s => !File.Exists(f.Queue.GetOutboxPath(s.RunId)) &&
+                                     !File.Exists(f.Queue.GetInboxPath(s.RunId))),
+            "取消归档所有等待任务文件");
+        Assert(!await f.Queue.WriteInboxResultAsync(cancelStages[0].RunId, "{}"), "取消后拒绝迟到写回");
+        var afterCancel = f.Queue.GetBatchSummary(cancelBatch.BatchId);
+        Assert(afterCancel.CompletedCount == 0 && afterCancel.FailedCount == 0 &&
+               afterCancel.CancelledOrSupersededCount == 2 && afterCancel.ResolvedCount == 2,
+            "取消计入已处理进度且不再显示为运行中");
+
+        var legacyCancel = await f.Queue.EnqueueAsync(new[] { image }, AiTagRunReasons.SingleUpdate, dsh);
+        Equal(1, await f.Queue.CancelLegacyQueuedRunsAsync("测试取消兼容任务"), "取消等待中的兼容任务");
+        Equal(0, f.Queue.GetSummary(legacyOnly: true).QueuedCount, "兼容等待任务已清空");
+        Assert(!await f.Queue.WriteInboxResultAsync(legacyCancel.Run!.RunId, "{}"), "取消后拒绝兼容任务迟到写回");
     }
 
     private static async Task TestAiDiskVersionGuards()
@@ -6291,17 +6315,20 @@ internal static partial class Program
                             AiTagOperations.ResearchSources));
                     Assert(sourceResearch.Success, "深度研究来源入队");
                     await ProcessNextAcceleratedStageAsync(smartFixture, smartWorker);
-                    Equal(2, requestsSeen.Count, "来源研究只请求一次研究阶段");
+                    Equal(3, requestsSeen.Count, "缺少搜索记录时补发一次定向研究");
+                    Assert(requestsSeen[2].Keys.ToHashSet().SetEquals(["source_url", "source_platform"]),
+                        "补查只研究来源字段");
                     Assert(requestsSeen[1].Model == "research-model", "来源研究走研究连接");
                     var sourceKeys = requestsSeen[1].Keys;
                     Assert(!sourceKeys.Contains("ip") && !sourceKeys.Contains("character") &&
                            sourceKeys.Contains("coser") && sourceKeys.Contains("source_platform") &&
                            sourceKeys.Contains("source_url"),
                         "来源研究仅覆盖 coser/来源平台/原帖链接");
-                    Assert(ActiveOpenTags(smartFixture.Library, image.ImageId, "source_url").Single().IsNone &&
-                           smartFixture.Library.UnverifiedTags.Any(t => t.ImageId == image.ImageId &&
+                    Assert(ActiveOpenTags(smartFixture.Library, image.ImageId, "source_url").Single() is
+                           { Value: "https://new.example/post/2", Confidence: 0.9 } &&
+                           !smartFixture.Library.UnverifiedTags.Any(t => t.ImageId == image.ImageId &&
                                t.ValueKey == "https://new.example/post/2"),
-                        "显式研究移除旧 AI 链接，未核实的新候选只进入待确认记录");
+                        "显式研究直接采纳高置信度原帖并替换旧 AI 链接");
                     Assert(ActiveOpenTags(smartFixture.Library, image.ImageId, "ip").Single().Value == "NewIP",
                         "来源研究不改动 IP/角色/封闭类型");
 
@@ -6567,7 +6594,7 @@ internal static partial class Program
                                !body.Contains("Neon Genesis", StringComparison.Ordinal),
                             "预判请求不泄露文件名、路径或本地标签");
                         return Task.FromResult(ChatResponse(ScreeningPageJson(ExtractRequestId(body),
-                            ("game_screenshot", "TestGame"), ("game_screenshot", "TestGame"))));
+                            ("game", "TestGame"), ("game", "TestGame"))));
                     }
 
                     if (prompt.Contains("task=album-", StringComparison.Ordinal))
@@ -6576,7 +6603,7 @@ internal static partial class Program
                         Assert(!body.Contains("\"tools\"") && !body.Contains("\"thinking\""),
                             "临时分组比较页不带搜索工具或深度推理");
                         return Task.FromResult(ChatResponse(GroupingPageJson(ExtractRequestId(body),
-                            new[] { 1, 2 }, "same_game_screenshots")));
+                            new[] { 1, 2 }, "same_game")));
                     }
 
                     var model = ExtractModel(body);
@@ -6588,7 +6615,7 @@ internal static partial class Program
                             var type = fixture.Library.TagLibrary.FindType(key)!;
                             return key switch
                             {
-                                "content" => ("game_screenshot", 0.96),
+                                "content" => ("game", 0.96),
                                 "ip" => ("TestGame Official", 0.74),
                                 "character" => ("Rei Ayanami", 0.90),
                                 _ => (type.NoneValue.Key, 0.90)
@@ -6662,13 +6689,13 @@ internal static partial class Program
                     if (prompt.Contains("task=smart-set-screen", StringComparison.Ordinal))
                     {
                         return Task.FromResult(ChatResponse(ScreeningPageJson(ExtractRequestId(body),
-                            ("game_screenshot", "TestGame"), ("game_screenshot", "TestGame"))));
+                            ("game", "TestGame"), ("game", "TestGame"))));
                     }
 
                     if (prompt.Contains("task=album-", StringComparison.Ordinal))
                     {
                         return Task.FromResult(ChatResponse(GroupingPageJson(ExtractRequestId(body),
-                            new[] { 1, 2 }, "same_game_screenshots")));
+                            new[] { 1, 2 }, "same_game")));
                     }
 
                     if (ExtractModel(body) == "vision-model")
@@ -6678,7 +6705,7 @@ internal static partial class Program
                             var type = fixture.Library.TagLibrary.FindType(key)!;
                             return key switch
                             {
-                                "content" => ("game_screenshot", 0.96),
+                                "content" => ("game", 0.96),
                                 "ip" => ("Neon Genesis Evangelion", 0.74),
                                 "character" => ("Rei Ayanami", 0.90),
                                 _ => (type.NoneValue.Key, 0.90)
@@ -6726,8 +6753,8 @@ internal static partial class Program
             }
         }
 
-        // C. Official CG reuse requires confidence >= 0.90 for every member
-        using (var tempC = new TempDirectory("set-cg-threshold"))
+        // C. Legacy screening labels and evidence converge on one game group without release checks.
+        using (var tempC = new TempDirectory("set-game-mixed"))
         {
             var fixture = await CreateAcceleratedFixtureAsync(tempC.Path, "C", 2,
                 AiTaggingStrategies.Smart, bindVisual: true, bindResearch: true, recheckSourceUrl: true);
@@ -6745,7 +6772,7 @@ internal static partial class Program
                     {
                         screening++;
                         return Task.FromResult(ChatResponse(ScreeningPageJson(ExtractRequestId(body),
-                            ("game_cg", "GameCG"), ("game_cg", "GameCG"))));
+                            ("game_cg", "GameCG"), ("game_screenshot", "GameCG"))));
                     }
 
                     if (prompt.Contains("task=album-", StringComparison.Ordinal))
@@ -6763,7 +6790,7 @@ internal static partial class Program
                             var type = fixture.Library.TagLibrary.FindType(key)!;
                             return key switch
                             {
-                                "content" => ("game_cg", 0.96),
+                                "content" => ("game", 0.96),
                                 "ip" => ("GameCG Work", 0.93),
                                 "character" => ("Hero", 0.92),
                                 _ => (type.NoneValue.Key, 0.90)
@@ -6777,7 +6804,6 @@ internal static partial class Program
                         var type = fixture.Library.TagLibrary.FindType(key)!;
                         return key switch
                         {
-                            "official_cg_url" => ("https://publisher.test/cg/set-1", 0.89),
                             "source_url" => ("https://social.test/post/1", 0.91),
                             _ => (type.NoneValue.Key, 0.90)
                         };
@@ -6786,101 +6812,20 @@ internal static partial class Program
                 using var http = new HttpClient(handler);
                 using var worker = CreateAcceleratedWorker(fixture, http);
                 var ids = fixture.Images.Select(i => i.ImageId).ToList();
-                var lowEnqueue = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                var gameEnqueue = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
                     new AiTagOperationRequest(ids, AiTagRunReasons.BatchUpdate, AiTagOperations.Update));
-                Assert(lowEnqueue.Success, "CG 加速批次入队");
+                Assert(gameEnqueue.Success, "CG 加速批次入队");
                 await ProcessAllAcceleratedRunsAsync(fixture, worker);
-                Assert(research == 2 && visual == 2 && screening == 1 && comparison == 0,
-                    "低置信官方链接不复用，成员各自完成研究");
-                var lowSummary = fixture.Queue.GetBatchSummary(lowEnqueue.BatchId, now: DateTimeOffset.UtcNow);
-                Assert(lowSummary.SetReusedFieldCount == 0 && fixture.Queue.GetAiSetGroups(lowEnqueue.BatchId).Count == 0,
-                    $"低于 0.90 的官方 CG 链接不计复用 (reuse={lowSummary.SetReusedFieldCount}, fallback={lowSummary.SetFallbackCount})");
-                foreach (var image in fixture.Images)
-                {
-                    Assert(ActiveOpenTags(fixture.Library, image.ImageId, "official_cg_url").Any(a =>
-                            a.IsAi && a.Value == "https://publisher.test/cg/set-1"),
-                        "低置信结果只作为各图自己的研究写回");
-                }
-
-                // Even a high-confidence representative URL does not identify the other image.
-                using var tempC2 = new TempDirectory("set-cg-share");
-                var fixture2 = await CreateAcceleratedFixtureAsync(tempC2.Path, "C2", 2,
-                    AiTaggingStrategies.Smart, bindVisual: true, bindResearch: true, recheckSourceUrl: true);
-                try
-                {
-                    fixture2.Settings.AiSmartSetAcceleration = true;
-                    var screening2 = 0;
-                    var comparison2 = 0;
-                    var visual2 = 0;
-                    var research2 = 0;
-                    var handler2 = new StubHttpMessageHandler((_, body, _) =>
-                    {
-                        var prompt = ExtractPromptText(body);
-                        if (prompt.Contains("task=smart-set-screen", StringComparison.Ordinal))
-                        {
-                            screening2++;
-                            return Task.FromResult(ChatResponse(ScreeningPageJson(ExtractRequestId(body),
-                                ("game_cg", "GameCG"), ("game_cg", "GameCG"))));
-                        }
-
-                        if (prompt.Contains("task=album-", StringComparison.Ordinal))
-                        {
-                            comparison2++;
-                            return Task.FromResult(ChatResponse(GroupingPageJson(ExtractRequestId(body),
-                                new[] { 1, 2 }, "official_cg_set")));
-                        }
-
-                        if (ExtractModel(body) == "vision-model")
-                        {
-                            visual2++;
-                            return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture2.Library, (_, key) =>
-                            {
-                                var type = fixture2.Library.TagLibrary.FindType(key)!;
-                                return key switch
-                                {
-                                    "content" => ("game_cg", 0.96),
-                                    "ip" => ("GameCG Work", 0.93),
-                                    "character" => ("Hero", 0.92),
-                                    _ => (type.NoneValue.Key, 0.90)
-                                };
-                            })));
-                        }
-
-                        research2++;
-                        Assert(ExtractPromptTargets(prompt).Contains("official_cg_url"), "每张 CG 都要独立核实官方链接");
-                        return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture2.Library, (_, key) =>
-                        {
-                            var type = fixture2.Library.TagLibrary.FindType(key)!;
-                            return key switch
-                            {
-                                "official_cg_url" => ($"https://publisher.test/cg/set-{research2}", 0.95),
-                                "source_url" => ("https://social.test/post/1", 0.91),
-                                _ => (type.NoneValue.Key, 0.90)
-                            };
-                        })));
-                    });
-                    using var http2 = new HttpClient(handler2);
-                    using var worker2 = CreateAcceleratedWorker(fixture2, http2);
-                    var ids2 = fixture2.Images.Select(i => i.ImageId).ToList();
-                    var highEnqueue = await fixture2.Queue.EnqueueScopedAsync(fixture2.Settings,
-                        new AiTagOperationRequest(ids2, AiTagRunReasons.BatchUpdate, AiTagOperations.Update));
-                    Assert(highEnqueue.Success, "高置信 CG 加速批次入队");
-                    await ProcessAllAcceleratedRunsAsync(fixture2, worker2);
-                    Assert(research2 == 2 && visual2 == 2 && screening2 == 1 && comparison2 == 0,
-                        "官方页面未逐图核实时不上传套图比较页");
-                    Assert(fixture2.Images.SelectMany(image =>
-                            ActiveOpenTags(fixture2.Library, image.ImageId, "official_cg_url"))
-                        .Select(a => a.Value).Distinct().Count() == 2, "不同官方发布页不能相互覆盖");
-
-                    var highSummary = fixture2.Queue.GetBatchSummary(highEnqueue.BatchId, now: DateTimeOffset.UtcNow);
-                    Assert(highSummary.SetReusedFieldCount == 0, "高置信官方链接也不能继承");
-                    Assert(fixture2.Library.Albums.Count == 0 && fixture2.Library.AlbumCandidates.Count == 0,
-                        "CG 临时分组不创建相册集");
-                }
-                finally
-                {
-                    fixture2.Dispose();
-                }
+                Assert(research == 2 && visual == 2 && screening == 1 && comparison == 1,
+                    "同一游戏跨截图和 CG 比较，原帖仍逐图研究");
+                var group = fixture.Queue.GetAiSetGroups(gameEnqueue.BatchId).Single();
+                Assert(group.Kind == AlbumEvidenceCodes.SameGame && group.Members.Count == 2,
+                    "旧版 CG 证据和混合游戏预判统一为同一游戏");
+                Assert(fixture.Images.All(image =>
+                    !ActiveOpenTags(fixture.Library, image.ImageId, "official_cg_url").Any()),
+                    "游戏分组无需官方链接");
+                Assert(fixture.Library.Albums.Count == 0 && fixture.Library.AlbumCandidates.Count == 0,
+                    "游戏临时分组不创建相册集");
             }
             finally
             {

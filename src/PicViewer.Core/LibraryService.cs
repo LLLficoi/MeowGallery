@@ -55,6 +55,11 @@ public sealed partial class LibraryService : IDisposable
     private List<ImageTagAssignment> _tagAiSources = new();
     private List<ImageOpenTagAssignment> _openTagAiSources = new();
     private List<AiUnverifiedTag> _unverifiedTags = new();
+    private volatile Dictionary<Guid, ImageTagAssignment[]> _tagAssignmentsByImage = new();
+    private volatile Dictionary<Guid, ImageOpenTagAssignment[]> _openTagAssignmentsByImage = new();
+    private volatile Dictionary<Guid, ImageTagAssignment[]> _tagAiSourcesByImage = new();
+    private volatile Dictionary<Guid, ImageOpenTagAssignment[]> _openTagAiSourcesByImage = new();
+    private volatile Dictionary<Guid, AiUnverifiedTag[]> _unverifiedTagsByImage = new();
     private volatile ImmutableList<PhotoAlbum> _albums = ImmutableList<PhotoAlbum>.Empty;
     private volatile ImmutableList<AlbumCandidate> _albumCandidates = ImmutableList<AlbumCandidate>.Empty;
     private long _lastProgressTimestamp;
@@ -84,6 +89,12 @@ public sealed partial class LibraryService : IDisposable
     public IReadOnlyList<ImageTagAssignment> TagAiSources => _tagAiSources;
     public IReadOnlyList<ImageOpenTagAssignment> OpenTagAiSources => _openTagAiSources;
     public IReadOnlyList<AiUnverifiedTag> UnverifiedTags => _unverifiedTags;
+    public IReadOnlyList<ImageTagAssignment> GetImageTagAssignments(Guid imageId)
+        => _tagAssignmentsByImage.TryGetValue(imageId, out var rows) ? rows : Array.Empty<ImageTagAssignment>();
+    public IReadOnlyList<ImageOpenTagAssignment> GetImageOpenTagAssignments(Guid imageId)
+        => _openTagAssignmentsByImage.TryGetValue(imageId, out var rows) ? rows : Array.Empty<ImageOpenTagAssignment>();
+    public IReadOnlyList<AiUnverifiedTag> GetImageUnverifiedTags(Guid imageId)
+        => _unverifiedTagsByImage.TryGetValue(imageId, out var rows) ? rows : Array.Empty<AiUnverifiedTag>();
     public IReadOnlyList<PhotoAlbum> Albums => _albums;
     public IReadOnlyList<AlbumCandidate> AlbumCandidates => _albumCandidates;
     internal SqliteCatalogStore Store => _store;
@@ -158,10 +169,12 @@ public sealed partial class LibraryService : IDisposable
                 BuiltInTagLibrary.IsPristineLegacyV4(_tagLibrary) ||
                 BuiltInTagLibrary.IsPristineLegacyV5(_tagLibrary) ||
                 BuiltInTagLibrary.IsPristineLegacyV6(_tagLibrary) ||
-                BuiltInTagLibrary.IsPristineLegacyV7(_tagLibrary))
+                BuiltInTagLibrary.IsPristineLegacyV7(_tagLibrary) ||
+                BuiltInTagLibrary.IsPristineLegacyV8(_tagLibrary))
             {
                 // Upgrade shipped definitions only. Customized libraries keep their own schema.
-                await ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLibrary(), BuiltInTagLibrary.Version, cancellationToken)
+                await ApplyTagLibraryCoreAsync(BuiltInTagLibrary.CreateLibrary(), BuiltInTagLibrary.Version,
+                        cancellationToken, _tagLibrary.FindType("content"))
                     .ConfigureAwait(false);
             }
             RebuildLookup();
@@ -786,10 +799,15 @@ public sealed partial class LibraryService : IDisposable
     /// type/value ids and assignments; removed values/types cascade their assignments. The whole
     /// change is one SQLite transaction with a previous-revision backup and a fresh library version.
     /// </summary>
-    public async Task<TagLibraryUpdateResult> ApplyTagLibraryAsync(
+    public Task<TagLibraryUpdateResult> ApplyTagLibraryAsync(
         TagLibrary draft,
         string? explicitVersion = null,
         CancellationToken cancellationToken = default)
+        => ApplyTagLibraryCoreAsync(draft, explicitVersion, cancellationToken, null);
+
+    private async Task<TagLibraryUpdateResult> ApplyTagLibraryCoreAsync(
+        TagLibrary draft, string? explicitVersion, CancellationToken cancellationToken,
+        TagTypeDefinition? legacyContent)
     {
         await _scanGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -810,13 +828,14 @@ public sealed partial class LibraryService : IDisposable
             var version = string.IsNullOrWhiteSpace(explicitVersion)
                 ? $"custom-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..4]}"
                 : explicitVersion.Trim();
-            var applied = await Task.Run(() => _store.ApplyTagLibrary(draft, version, now), cancellationToken)
+            var applied = await Task.Run(() => _store.ApplyTagLibrary(draft, version, now, legacyContent), cancellationToken)
                 .ConfigureAwait(false);
             _tagLibrary = applied;
             _tagAssignments = _store.LoadTagAssignments().ToList();
             _openTagAssignments = _store.LoadOpenTagAssignments().ToList();
             _tagAiSources = _store.LoadTagAiSources().ToList();
             _openTagAiSources = _store.LoadOpenTagAiSources().ToList();
+            PublishAssignmentLookups();
             return new TagLibraryUpdateResult(true, applied, summary);
         }
         finally
@@ -903,6 +922,7 @@ public sealed partial class LibraryService : IDisposable
             var refreshed = appliedOpen.Select(a => (a.ImageId, a.TypeId)).ToHashSet();
             _unverifiedTags = _unverifiedTags.Where(u => !refreshed.Contains((u.ImageId, u.TypeId)))
                 .Concat(pending).ToList();
+            PublishUnverifiedTagLookup();
             if (applied.Count > 0)
             {
                 ReplaceMemoryAssignments(applied);
@@ -1162,6 +1182,7 @@ public sealed partial class LibraryService : IDisposable
             _tagAssignments = _tagAssignments
                 .Where(a => !expiredKeys.Contains((a.ImageId, a.TypeId, a.ValueId)))
                 .ToList();
+            PublishTagAssignmentLookup();
         }
 
         var expiredOpen = _openTagAssignments
@@ -1176,6 +1197,7 @@ public sealed partial class LibraryService : IDisposable
                 .Where(a => !expiredOpen.Any(e => e.ImageId == a.ImageId && e.TypeId == a.TypeId &&
                                                   string.Equals(e.Value, a.Value, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
+            PublishOpenTagAssignmentLookup();
         }
 
         var expiredAiSources = _tagAiSources
@@ -1189,6 +1211,7 @@ public sealed partial class LibraryService : IDisposable
             _tagAiSources = _tagAiSources
                 .Where(a => !expiredKeys.Contains((a.ImageId, a.TypeId, a.ValueId)))
                 .ToList();
+            PublishTagAiSourceLookup();
         }
 
         var expiredOpenAiSources = _openTagAiSources
@@ -1202,6 +1225,7 @@ public sealed partial class LibraryService : IDisposable
                 .Where(a => !expiredOpenAiSources.Any(e => e.ImageId == a.ImageId && e.TypeId == a.TypeId &&
                                                            string.Equals(e.Value, a.Value, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
+            PublishOpenTagAiSourceLookup();
         }
     }
 
@@ -1213,6 +1237,7 @@ public sealed partial class LibraryService : IDisposable
             .Where(a => !affected.Contains((a.ImageId, a.TypeId)))
             .Concat(list)
             .ToList();
+        PublishTagAssignmentLookup();
     }
 
     private void ReplaceMemoryOpenAssignments(IEnumerable<ImageOpenTagAssignment> updates)
@@ -1223,6 +1248,7 @@ public sealed partial class LibraryService : IDisposable
             .Where(a => !affected.Contains((a.ImageId, a.TypeId)))
             .Concat(list)
             .ToList();
+        PublishOpenTagAssignmentLookup();
     }
 
     private void ReplaceMemoryAiSources(IEnumerable<ImageTagAssignment> updates)
@@ -1233,6 +1259,7 @@ public sealed partial class LibraryService : IDisposable
             .Where(a => !affected.Contains((a.ImageId, a.TypeId)))
             .Concat(list)
             .ToList();
+        PublishTagAiSourceLookup();
     }
 
     private void ReplaceMemoryOpenAiSources(IEnumerable<ImageOpenTagAssignment> updates)
@@ -1243,13 +1270,37 @@ public sealed partial class LibraryService : IDisposable
             .Where(a => !affected.Contains((a.ImageId, a.TypeId)))
             .Concat(list)
             .ToList();
+        PublishOpenTagAiSourceLookup();
     }
 
     public bool HasStoredAiSource(Guid imageId, int typeId)
-        => _tagAiSources.Any(a => a.ImageId == imageId && a.TypeId == typeId &&
-                                  !TagLibraryRules.IsAssignmentExpired(_tagLibrary, a)) ||
-           _openTagAiSources.Any(a => a.ImageId == imageId && a.TypeId == typeId &&
-                                      !TagLibraryRules.IsOpenAssignmentExpired(_tagLibrary, a));
+    {
+        if (_tagAiSourcesByImage.TryGetValue(imageId, out var closed))
+        {
+            foreach (var assignment in closed)
+            {
+                if (assignment.TypeId == typeId &&
+                    !TagLibraryRules.IsAssignmentExpired(_tagLibrary, assignment))
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (_openTagAiSourcesByImage.TryGetValue(imageId, out var open))
+        {
+            foreach (var assignment in open)
+            {
+                if (assignment.TypeId == typeId &&
+                    !TagLibraryRules.IsOpenAssignmentExpired(_tagLibrary, assignment))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Remove the active manual Override for one (image,type) and restore the latest unexpired
@@ -1307,6 +1358,7 @@ public sealed partial class LibraryService : IDisposable
                     .Where(a => !(a.ImageId == imageId && a.TypeId == typeId))
                     .Concat(openAi)
                     .ToList();
+                PublishOpenTagAssignmentLookup();
             }
             else
             {
@@ -1314,6 +1366,7 @@ public sealed partial class LibraryService : IDisposable
                     .Where(a => !(a.ImageId == imageId && a.TypeId == typeId))
                     .Concat(closedAi)
                     .ToList();
+                PublishTagAssignmentLookup();
             }
 
             return true;
@@ -1992,6 +2045,55 @@ public sealed partial class LibraryService : IDisposable
 
         _recordsById = byId;
         _recordsByKey = byKey;
+        PublishAssignmentLookups();
+    }
+
+    private static Dictionary<Guid, T[]> BuildByImage<T>(IEnumerable<T> rows, Func<T, Guid> imageId)
+    {
+        var grouped = new Dictionary<Guid, List<T>>();
+        foreach (var row in rows)
+        {
+            var id = imageId(row);
+            if (!grouped.TryGetValue(id, out var list))
+            {
+                list = new List<T>();
+                grouped[id] = list;
+            }
+
+            list.Add(row);
+        }
+
+        var result = new Dictionary<Guid, T[]>(grouped.Count);
+        foreach (var pair in grouped)
+        {
+            result[pair.Key] = pair.Value.ToArray();
+        }
+
+        return result;
+    }
+
+    private void PublishTagAssignmentLookup()
+        => _tagAssignmentsByImage = BuildByImage(_tagAssignments, a => a.ImageId);
+
+    private void PublishOpenTagAssignmentLookup()
+        => _openTagAssignmentsByImage = BuildByImage(_openTagAssignments, a => a.ImageId);
+
+    private void PublishTagAiSourceLookup()
+        => _tagAiSourcesByImage = BuildByImage(_tagAiSources, a => a.ImageId);
+
+    private void PublishOpenTagAiSourceLookup()
+        => _openTagAiSourcesByImage = BuildByImage(_openTagAiSources, a => a.ImageId);
+
+    private void PublishUnverifiedTagLookup()
+        => _unverifiedTagsByImage = BuildByImage(_unverifiedTags, a => a.ImageId);
+
+    private void PublishAssignmentLookups()
+    {
+        PublishTagAssignmentLookup();
+        PublishOpenTagAssignmentLookup();
+        PublishTagAiSourceLookup();
+        PublishOpenTagAiSourceLookup();
+        PublishUnverifiedTagLookup();
     }
 
     private static bool IsRecoverableFileError(Exception ex)

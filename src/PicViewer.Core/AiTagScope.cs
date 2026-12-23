@@ -75,7 +75,7 @@ public static class AiTagScope
             if (!selected.Contains(row.ImageId) || TagLibraryRules.IsAssignmentExpired(library.TagLibrary, row))
                 continue;
             if (row.IsAi) excluded.Add((row.ImageId, row.TypeId));
-            // A new CG-only field must not cause a paid upload for an otherwise complete v5 photo.
+            // Optional release metadata is only auto-researched for legacy libraries with a distinct CG label.
             if (release != null && row.TypeId == content?.TypeId && row.ValueId != cg?.ValueId)
                 excluded.Add((row.ImageId, release.TypeId));
         }

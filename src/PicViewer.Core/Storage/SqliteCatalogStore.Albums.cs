@@ -825,7 +825,8 @@ public sealed partial class SqliteCatalogStore
 
             var evidence = string.IsNullOrWhiteSpace(candidatesCommand.GetString(5))
                 ? Array.Empty<string>()
-                : candidatesCommand.GetString(5)!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                : candidatesCommand.GetString(5)!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(AlbumEvidenceCodes.Normalize).Distinct().ToArray();
             foreach (var code in evidence)
             {
                 if (!AlbumEvidenceCodes.IsKnown(code))

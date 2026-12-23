@@ -5,7 +5,6 @@ namespace PicViewer.Core;
 
 public sealed partial class AlbumDiscoveryService
 {
-    private const double MinimumReleaseConfidence = 0.90;
     private const double MinimumEdgeAlignment = 0.78;
     private const double MaximumAspectRatioChange = 1.06;
 
@@ -25,8 +24,7 @@ public sealed partial class AlbumDiscoveryService
                 {
                     "photo" => PortraitShoot,
                     "illustration" => IllustrationVariant,
-                    "game_screenshot" => SameGame,
-                    "game_cg" => OfficialCg,
+                    "game" or "game_screenshot" or "game_cg" => SameGame,
                     "comic" => SameComic,
                     _ => AlbumSignals.Excluded
                 };
@@ -35,27 +33,17 @@ public sealed partial class AlbumDiscoveryService
         }
 
         var ip = library.FindType("ip")?.TypeId;
-        var official = library.FindType("official_cg_url")?.TypeId;
         var unverified = _library.UnverifiedTags.Select(t => (t.ImageId, t.TypeId)).ToHashSet();
         foreach (var row in _library.OpenTagAssignments)
         {
-            if ((row.TypeId != ip && row.TypeId != official) || row.IsNone ||
+            if (row.TypeId != ip || row.IsNone ||
                 !signals.TryGetValue(row.ImageId, out var image) ||
                 (!row.IsManual && unverified.Contains((row.ImageId, row.TypeId))) ||
                 TagLibraryRules.IsOpenAssignmentExpired(library, row))
                 continue;
 
-            if (row.TypeId == ip)
-            {
-                if (row.IsManual || row.Confidence >= AiTagScope.SmartConfidenceThreshold)
-                    image.Titles.Add(row.Value.Trim());
-            }
-            else if ((row.IsManual || row.Confidence >= MinimumReleaseConfidence) &&
-                     OpenTagRules.IsValidSource("official_cg_url", row.Value))
-            {
-                // URI normalizes the host. Path, query and fragment can all distinguish releases.
-                image.Releases.Add(new Uri(row.Value).AbsoluteUri);
-            }
+            if (row.IsManual || row.Confidence >= AiTagScope.SmartConfidenceThreshold)
+                image.Titles.Add(row.Value.Trim());
         }
 
         return signals;
@@ -71,7 +59,6 @@ public sealed partial class AlbumDiscoveryService
         {
             AlbumSignals.Excluded => false,
             IllustrationVariant => SameComposition(a, b),
-            OfficialCg => left.Releases.Overlaps(right.Releases),
             SameGame or SameComic => left.Titles.Count == 0 || right.Titles.Count == 0 ||
                                      left.Titles.Overlaps(right.Titles),
             _ => true
@@ -79,7 +66,7 @@ public sealed partial class AlbumDiscoveryService
     }
 
     // Apply to complete groups, including the union after verification. Pairwise aliases
-    // or shared neighbours do not prove there is one title/release for the entire set.
+    // or shared neighbours do not prove there is one title for the entire set.
     internal static bool SupportsGroup(IReadOnlyList<Guid> ids, string kind,
         Dictionary<Guid, LocalFeature> features, Dictionary<Guid, AlbumSignals>? current = null, bool requireSameWork = false)
     {
@@ -95,10 +82,10 @@ public sealed partial class AlbumDiscoveryService
                     if (!SameComposition(feature, features[ids[j]])) return false;
             }
 
-            if (requireSameWork || kind is SameGame or SameComic or OfficialCg)
+            if (requireSameWork || kind is SameGame or SameComic)
             {
-                var values = kind == OfficialCg ? image.Releases : image.Titles;
-                if (kind != OfficialCg && values.Count == 0) continue;
+                var values = image.Titles;
+                if (values.Count == 0) continue;
                 if (common is null) common = new HashSet<string>(values, values.Comparer);
                 else common.IntersectWith(values);
                 if (common.Count == 0) return false;
@@ -165,5 +152,4 @@ internal sealed class AlbumSignals
     public const string Excluded = "excluded";
     public string? Kind { get; set; } // null = no active content tag, require explicit visual classification
     public HashSet<string> Titles { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public HashSet<string> Releases { get; } = new(StringComparer.Ordinal);
 }

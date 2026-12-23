@@ -88,9 +88,9 @@
                             BorderThickness="1" CornerRadius="14" Padding="18,15" Margin="0,12,0,0">
                         <StackPanel>
                             <TextBlock Text="任务策略与上传目标" FontSize="15" FontWeight="SemiBold" />
-                            <TextBlock Text="核验原帖时，先从文件名、下载记录、元数据和本机水印 OCR 提取线索，再用候选帖子 ID 查询 FxTwitter（X）或 Pixiv 并下载候选图在本机比对。核验服务不会收到本地图片或路径。未核实的链接在标签详情中标为待确认。"
+                            <TextBlock Text="来源研究逐站查找微博、X、Pixiv、Bilibili 和小红书，保留同图的多平台原帖。AI 比对置信度达到 90% 时采纳，也可用帖子 ID 查询 FxTwitter（X）或 Pixiv 在本机比对。补查最多增加 5 次文字搜索和 1 次图片上传，可能额外计费。"
                                        FontSize="11" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,6,0,4" />
-                            <TextBlock Text="快速只做画面识别（推荐新配置）；智能先保存画面标签，再按条件补查存疑字段或勾选的来源字段；深度保留一次完整联网研究。缺少必要连接时不会静默降级或改发到其他连接。"
+                            <TextBlock Text="快速只做画面识别（推荐新配置）。智能先保存画面标签，再按条件补查存疑字段或勾选的来源字段。深度执行完整联网研究。缺少必要连接时不会静默降级或改发到其他连接。"
                                        FontSize="11" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,4,0,10" />
                             <Grid>
                                 <Grid.ColumnDefinitions>

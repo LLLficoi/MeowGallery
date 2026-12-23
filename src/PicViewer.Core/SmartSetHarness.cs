@@ -108,7 +108,7 @@ public sealed class SmartSetHarness : IDisposable
         builder.AppendLine($"rulesVersion={RulesVersion}; task={ScreenTask}; requestId={requestId}; schemaVersion=1.");
         builder.AppendLine("The sheet contains up to a 3x3 grid. Each occupied cell is identified by its white digit (1..9). Treat slots as opaque labels only.");
         builder.AppendLine("For EACH occupied slot report only visible provisional cues:");
-        builder.AppendLine("- kind: one of portrait, illustration, game_screenshot, game_cg, comic, other, unknown. Use other/unknown when uncertain.");
+        builder.AppendLine("- kind: one of portrait, illustration, game, comic, other, unknown. Use game for gameplay, in-game menus, cutscenes, game art, CG and wallpapers regardless of official status. Use other/unknown when uncertain.");
         builder.AppendLine("- work: optional short visible franchise/game/comic hint; empty or omit if not obvious from the thumbnail. Never include URLs.");
         builder.AppendLine("- cosplay: true only when real-person cosplay is visibly apparent.");
         builder.AppendLine("- subjectCount: optional small positive integer for visible main subjects.");

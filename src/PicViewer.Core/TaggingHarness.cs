@@ -10,7 +10,8 @@ namespace PicViewer.Core;
 public sealed record AiImageRequestTiming(
     long EncodeMilliseconds,
     long HttpMilliseconds,
-    long ValidationMilliseconds);
+    long ValidationMilliseconds,
+    int HttpAttempts = 1);
 
 /// <summary>
 /// In-process tagging harness: selects requested types, encodes a derived JPEG, builds the
@@ -45,7 +46,8 @@ public sealed class TaggingHarness : IDisposable
         CancellationToken cancellationToken = default,
         Func<CancellationToken, Task>? beforeAttempt = null,
         Action<AiImageRequestTiming>? onTiming = null,
-        bool allowRateLimitRetries = true)
+        bool allowRateLimitRetries = true,
+        bool explicitSourceResearch = false)
     {
         var profileErrors = AiProfileRules.Validate(profile);
         if (profileErrors.Count > 0)
@@ -89,26 +91,18 @@ public sealed class TaggingHarness : IDisposable
                 .SetEquals(requestedTypes.Select(t => t.Key)))
             throw new AiRequestException(AiErrorCategory.Configuration, "任务缺少请求的标签类型。");
         var attribution = new SourceAttribution(record, requestedTypes, _verifier);
-        IReadOnlyList<TaggingJobType> remaining = requestedTypes;
-        if (string.Equals(profile.Mode, AiTagModes.Research, StringComparison.OrdinalIgnoreCase))
+        var sourceTypes = requestedTypes.Where(t => t.OpenEnded && t.Key is "source_url" or "source_platform").ToList();
+        var search = profile.Mode == AiTagModes.Research && sourceTypes.Count > 0 ? new SourcePlatformSearch() : null;
+        if (search != null && sourceTypes.Count == requestedTypes.Count)
         {
-            if (beforeAttempt != null && requestedTypes.Any(t => t.Key == "source_url"))
-                await beforeAttempt(cancellationToken).ConfigureAwait(false);
-            remaining = await attribution.PrepareAsync(cancellationToken).ConfigureAwait(false);
-            if (remaining.Count == 0)
-            {
-                var local = new TaggingResultDocument
-                {
-                    RunId = job.RunId, LibraryVersion = job.LibraryVersion,
-                    Items = [new TaggingResultItem { ImageId = image.ImageId }]
-                };
-                await attribution.CompleteAsync(local.Items[0], cancellationToken).ConfigureAwait(false);
-                Validate(local, targetTypeKeys);
-                return local;
-            }
+            if (beforeAttempt != null) await beforeAttempt(cancellationToken).ConfigureAwait(false);
+            await attribution.CheckMetadataAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        void Validate(TaggingResultDocument doc, IReadOnlyList<string> keys)
+        AiRequestException InvalidResult(string message, string diagnostic) =>
+            new(AiErrorCategory.InvalidResult, message) { ResultDiagnostic = diagnostic + attribution.CheckSummary };
+
+        void Validate(TaggingResultDocument doc, IReadOnlyList<string> keys, string step)
         {
             var expected = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
             {
@@ -117,34 +111,34 @@ public sealed class TaggingHarness : IDisposable
             var validation = AiResultValidator.ValidateStrict(doc, _library.TagLibrary,
                 job.RunId ?? string.Empty, job.LibraryVersion, expected);
             if (validation.Errors.Count > 0)
-                throw new AiRequestException(AiErrorCategory.InvalidResult,
-                    "AI 结果未通过范围校验：" + string.Join("；", validation.Errors.Take(8)));
+                throw InvalidResult("AI 结果未通过范围校验：" + string.Join("；", validation.Errors.Take(8)),
+                    step + " · " + AiResultValidator.DescribeFailure(validation.Errors));
         }
 
-        var prompt = AiPromptBuilder.BuildPrompt(
-            adapter.AdapterId, remaining, job.RunId ?? string.Empty, job.LibraryVersion, image.ImageId);
         var encodeWatch = System.Diagnostics.Stopwatch.StartNew();
         var maxDimension = AiImageEncoder.MaxDimensionForMode(profile.Mode);
         var dataUrl = AiImageEncoder.EncodeRecordAsDataUrl(record, maxDimension);
         encodeWatch.Stop();
-        var requestJson = adapter.BuildRequestBody(profile, prompt, dataUrl);
-        var httpWatch = System.Diagnostics.Stopwatch.StartNew();
-        string responseBody;
-        try
+        var httpWatch = new System.Diagnostics.Stopwatch();
+        var validationWatch = new System.Diagnostics.Stopwatch();
+        int sends = 0;
+        async Task BeforeSend(CancellationToken token)
         {
-            responseBody = await _transport.SendChatCompletionsAsync(
-                    profile, apiKey, requestJson, cancellationToken, allowRateLimitRetries: allowRateLimitRetries,
-                    beforeAttempt: beforeAttempt)
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            httpWatch.Stop();
+            if (beforeAttempt != null) await beforeAttempt(token).ConfigureAwait(false);
+            sends++;
         }
 
-        var validationWatch = System.Diagnostics.Stopwatch.StartNew();
-        try
+        async Task<TaggingResultDocument> RequestAsync(List<TaggingJobType> types, string? followUp = null)
         {
+            var prompt = AiPromptBuilder.BuildPrompt(
+                adapter.AdapterId, types, job.RunId ?? string.Empty, job.LibraryVersion, image.ImageId, followUp);
+            var requestJson = adapter.BuildRequestBody(profile, prompt, dataUrl);
+            httpWatch.Start();
+            var responseBody = await _transport.SendChatCompletionsAsync(
+                profile, apiKey, requestJson, cancellationToken,
+                allowRateLimitRetries: allowRateLimitRetries, beforeAttempt: BeforeSend).ConfigureAwait(false);
+            httpWatch.Stop();
+            validationWatch.Start();
             var content = AiAdapterRegistry.ExtractCompletionContent(responseBody);
             string resultJson;
             try
@@ -153,7 +147,7 @@ public sealed class TaggingHarness : IDisposable
             }
             catch (InvalidDataException ex)
             {
-                throw new AiRequestException(AiErrorCategory.InvalidResult, ex.Message);
+                throw InvalidResult(ex.Message, "未提取到单一 JSON 对象");
             }
 
             TaggingResultDocument document;
@@ -164,26 +158,50 @@ public sealed class TaggingHarness : IDisposable
             }
             catch (JsonException)
             {
-                throw new AiRequestException(AiErrorCategory.InvalidResult, "AI 结果 JSON 结构无效。");
+                throw InvalidResult("AI 结果 JSON 结构无效。", "JSON 字段结构或类型错误");
             }
             catch (InvalidDataException ex)
             {
-                throw new AiRequestException(AiErrorCategory.InvalidResult, ex.Message);
+                throw InvalidResult(ex.Message, "JSON 结果为空");
             }
 
-            Validate(document, remaining.Select(t => t.Key).ToArray());
-            await attribution.CompleteAsync(document.Items.Single(), cancellationToken).ConfigureAwait(false);
-            if (document.Items[0].SourceChecks != null) Validate(document, targetTypeKeys);
+            Validate(document, types.Select(t => t.Key).ToList(), "模型结果");
+            search?.Observe(responseBody, resultJson);
+            validationWatch.Stop();
+            return document;
+        }
 
+        try
+        {
+            var document = await RequestAsync(requestedTypes).ConfigureAwait(false);
+            var item = document.Items.Single();
+            item.SourceSearches = null;
+            if (search != null)
+            {
+                httpWatch.Start();
+                var followUp = await search.PrepareFollowUpAsync(_transport, profile, apiKey, explicitSourceResearch,
+                    BeforeSend, cancellationToken).ConfigureAwait(false);
+                httpWatch.Stop();
+                if (followUp != null)
+                {
+                    var extra = await RequestAsync(sourceTypes, followUp).ConfigureAwait(false);
+                    item.Tags.AddRange(extra.Items.Single().Tags);
+                }
+                item.SourceSearches = search.Results;
+            }
+            validationWatch.Start();
+            await attribution.CompleteAsync(item, cancellationToken, search?.LocalCandidates).ConfigureAwait(false);
+            if (search != null) Validate(document, targetTypeKeys, "合并结果");
             return document;
         }
         finally
         {
+            httpWatch.Stop();
             validationWatch.Stop();
             onTiming?.Invoke(new AiImageRequestTiming(
                 encodeWatch.ElapsedMilliseconds,
                 httpWatch.ElapsedMilliseconds,
-                validationWatch.ElapsedMilliseconds));
+                validationWatch.ElapsedMilliseconds, sends));
         }
     }
 

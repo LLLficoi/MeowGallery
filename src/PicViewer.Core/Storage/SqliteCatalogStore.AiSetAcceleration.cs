@@ -155,6 +155,55 @@ public sealed partial class SqliteCatalogStore
         }
     }
 
+    public void CancelAiSetBatch(Guid batchId, string? error, long nowUtcTicks)
+    {
+        try
+        {
+            using var connection = OpenConfiguredConnection(create: false);
+            connection.BeginImmediate();
+            try
+            {
+                using (var command = connection.Prepare("""
+                    UPDATE ai_set_batches
+                    SET status = 'failed', error = COALESCE(?, error), updated_utc_ticks = ?
+                    WHERE batch_id = ? AND status IN ('pending', 'preparing', 'ready')
+                    """))
+                {
+                    command.BindAll(error, nowUtcTicks, batchId.ToString("N"));
+                    command.Step();
+                }
+
+                using (var deletePending = connection.Prepare("""
+                    DELETE FROM ai_set_pending
+                    WHERE operation_id IN (SELECT operation_id FROM ai_tag_operations WHERE batch_id = ?)
+                       OR group_id IN (SELECT group_id FROM ai_set_groups WHERE batch_id = ?)
+                    """))
+                {
+                    deletePending.BindAll(batchId.ToString("N"), batchId.ToString("N"));
+                    deletePending.Step();
+                }
+
+                using (var deleteGroups = connection.Prepare(
+                           "DELETE FROM ai_set_groups WHERE batch_id = ? AND status = 'active'"))
+                {
+                    deleteGroups.Bind(1, batchId.ToString("N"));
+                    deleteGroups.Step();
+                }
+
+                connection.Commit();
+            }
+            catch
+            {
+                connection.Rollback();
+                throw;
+            }
+        }
+        catch (SqliteException ex)
+        {
+            throw new StoreCorruptedException(StoreRoot, $"取消套图准备批次失败：{ex.Message}", ex);
+        }
+    }
+
     public void ReleaseAiSetBatchClaim(Guid batchId, long nowUtcTicks)
     {
         try
@@ -279,8 +328,8 @@ public sealed partial class SqliteCatalogStore
                 }
 
                 list.Add(new AiSetGroupRecord(
-                    id, batch, command.GetString(2) ?? string.Empty,
-                    DeserializeGuids(command.GetString(3)), evidence, repImage, repRun,
+                    id, batch, AlbumEvidenceCodes.Normalize(command.GetString(2) ?? string.Empty),
+                    DeserializeGuids(command.GetString(3)), evidence.Select(AlbumEvidenceCodes.Normalize).Distinct().ToList(), repImage, repRun,
                     command.GetString(7) ?? AiSetGroupStatuses.Active,
                     command.GetString(8) ?? "{}",
                     command.GetInt64(9), command.GetInt64(10)));

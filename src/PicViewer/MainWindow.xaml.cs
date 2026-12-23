@@ -1305,6 +1305,11 @@ public partial class MainWindow : Window
         _vm.CancelAlbumDiscovery();
     }
 
+    private async void CancelAiTagUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.CancelAiTagUpdateAsync();
+    }
+
     private void ShowPendingCandidates_Click(object sender, RoutedEventArgs e)
     {
         if (!_vm.HasPendingCandidates)

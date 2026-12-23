@@ -435,6 +435,31 @@
                                     AutomationProperties.Name="取消套图识别任务" />
                         </Grid>
                     </Border>
+
+                    <Border Background="#F2ECE3" CornerRadius="10" Padding="12,8"
+                            Margin="0,0,0,11"
+                            Visibility="{Binding IsAiTagUpdateRunning, Converter={StaticResource BoolToVisibility}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="150" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="&#xE72C;" FontFamily="{StaticResource IconFont}" FontSize="13"
+                                       Foreground="{StaticResource AccentInkBrush}" VerticalAlignment="Center" Margin="0,0,9,0" />
+                            <TextBlock Grid.Column="1" Text="{Binding AiTagUpdateStatusText}" FontSize="12"
+                                       Foreground="{StaticResource InkSoftBrush}" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding AiQueueStatusText}" />
+                            <ProgressBar Grid.Column="2" Style="{StaticResource SlimProgressStyle}"
+                                         Value="{Binding AiTagUpdateProgressValue, Mode=OneWay}"
+                                         IsIndeterminate="{Binding IsAiTagUpdateIndeterminate, Mode=OneWay}"
+                                         VerticalAlignment="Center" Margin="8,0" />
+                            <Button Grid.Column="3" Style="{StaticResource SubtleButtonStyle}" Content="取消"
+                                    Click="CancelAiTagUpdate_Click" Height="28" Padding="10,2" FontSize="11"
+                                    AutomationProperties.Name="取消 AI 标签更新任务" />
+                        </Grid>
+                    </Border>
                 </StackPanel>
 
                 <Border Grid.Row="1" Background="#F7F2EA" BorderBrush="{StaticResource HairlineBrush}"

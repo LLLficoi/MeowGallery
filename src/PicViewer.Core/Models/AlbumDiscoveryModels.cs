@@ -97,5 +97,5 @@ public static class AlbumDiscoveryFormat
     public const string TaskVerify = "album-verify";
     public const string TaskCover = "album-cover";
     public const int SchemaVersion = 1;
-    public const string RulesVersion = "album-rules-v2";
+    public const string RulesVersion = "album-rules-v3";
 }

@@ -39,7 +39,6 @@ public sealed partial class AlbumDiscoveryService
                     if (!CanCompare(image, sample)) continue;
                     var weight = neighbours?.GetValueOrDefault(reference)?.Score ?? 0;
                     if (image.Signals.Titles.Overlaps(sample.Signals.Titles)) weight += 3;
-                    if (image.Signals.Releases.Overlaps(sample.Signals.Releases)) weight += 6;
                     score = Math.Max(score, weight + 1 - VisualDistance(image, sample));
                 }
 

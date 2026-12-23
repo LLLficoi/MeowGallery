@@ -107,9 +107,8 @@ public sealed partial class AlbumDiscoveryService : IDisposable
         {
             token.ThrowIfCancellationRequested();
             var signal = signals[record.ImageId];
-            // Skip decoding unsupported media and CG lacking a verified release.
-            var feature = signal.Kind == AlbumSignals.Excluded ||
-                          (signal.Kind == AlbumEvidenceCodes.OfficialCg && signal.Releases.Count == 0)
+            // Skip decoding unsupported media.
+            var feature = signal.Kind == AlbumSignals.Excluded
                 || (assigned.Contains(record.ImageId) && !references.Contains(record.ImageId))
                 ? new LocalFeature { Signals = signal }
                 : ExtractFeature(record, signal);

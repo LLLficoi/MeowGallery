@@ -161,24 +161,24 @@ When no eligible visual work remains, research SHALL use the configured API capa
 - **THEN** the new CG release field MUST NOT trigger a fill-missing upload
 
 ### Requirement: Verify original posts against individual images
-Built-in research workers and DSH MUST treat source_url as candidates. For an in-scope original URL the app SHALL prefer a recognized local X or Pixiv download name, then check model candidates. Only matching media may become positive links. Manual overrides, unrelated scopes, offline imports and official CG links retain their existing semantics.
+Built-in research and DSH SHALL ask the model to compare the supplied image with original post media. A direct HTTP(S) post URL with model confidence from 0.90 through 1.00 MAY be accepted without a second local media match, including on platforms without a local verifier. Manual overrides, unrelated scopes, offline imports and official CG links retain their existing semantics.
 
-#### Scenario: Filename identifies a matching post
-- **WHEN** an X or Pixiv filename points to media with equal SHA-256 or a close visual match
-- **THEN** the direct API worker SHALL omit resolved source fields from model input and restore them within the original scope, without sending file names or paths to that API
-- **AND** metadata lookups SHALL use public IDs only on fixed endpoints (FxTwitter for X and Pixiv for artworks), with bounded HTTPS media reads and no redirects.
+#### Scenario: High confidence source
+- **WHEN** the model returns a high-confidence original post after comparing the image
+- **THEN** the worker SHALL keep its confidence and record AI acceptance separately from file or visual matches, without fetching the model URL
+- **AND** the worker SHALL derive an in-scope platform from a recognized post host or retain high-confidence model platform values for other hosts.
 
-#### Scenario: Similar subject or missing evidence
-- **WHEN** a different composition, unsupported platform, timeout or unavailable post prevents verification
-- **THEN** the worker MUST withhold the unverified link regardless of confidence, retain a local review marker for unresolved candidates and allow other requested labels to complete
-- **AND** the UI SHALL disclose network destinations and support selecting suspicious historical AI links for user-triggered review without rewriting them on startup.
+#### Scenario: Insufficient confidence
+- **WHEN** no eligible high-confidence URL is returned
+- **THEN** the worker SHALL try supported local verification and retain unresolved candidates for review if no post matches
+- **AND** a separately requested platform MAY stand on high-confidence model evidence without a confirmed URL.
 
 #### Scenario: Recover a bound inbox offline
-- **WHEN** a research or DSH result is restored without matching source check records
-- **THEN** the queue SHALL quarantine unverified links without accessing the network, commit review marks alongside the tags and clear them on subsequent verified writeback.
+- **WHEN** a research or DSH result is restored
+- **THEN** the queue SHALL require corresponding worker evidence and recheck the AI threshold before accepting a link, without network access. A subsequent accepted result SHALL clear review marks.
 
 ### Requirement: Local source discovery and bounded post confirmation
-The app SHALL offer local source inspection without a model connection. Recognized post URLs remain candidates until their media matches the current file. Missing metadata, inaccessible streams and unavailable OCR MUST NOT block other sources.
+The app SHALL offer local source inspection without a model connection. Missing metadata, inaccessible streams and unavailable OCR MUST NOT block other sources.
 
 #### Scenario: Offline inspection
 - **WHEN** the user opens local source inspection
@@ -186,6 +186,35 @@ The app SHALL offer local source inspection without a model connection. Recogniz
 - **AND** the user MAY explicitly compare a supported candidate to the remote post without invoking an AI model.
 
 #### Scenario: Scoped research
-- **WHEN** an original post is requested
-- **THEN** the worker SHALL try local post candidates before model candidates, skip OCR after success, deduplicate repeated hints, bound checks and reuse recent successful comparisons for the same file version and post
+- **WHEN** a request covers other tags along with original posts
+- **THEN** the direct worker SHALL include the requested source fields in that same model call. A local match MUST NOT end online source research early, even when only source fields are requested.
+- **AND** local checks SHALL use bounded fixed endpoints for X and Pixiv without redirects, deduplicate hints, skip OCR after success and reuse recent successful comparisons for the same file version and post
 - **AND** raw metadata, OCR text, URL queries and local paths MUST NOT be forwarded as model hints. Names alone cannot confirm a post.
+
+### Requirement: Diagnose original post research
+The built-in worker SHALL distinguish failed post lookups from failed media reads and report model source URL candidate counts when requested. Diagnostics MUST NOT include raw responses, credentials, paths or tag values.
+
+#### Scenario: Research returns an invalid result
+- **WHEN** a model response fails JSON extraction, deserialization or strict validation
+- **THEN** the failed run SHALL include a bounded diagnostic identifying the failing step and any prior local post check statuses without applying partial tags.
+
+### Requirement: Pixiv downloads with titles
+The shared filename parser SHALL recognize a Pixiv artwork ID and zero-based page followed by a hyphen and a nonempty title, including filenames with a duplicate number. The title MUST NOT become part of the post URL.
+
+#### Scenario: No model link for a titled download
+- **WHEN** research requests both source fields for `12345678_p0-Title(1).jpg` and the model returns no URL
+- **THEN** local verification SHALL compare page zero of artwork `12345678` and supply the canonical artwork URL and Pixiv platform on a match
+- **AND** the filename alone MUST NOT establish a match.
+
+### Requirement: Search for cross-posts on all five platforms
+Research requesting either source field SHALL require separate targeted queries for Weibo, X, Pixiv, Bilibili and Xiaohongshu even after a match. Other original posts remain eligible.
+
+#### Scenario: Missing site queries
+- **WHEN** server tool records do not confirm all five site queries
+- **THEN** the official DeepSeek connection SHALL search missing sites using available image-derived keywords and submit relevant candidate links together for comparison
+- **AND** explicit source research without usable keywords or with a custom endpoint SHALL request missing searches through the bound research connection
+- **AND** the worker SHALL distinguish observed searches from unconfirmed or failed attempts, without storing queries, raw traces or search documents. It MUST NOT forward credentials to a different provider.
+
+#### Scenario: Multiple verified posts
+- **WHEN** the model confirms an original post and another post matches locally or in a follow-up
+- **THEN** the worker SHALL merge distinct verified links and their in-scope platforms within the tag limits, without adopting unverified search hits or overwriting manual values.

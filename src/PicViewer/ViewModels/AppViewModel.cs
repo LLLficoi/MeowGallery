@@ -65,6 +65,12 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     private HashSet<Guid> _aiQueuedImageIds = new();
     private string _aiQueueStatusText = "AI 标签队列：空闲";
     private string _aiQueuePerformanceText = "速度：等待估算 · 成功率：— · 预计剩余：等待估算";
+    private bool _isAiTagUpdateRunning;
+    private string _aiTagUpdateStatusText = string.Empty;
+    private double _aiTagUpdateProgressValue;
+    private bool _isAiTagUpdateIndeterminate;
+    private int _aiQueueVisualRefreshRequested;
+    private int _aiQueueVisualRefreshRunning;
     private string _dshCliStatusText = "AI worker：未检测";
     private string _aiCredentialStatusText = "本机 Key：未检测";
     private readonly HashSet<Guid> _batchSelectedIds = new();
@@ -72,6 +78,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     private List<ImageRecord> _records = new();
     private List<PhotoItemViewModel> _displayPhotos = new();
+    private HashSet<Guid> _displayPhotoIds = new();
     private List<PhotoRowViewModel> _rows = new();
     private int _columns = 4;
     private string? _selectedSourcePath;
@@ -275,7 +282,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             _ => "按当前策略刷新可写标签；人工值保持不变。"
         };
         if (operationKind != AiTagOperations.VisualRefresh)
-            target += "\n如涉及原帖核验，将用公开帖子 ID 查询 FxTwitter（X）或 Pixiv，在本机比对图片。";
+            target += "\nAI 比对原帖的置信度达到 90% 时直接采纳。补查时可能用公开帖子 ID 查询 FxTwitter（X）或 Pixiv，在本机比对图片。";
         var subject = string.IsNullOrWhiteSpace(fileName)
             ? $"选中的 {imageCount} 张图片"
             : $"“{fileName}”";
@@ -332,6 +339,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(DshCliStatusText));
         OnPropertyChanged(nameof(AiQueueStatusText));
         OnPropertyChanged(nameof(AiQueuePerformanceText));
+        OnPropertyChanged(nameof(IsAiTagUpdateRunning));
+        OnPropertyChanged(nameof(AiTagUpdateStatusText));
+        OnPropertyChanged(nameof(AiTagUpdateProgressValue));
+        OnPropertyChanged(nameof(IsAiTagUpdateIndeterminate));
         OnPropertyChanged(nameof(AiStrategyDisclosure));
         OnPropertyChanged(nameof(SelectedPhotoAiPending));
     }
@@ -414,6 +425,30 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     {
         get => _aiQueuePerformanceText;
         private set => SetProperty(ref _aiQueuePerformanceText, value);
+    }
+
+    public bool IsAiTagUpdateRunning
+    {
+        get => _isAiTagUpdateRunning;
+        private set => SetProperty(ref _isAiTagUpdateRunning, value);
+    }
+
+    public string AiTagUpdateStatusText
+    {
+        get => _aiTagUpdateStatusText;
+        private set => SetProperty(ref _aiTagUpdateStatusText, value);
+    }
+
+    public double AiTagUpdateProgressValue
+    {
+        get => _aiTagUpdateProgressValue;
+        private set => SetProperty(ref _aiTagUpdateProgressValue, value);
+    }
+
+    public bool IsAiTagUpdateIndeterminate
+    {
+        get => _isAiTagUpdateIndeterminate;
+        private set => SetProperty(ref _isAiTagUpdateIndeterminate, value);
     }
 
     public string AiBridgeDirectoryDisplay => Path.Combine(_paths.StoreRoot, "ai-bridge");
@@ -1568,14 +1603,15 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                                 : "尚未设置；可在下方输入添加，或在更新 AI 标签时由模型研究");
                 if (type.Key == "source_url" && !isExpiredOpen && isAiOpen && selectedTexts.Count == 0)
                 {
-                    var pending = _library.UnverifiedTags.Where(u => u.ImageId == photo.Record.ImageId &&
-                        u.TypeId == type.TypeId && !u.IsNone).Select(u => u.ValueKey).ToList();
+                    var pending = _library.GetImageUnverifiedTags(photo.Record.ImageId)
+                        .Where(u => u.TypeId == type.TypeId && !u.IsNone)
+                        .Select(u => u.ValueKey).ToList();
                     if (pending.Count > 0)
                     {
                         sourceLabelOpen = _isEnglishTagDisplay ? "Pending review" : "待确认";
                         sourceTooltipOpen = (_isEnglishTagDisplay
-                            ? "No matching media verified. Retry source research or enter a confirmed URL.\n"
-                            : "以下候选未通过同图核验，未设为原帖。可重新研究来源或手动填写正确链接。\n") +
+                            ? "These candidates are unconfirmed. Retry source research or enter a confirmed URL.\n"
+                            : "以下候选尚未确认。可重新研究来源或手动填写正确链接。\n") +
                             string.Join("\n", pending);
                     }
                 }
@@ -2330,6 +2366,128 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         NotifyEmptyState();
     }
 
+    private static string OpenAssignmentSignature(ImageOpenTagAssignment assignment)
+        => assignment.TypeId + "|" + (assignment.IsNone ? "<none>" : assignment.Value);
+
+    private void RefreshAfterAiTagsApplied(IReadOnlyList<Guid> imageIds)
+    {
+        var affected = imageIds.Where(id => id != Guid.Empty).Distinct().ToList();
+        if (affected.Count == 0)
+        {
+            RefreshSelectedPhotoTags();
+            return;
+        }
+
+        var oldOpen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var imageId in affected)
+        {
+            if (!_openTagAssignmentsByImage.TryGetValue(imageId, out var byType))
+            {
+                continue;
+            }
+
+            foreach (var rows in byType.Values)
+            {
+                foreach (var assignment in rows)
+                {
+                    oldOpen.Add(OpenAssignmentSignature(assignment));
+                }
+            }
+        }
+
+        foreach (var imageId in affected)
+        {
+            _tagAssignmentsByImage.Remove(imageId);
+            _openTagAssignmentsByImage.Remove(imageId);
+            var closedByType = new Dictionary<int, List<ImageTagAssignment>>();
+            foreach (var assignment in _library.GetImageTagAssignments(imageId))
+            {
+                if (!closedByType.TryGetValue(assignment.TypeId, out var rows))
+                {
+                    rows = new List<ImageTagAssignment>();
+                    closedByType[assignment.TypeId] = rows;
+                }
+
+                rows.Add(assignment);
+            }
+
+            if (closedByType.Count > 0)
+            {
+                _tagAssignmentsByImage[imageId] = closedByType;
+            }
+
+            var openByType = new Dictionary<int, List<ImageOpenTagAssignment>>();
+            foreach (var assignment in _library.GetImageOpenTagAssignments(imageId))
+            {
+                if (!openByType.TryGetValue(assignment.TypeId, out var rows))
+                {
+                    rows = new List<ImageOpenTagAssignment>();
+                    openByType[assignment.TypeId] = rows;
+                }
+
+                rows.Add(assignment);
+            }
+
+            if (openByType.Count > 0)
+            {
+                _openTagAssignmentsByImage[imageId] = openByType;
+            }
+        }
+
+        var newOpen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var imageId in affected)
+        {
+            if (!_openTagAssignmentsByImage.TryGetValue(imageId, out var byType))
+            {
+                continue;
+            }
+
+            foreach (var rows in byType.Values)
+            {
+                foreach (var assignment in rows)
+                {
+                    newOpen.Add(OpenAssignmentSignature(assignment));
+                }
+            }
+        }
+
+        if (!oldOpen.SetEquals(newOpen))
+        {
+            RebuildTagFilters();
+        }
+
+        var projectionChanged = false;
+        if (!_isAlbumsContent && HasActiveTagFilters)
+        {
+            foreach (var imageId in affected)
+            {
+                if (!_recordsById.TryGetValue(imageId, out var record))
+                {
+                    continue;
+                }
+
+                var matches = MatchesGalleryFilters(record);
+                if (_displayPhotoIds.Contains(imageId) != matches)
+                {
+                    projectionChanged = true;
+                    break;
+                }
+            }
+        }
+
+        if (projectionChanged)
+        {
+            RebuildProjection(_selectedPhoto?.Record.FilePath);
+            NotifyEmptyState();
+            NotifyContentState();
+        }
+
+        if (_selectedPhoto is not null && affected.Contains(_selectedPhoto.Record.ImageId))
+        {
+            RefreshSelectedPhotoTags();
+        }
+    }
+
     // -----------------------------------------------------------------
     // AI bridge queue: automatic import, single/batch updates, polling
     // -----------------------------------------------------------------
@@ -2426,7 +2584,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
 
         RefreshAiWorkerStatus();
-        RefreshAiQueueVisualState();
+        ScheduleAiQueueVisualStateRefresh();
     }
 
     private void OnAiHostPollCompleted(AiTagPollResult result)
@@ -2446,13 +2604,13 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             return;
         }
 
-        RefreshAiWorkerStatus();
-        RefreshAiQueueVisualState();
+        ScheduleAiQueueVisualStateRefresh();
         if (outcome.Success)
         {
             return;
         }
 
+        RefreshAiWorkerStatus();
         if (outcome.Paused)
         {
             var message = string.IsNullOrWhiteSpace(outcome.Error) ? "等待凭据" : outcome.Error;
@@ -2474,13 +2632,19 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
 
     private void HandleAiPollResult(AiTagPollResult result)
     {
-        RefreshAiWorkerStatus();
-        RefreshAiQueueVisualState();
+        ScheduleAiQueueVisualStateRefresh();
         if (result.AppliedThisPoll > 0)
         {
-            var preferredPath = _selectedPhoto?.Record.FilePath;
-            RefreshFromLibrary(preferredPath);
-            NotifyEmptyState();
+            if (result.AppliedImageIds.Count > 0)
+            {
+                RefreshAfterAiTagsApplied(result.AppliedImageIds);
+            }
+            else
+            {
+                RefreshFromLibrary(_selectedPhoto?.Record.FilePath);
+                NotifyEmptyState();
+            }
+
             ShowToast($"AI 标签已更新 · {result.AppliedThisPoll} 个阶段已应用（画面标签立即可筛选，人工 Override 保持不变）");
         }
         else if (result.FailedThisPoll > 0)
@@ -2511,6 +2675,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         _isAiQueuePolling = false;
         _aiQueuedImageIds.Clear();
         AiQueueStatusText = "AI 标签队列：空闲";
+        AiQueuePerformanceText = "速度：等待估算 · 成功率：— · 预计剩余：等待估算";
+        IsAiTagUpdateRunning = false;
+        IsAiTagUpdateIndeterminate = false;
+        AiTagUpdateProgressValue = 0;
+        AiTagUpdateStatusText = string.Empty;
         DshCliStatusText = "AI worker：未检测";
         _aiCredentialStatusText = ComputeAiCredentialStatus(PrimaryTaggingProfile);
         OnPropertyChanged(nameof(SelectedPhotoAiPending));
@@ -2538,6 +2707,11 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         _isAiQueuePolling = false;
         _aiQueuedImageIds.Clear();
         AiQueueStatusText = "AI 标签队列：空闲";
+        AiQueuePerformanceText = "速度：等待估算 · 成功率：— · 预计剩余：等待估算";
+        IsAiTagUpdateRunning = false;
+        IsAiTagUpdateIndeterminate = false;
+        AiTagUpdateProgressValue = 0;
+        AiTagUpdateStatusText = string.Empty;
         DshCliStatusText = "AI worker：未检测";
         _aiCredentialStatusText = ComputeAiCredentialStatus(PrimaryTaggingProfile);
         OnPropertyChanged(nameof(SelectedPhotoAiPending));
@@ -2630,71 +2804,228 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             : "本机 Key：未配置";
     }
 
+    private sealed record AiQueueVisualSnapshot(
+        HashSet<Guid> QueuedImageIds,
+        string StatusText,
+        string PerformanceText,
+        bool IsUpdateRunning,
+        string UpdateStatusText,
+        double UpdateProgressValue,
+        bool UpdateIndeterminate);
+
+    private static AiQueueVisualSnapshot EmptyAiQueueSnapshot(string status = "AI 标签队列：空闲")
+        => new(new HashSet<Guid>(), status,
+            "速度：等待估算 · 成功率：— · 预计剩余：等待估算",
+            false, string.Empty, 0, false);
+
     private void RefreshAiQueueVisualState()
     {
-        var queue = _aiQueue;
+        if (_disposed)
+        {
+            return;
+        }
+
+        var snapshot = BuildAiQueueVisualSnapshot(_aiQueue, _aiWorkerHost, CreateAiSettingsSnapshot());
+        ApplyAiQueueVisualSnapshot(snapshot);
+    }
+
+    private void ScheduleAiQueueVisualStateRefresh()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        Interlocked.Increment(ref _aiQueueVisualRefreshRequested);
+        KickAiQueueVisualRefreshLoop();
+    }
+
+    private void KickAiQueueVisualRefreshLoop()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _aiQueueVisualRefreshRunning, 1, 0) == 0)
+        {
+            _ = RunAiQueueVisualRefreshLoopAsync();
+        }
+    }
+
+    private async Task RunAiQueueVisualRefreshLoopAsync()
+    {
+        var handled = -1;
+        try
+        {
+            while (!_disposed)
+            {
+                await Task.Delay(60).ConfigureAwait(false);
+                if (_disposed)
+                {
+                    break;
+                }
+
+                handled = Volatile.Read(ref _aiQueueVisualRefreshRequested);
+                AiTagQueueService? queue = null;
+                AiWorkerHost? host = null;
+                AppSettings? settings = null;
+                await _dispatcher.InvokeAsync(new Action(() =>
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    queue = _aiQueue;
+                    host = _aiWorkerHost;
+                    settings = CreateAiSettingsSnapshot();
+                }));
+                if (_disposed)
+                {
+                    break;
+                }
+
+                var snapshot = queue is null || settings is null
+                    ? EmptyAiQueueSnapshot()
+                    : await Task.Run(() => BuildAiQueueVisualSnapshot(queue, host, settings)).ConfigureAwait(false);
+                await _dispatcher.InvokeAsync(new Action(() =>
+                {
+                    if (!_disposed && ReferenceEquals(queue, _aiQueue))
+                    {
+                        ApplyAiQueueVisualSnapshot(snapshot);
+                    }
+                }));
+
+                if (Volatile.Read(ref _aiQueueVisualRefreshRequested) == handled)
+                {
+                    break;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            handled = Volatile.Read(ref _aiQueueVisualRefreshRequested);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _aiQueueVisualRefreshRunning, 0);
+            if (!_disposed && Volatile.Read(ref _aiQueueVisualRefreshRequested) != handled)
+            {
+                KickAiQueueVisualRefreshLoop();
+            }
+        }
+    }
+
+    private void ApplyAiQueueVisualSnapshot(AiQueueVisualSnapshot snapshot)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (!_dispatcher.CheckAccess())
+        {
+            try
+            {
+                _dispatcher.BeginInvoke(new Action(() => ApplyAiQueueVisualSnapshot(snapshot)));
+            }
+            catch (Exception ex) when (ex is TaskCanceledException or InvalidOperationException)
+            {
+            }
+
+            return;
+        }
+
+        _aiQueuedImageIds = snapshot.QueuedImageIds;
+        AiQueueStatusText = snapshot.StatusText;
+        AiQueuePerformanceText = snapshot.PerformanceText;
+        IsAiTagUpdateRunning = snapshot.IsUpdateRunning;
+        IsAiTagUpdateIndeterminate = snapshot.UpdateIndeterminate;
+        AiTagUpdateProgressValue = snapshot.UpdateProgressValue;
+        AiTagUpdateStatusText = snapshot.UpdateStatusText;
+        OnPropertyChanged(nameof(SelectedPhotoAiPending));
+    }
+
+    private static AiQueueVisualSnapshot BuildAiQueueVisualSnapshot(
+        AiTagQueueService? queue,
+        AiWorkerHost? host,
+        AppSettings settings)
+    {
         if (queue is null)
         {
-            _aiQueuedImageIds.Clear();
-            AiQueueStatusText = "AI 标签队列：空闲";
-            AiQueuePerformanceText = "速度：等待估算 · 成功率：— · 预计剩余：等待估算";
-            OnPropertyChanged(nameof(SelectedPhotoAiPending));
-            return;
+            return EmptyAiQueueSnapshot();
         }
 
         try
         {
-            _aiQueuedImageIds = new HashSet<Guid>(queue.GetQueuedImageIds());
-            var builtin = _aiWorkerHost?.Worker as BuiltinApiTagWorker;
-            var pausedIds = builtin?.PausedConnectionReasons;
-            var dsh = string.Equals(_settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase);
+            var queuedIds = new HashSet<Guid>(queue.GetQueuedImageIds());
+            var builtin = host?.Worker as BuiltinApiTagWorker;
+            IReadOnlyDictionary<string, string>? pausedReasons = null;
+            try
+            {
+                pausedReasons = builtin?.PausedConnectionReasons;
+            }
+            catch (Exception)
+            {
+            }
+
+            var dsh = string.Equals(settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase);
             var batchId = dsh ? null : queue.GetDisplayBatchId();
             if (batchId is null)
             {
                 var legacy = queue.GetSummary(legacyOnly: true);
                 var engine = dsh ? "DSH CLI" : "兼容任务";
-                AiQueueStatusText = $"{engine}：等待 {legacy.QueuedCount} · 已应用 {legacy.AppliedCount} · 失败 {legacy.FailedCount}" +
-                                    (_aiWorkerHost?.IsProcessing == true ? " · 处理中" : "");
-                AiQueuePerformanceText = "";
-                OnPropertyChanged(nameof(SelectedPhotoAiPending));
-                return;
+                var status = $"{engine}：等待 {legacy.QueuedCount} · 已应用 {legacy.AppliedCount} · 失败 {legacy.FailedCount}" +
+                             (host?.IsProcessing == true ? " · 处理中" : "");
+                var active = legacy.QueuedCount > 0;
+                return new AiQueueVisualSnapshot(
+                    queuedIds,
+                    status,
+                    string.Empty,
+                    active,
+                    active
+                        ? $"AI 标签更新（{engine}） · 等待 {legacy.QueuedCount} · 已应用 {legacy.AppliedCount} · 失败 {legacy.FailedCount}"
+                        : string.Empty,
+                    0,
+                    active);
             }
 
             var summary = queue.GetBatchSummary(
                 batchId: batchId,
-                pausedProfiles: pausedIds?.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
-                concurrency: Math.Clamp(_settings.AiMaxConcurrency <= 0 ? AiTaggingStrategyRules.DefaultMaxConcurrency : _settings.AiMaxConcurrency, 1, 8));
+                pausedProfiles: pausedReasons?.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
+                concurrency: Math.Clamp(settings.AiMaxConcurrency <= 0 ? AiTaggingStrategyRules.DefaultMaxConcurrency : settings.AiMaxConcurrency, 1, 8));
             var pausedCount = summary.PausedCount;
-            string status;
+            string statusText;
             if (summary.ImageCount == 0)
             {
-                status = "AI 标签队列：空闲";
+                statusText = "AI 标签队列：空闲";
             }
             else
             {
-                status =
+                statusText =
                     $"AI 标签（当前批次）：等待 {summary.QueuedCount} · 画面已可用 {summary.VisualAvailableCount} · 待研究 {summary.ResearchPendingCount} · " +
                     $"运行中 {summary.RunningCount} · 暂停 {summary.PausedCount} · 失败 {summary.FailedCount}" +
                     (summary.ResearchFailedCount > 0 ? $"（画面已保存/研究失败 {summary.ResearchFailedCount}）" : string.Empty) +
-                    $" · 完成 {summary.CompletedCount}";
-                status += $" · 画面请求 {summary.VisualRequestCount} · 研究请求 {summary.ResearchRequestCount} · 重试 {summary.RetryCount}";
+                    $" · 完成 {summary.CompletedCount} · 取消/取代 {summary.CancelledOrSupersededCount}";
+                statusText += $" · 画面请求 {summary.VisualRequestCount} · 研究请求 {summary.ResearchRequestCount} · 重试 {summary.RetryCount}";
                 if (summary.SetAccelerationEnabled)
                 {
-                    status += $" · 套图预判 {summary.SetScreeningRequestCount} · 套图比较 {summary.SetComparisonRequestCount} · 复用字段 {summary.SetReusedFieldCount} · 套图回退 {summary.SetFallbackCount}";
+                    statusText += $" · 套图预判 {summary.SetScreeningRequestCount} · 套图比较 {summary.SetComparisonRequestCount} · 复用字段 {summary.SetReusedFieldCount} · 套图回退 {summary.SetFallbackCount}";
                 }
             }
 
             if (pausedCount > 0 && builtin is not null)
             {
-                status += " · 暂停连接：" + string.Join("、", builtin.PausedConnectionReasons.Keys
-                    .Select(id => _settings.FindAiProfile(id)?.Name ?? "模型连接"));
+                var names = (pausedReasons ?? builtin.PausedConnectionReasons).Keys
+                    .Select(id => settings.FindAiProfile(id)?.Name ?? "模型连接");
+                statusText += " · 暂停连接：" + string.Join("、", names);
             }
-            else if (_aiWorkerHost?.IsProcessing == true)
+            else if (host?.IsProcessing == true)
             {
-                status += " · AI 处理中";
+                statusText += " · AI 处理中";
             }
 
-            AiQueueStatusText = status;
             var throughput = summary.ImagesPerMinute is { } perMinute
                 ? $"{perMinute:0.0} 张/分"
                 : "等待估算";
@@ -2717,15 +3048,39 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     $"编码 {kv.Value.EncodeMilliseconds}ms / HTTP {kv.Value.HttpMilliseconds}ms / " +
                     $"退避 {kv.Value.BackoffMilliseconds}ms / 校验 {kv.Value.ValidationMilliseconds}ms / " +
                     $"写回 {kv.Value.WritebackMilliseconds}ms"));
-            AiQueuePerformanceText =
+            var performanceText =
                 $"速度：{throughput} · 成功率：{successRate} · 预计剩余：{eta}（{summary.EstimateNote}）" +
                 (stageText.Length > 0 ? "\n阶段平均耗时：" + stageText : string.Empty);
-            OnPropertyChanged(nameof(SelectedPhotoAiPending));
+
+            var total = summary.ImageCount;
+            var resolved = Math.Clamp(summary.ResolvedCount, 0, total);
+            var updateRunning = total > 0 && resolved < total;
+            var waiting = summary.QueuedCount + summary.ResearchPendingCount;
+            var updateStatus = updateRunning
+                ? $"AI 标签更新 · 完成 {resolved}/{total} · 运行中 {summary.RunningCount} · 等待 {waiting} · " +
+                  $"画面已可用 {Math.Min(total, summary.VisualAvailableCount)} · 失败 {summary.FailedCount}" +
+                  (summary.PausedCount > 0 ? $" · 暂停 {summary.PausedCount}" : string.Empty)
+                : string.Empty;
+            var progressValue = total > 0 ? Math.Clamp(resolved * 100.0 / total, 0, 100) : 0;
+            return new AiQueueVisualSnapshot(
+                queuedIds,
+                statusText,
+                performanceText,
+                updateRunning,
+                updateStatus,
+                progressValue,
+                false);
         }
         catch (Exception)
         {
-            AiQueueStatusText = "AI 标签队列：读取失败（错误已脱敏）";
-            AiQueuePerformanceText = "速度：等待估算 · 成功率：— · 预计剩余：等待估算";
+            return new AiQueueVisualSnapshot(
+                new HashSet<Guid>(),
+                "AI 标签队列：读取结果失败（错误已脱敏）",
+                "速度：等待估算 · 成功率：— · 预计剩余：等待估算",
+                false,
+                string.Empty,
+                0,
+                false);
         }
     }
 
@@ -3306,6 +3661,55 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
     }
 
+    public async Task CancelAiTagUpdateAsync()
+    {
+        if (_disposed || !_isStorageReady || _aiQueue is null || IsRelocating)
+        {
+            ShowToast("当前没有可取消的 AI 标签更新任务。");
+            return;
+        }
+
+        var queue = _aiQueue;
+        try
+        {
+            int cancelled;
+            string message;
+            if (string.Equals(_settings.AiTaggingEngine, AiEngines.DshCli, StringComparison.OrdinalIgnoreCase))
+            {
+                cancelled = await queue.CancelLegacyQueuedRunsAsync("用户已取消 AI 标签更新。", _lifetimeCts.Token)
+                    .ConfigureAwait(true);
+                message = cancelled > 0 ? $"已取消 AI 标签更新（{cancelled} 个等待任务）" : "当前没有可取消的 AI 标签更新任务。";
+            }
+            else
+            {
+                var batchId = queue.GetDisplayBatchId();
+                if (batchId.HasValue)
+                {
+                    cancelled = await queue.CancelBatchAsync(batchId.Value, "用户已取消 AI 标签更新。", _lifetimeCts.Token)
+                        .ConfigureAwait(true);
+                    message = cancelled > 0 ? $"已取消 AI 标签更新（{cancelled} 张图片）" : "当前没有可取消的 AI 标签更新任务。";
+                }
+                else
+                {
+                    cancelled = await queue.CancelLegacyQueuedRunsAsync("用户已取消 AI 标签更新。", _lifetimeCts.Token)
+                        .ConfigureAwait(true);
+                    message = cancelled > 0 ? $"已取消 AI 标签更新（{cancelled} 个等待任务）" : "当前没有可取消的 AI 标签更新任务。";
+                }
+            }
+
+            RefreshAiQueueVisualState();
+            ShowToast(message);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+                                      or ArgumentException or LibraryStorageException or SqliteException)
+        {
+            ShowToast("取消 AI 标签更新失败：" + ex.Message);
+        }
+    }
+
     // -----------------------------------------------------------------
     // Generic batch selection + pluggable batch actions
     // -----------------------------------------------------------------
@@ -3643,6 +4047,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
 
         _displayPhotos = items;
+        _displayPhotoIds = items.Select(vm => vm.Record.ImageId).ToHashSet();
         OnPropertyChanged(nameof(Photos));
         BuildRows();
 

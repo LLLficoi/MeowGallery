@@ -2,10 +2,12 @@ using PicViewer.Core.Models;
 
 namespace PicViewer.Core;
 
-/// <summary>One scope and one original image per instance. Only local checks can supply evidence.</summary>
+/// <summary>Records worker decisions separately from any evidence supplied by a model.</summary>
 internal sealed class SourceAttribution(ImageRecord record, IReadOnlyList<TaggingJobType> scope,
     SourcePostVerifier verifier)
 {
+    internal const double MinimumConfidence = 0.90;
+    private int _localAttempts;
     private readonly List<SourceCheck> _checks = [];
     private readonly TaggingJobType? _url = Find(scope, "source_url");
     private readonly TaggingJobType? _platform = Find(scope, "source_platform");
@@ -13,102 +15,159 @@ internal sealed class SourceAttribution(ImageRecord record, IReadOnlyList<Taggin
     private static TaggingJobType? Find(IReadOnlyList<TaggingJobType> types, string key)
         => types.FirstOrDefault(t => t.OpenEnded && t.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
 
-    public async Task<IReadOnlyList<TaggingJobType>> PrepareAsync(CancellationToken token)
+    private readonly HashSet<string> _credits = new(StringComparer.OrdinalIgnoreCase);
+    private bool _readMetadata;
+
+    internal async Task CheckMetadataAsync(CancellationToken token)
     {
-        if (_url is null) return scope;
-        if (SourcePost.FromFileName(record.FileName) is { } hint &&
-            await TryLocalAsync(hint, "下载文件名", token).ConfigureAwait(false)) return Remaining();
-
+        if (_readMetadata || _url is null) return;
         var metadata = await Task.Run(() => LocalSourceDiscovery.ReadMetadata(record), token).ConfigureAwait(false);
-        if (await TryCluesAsync(metadata, token).ConfigureAwait(false)) return Remaining();
-        if (_checks.Count < 3)
-        {
-            var ocr = await LocalSourceDiscovery.ReadWatermarksAsync(record, token).ConfigureAwait(false);
-            if (await TryCluesAsync(ocr, token).ConfigureAwait(false)) return Remaining();
-        }
-        return scope;
-
-        List<TaggingJobType> Remaining() => scope.Where(t => t != _url && t != _platform).ToList();
+        await CheckCluesAsync(metadata, token).ConfigureAwait(false);
+        _readMetadata = true;
     }
 
-    private readonly HashSet<string> _credits = new(StringComparer.OrdinalIgnoreCase);
-
-    private async Task<bool> TryCluesAsync(IReadOnlyList<LocalSourceClue> clues, CancellationToken token)
+    private async Task CheckCluesAsync(IReadOnlyList<LocalSourceClue> clues, CancellationToken token)
     {
         foreach (var clue in clues)
         {
             if (clue.Post is { } post)
             {
-                if (await TryLocalAsync(post, clue.Origin, token).ConfigureAwait(false)) return true;
+                if (_localAttempts >= 3 || AlreadyChecked(post.Url)) continue;
+                _localAttempts++;
+                var check = await verifier.CheckAsync(record, post, token).ConfigureAwait(false);
+                _checks.Add(check with { Origin = clue.Origin });
             }
             else if (clue.Origin is "水印 OCR" or "版权" or "作者" or "内嵌来源")
-            {
                 _credits.Add(clue.Text.TrimStart('@', '＠', '©', ' '));
-            }
         }
-        return false;
     }
 
-    private async Task<bool> TryLocalAsync(SourcePost post, string origin, CancellationToken token)
+    private bool AlreadyChecked(string url) =>
+        _checks.Any(c => c.Url.Equals(url, StringComparison.OrdinalIgnoreCase));
+
+    // Only fixed local status codes, never candidate URLs or metadata.
+    public string CheckSummary => _checks.Count == 0 ? "" : " · 原帖 " +
+        string.Join(", ", _checks.Take(3).Select(c => c.FailureStage is null
+            ? c.Status : $"{c.FailureStage}/{c.Status}"));
+
+    private static bool High(double? confidence) => confidence is >= MinimumConfidence and <= 1;
+
+    // A positive AI decision never authorizes a local network fetch. Only SourcePostVerifier
+    // can make requests, and only to its fixed X/Pixiv endpoints.
+    internal static bool IsPostLink(string url)
     {
-        if (_checks.Count >= 3 || _checks.Any(c => c.Url.Equals(post.Url, StringComparison.OrdinalIgnoreCase)))
-            return false;
-        var check = await verifier.CheckAsync(record, post, token).ConfigureAwait(false);
-        _checks.Add(check with { Origin = origin });
-        return check.Matched;
+        if (!OpenTagRules.IsHttpUrl(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            uri.UserInfo.Length != 0 || !uri.IsDefaultPort || uri.IsLoopback ||
+            uri.HostNameType != UriHostNameType.Dns || !uri.Host.Contains('.') ||
+            uri.AbsolutePath.Trim('/').Length == 0) return false;
+        var host = uri.IdnHost;
+        if (host is "x.com" or "www.x.com" or "twitter.com" or "www.twitter.com" or "mobile.twitter.com"
+            or "pixiv.net" or "www.pixiv.net") return SourcePost.FromUrl(url) != null;
+        return host is not ("space.bilibili.com" or "search.bilibili.com" or "pbs.twimg.com" or "i.pximg.net")
+            && !uri.AbsolutePath.StartsWith("/search", StringComparison.OrdinalIgnoreCase)
+            && !uri.AbsolutePath.StartsWith("/user/profile/", StringComparison.OrdinalIgnoreCase);
     }
 
-    public async Task CompleteAsync(TaggingResultItem item, CancellationToken token)
+    internal static string? PlatformFor(string url)
     {
-        item.SourceChecks = null; // Discard evidence fields supplied by a model.
-        if (_url is null) return;
-        if (!_checks.Any(c => c.Matched))
+        if (SourcePost.FromUrl(url) is { } post) return post.Platform;
+        var host = new Uri(url).IdnHost;
+        bool On(string domain) => host == domain || host.EndsWith("." + domain, StringComparison.Ordinal);
+        if (On("bilibili.com") || On("b23.tv")) return "Bilibili";
+        if (On("weibo.com") || On("weibo.cn")) return "微博";
+        if (On("xiaohongshu.com") || On("xhslink.com")) return "小红书";
+        return null;
+    }
+
+    public async Task CompleteAsync(TaggingResultItem item, CancellationToken token,
+        IEnumerable<SourcePost>? searchHits = null)
+    {
+        item.SourceChecks = null;
+        item.ModelSourceUrlCount = null;
+        if (_url is null && _platform is null) return;
+        token.ThrowIfCancellationRequested();
+
+        var accepted = new List<(string Url, double Confidence)>();
+        if (_url is not null)
         {
             var candidates = item.Tags.Where(t => _url.Key.Equals(t.Type, StringComparison.OrdinalIgnoreCase))
-                .Select(t => t.Value.Trim()).Where(OpenTagRules.IsHttpUrl).Distinct().Take(16)
-                .OrderByDescending(url => SourcePost.FromUrl(url) is { Platform: "X" } post &&
-                    _credits.Contains(post.Author));
+                .Select(t => (Url: t.Value.Trim(), t.Confidence)).Where(t => OpenTagRules.IsHttpUrl(t.Url))
+                .Select(t =>
+                {
+                    var post = SourcePost.FromUrl(t.Url);
+                    return (Url: post?.Url ?? t.Url, Post: post, t.Confidence);
+                })
+                .OrderByDescending(t => t.Confidence).DistinctBy(t => t.Url, StringComparer.OrdinalIgnoreCase)
+                .Take(OpenTagRules.MaxValuesPerTypePerImage).ToList();
+            item.ModelSourceUrlCount = candidates.Count;
             foreach (var candidate in candidates)
             {
-                token.ThrowIfCancellationRequested();
-                var post = SourcePost.FromUrl(candidate);
-                if (post is null)
-                {
-                    _checks.Add(new(candidate, "unsupported"));
-                    continue;
-                }
-                if (_checks.Any(c => c.Url.Equals(post.Url, StringComparison.OrdinalIgnoreCase))) continue;
-                if (_checks.Count(c => c.Status != "unsupported") >= 3)
-                {
-                    _checks.Add(new(post.Url, "limit"));
-                    continue;
-                }
-                var check = await verifier.CheckAsync(record, post, token).ConfigureAwait(false);
-                _checks.Add(check with { Origin = "模型候选" });
+                if (!High(candidate.Confidence) || !IsPostLink(candidate.Url)) continue;
+                accepted.Add((candidate.Url, candidate.Confidence!.Value));
+                _checks.Add(new(candidate.Url, "ai", "AI 同图比对") { ModelConfidence = candidate.Confidence });
             }
+
+            // A hit on one site must not hide a different download or embedded post.
+            await CheckMetadataAsync(token).ConfigureAwait(false);
+            if (_localAttempts < 3 && accepted.Count == 0 && !_checks.Any(c => c.Matched))
+                await CheckCluesAsync(await LocalSourceDiscovery.ReadWatermarksAsync(record, token)
+                    .ConfigureAwait(false), token).ConfigureAwait(false);
+
+            foreach (var candidate in candidates.OrderByDescending(t => t.Post is
+                         { Platform: "X" } post && _credits.Contains(post.Author)))
+            {
+                token.ThrowIfCancellationRequested();
+                if (AlreadyChecked(candidate.Url)) continue;
+                var post = candidate.Post;
+                var check = post is null ? new SourceCheck(candidate.Url, "unsupported")
+                    : _localAttempts >= 3 ? new SourceCheck(post.Url, "limit")
+                    : await verifier.CheckAsync(record, post, token).ConfigureAwait(false);
+                if (post != null && _localAttempts < 3) _localAttempts++;
+                _checks.Add(check with { Origin = "模型候选", ModelConfidence = candidate.Confidence });
+            }
+
+            if (searchHits != null && _localAttempts < 3)
+            {
+                var clues = searchHits.Where(p => !_checks.Any(c => (c.Status == "ai" || c.Matched)
+                        && PlatformFor(c.Url) == p.Platform))
+                    .Select(p => new LocalSourceClue("逐站搜索", p.Url, p)).ToList();
+                await CheckCluesAsync(clues, token).ConfigureAwait(false);
+            }
+
+            if (_checks.Count > 0) item.SourceChecks = _checks;
+            accepted.AddRange(_checks.Where(c => c.Matched).Select(c => (c.Url, c.Status == "sha256" ? 1d : 0.97)));
+            accepted = accepted.OrderByDescending(t => t.Confidence)
+                .Take(_url.MultiSelect ? OpenTagRules.MaxValuesPerTypePerImage : 1).ToList();
+            Replace(_url, accepted);
         }
 
-        if (_checks.Count == 0) return;
-        item.SourceChecks = _checks;
-        var matches = _checks.Where(c => c.Matched).ToArray();
-        Replace(_url, matches.Select(c => c.Url));
-        if (_platform != null)
-            Replace(_platform, matches.Select(c => SourcePost.FromUrl(c.Url)!.Platform));
+        if (_platform is null) return;
+        var platforms = accepted.Select(t => (Value: PlatformFor(t.Url), t.Confidence)).ToList();
+        var values = platforms.Where(t => t.Value != null).Select(t => (t.Value!, t.Confidence)).ToList();
+        if (platforms.Count == 0 || platforms.Any(t => t.Value is null))
+        {
+            var none = _platform.Values.First(v => v.IsNone).Key;
+            values.AddRange(item.Tags.Where(t => _platform.Key.Equals(t.Type, StringComparison.OrdinalIgnoreCase) &&
+                    High(t.Confidence) && !none.Equals(t.Value.Trim(), StringComparison.OrdinalIgnoreCase))
+                .Select(t => (t.Value.Trim(), t.Confidence!.Value)));
+        }
+        Replace(_platform, values);
 
-        void Replace(TaggingJobType type, IEnumerable<string> values)
+        void Replace(TaggingJobType type, IEnumerable<(string Value, double Confidence)> entries)
         {
             item.Tags.RemoveAll(t => type.Key.Equals(t.Type, StringComparison.OrdinalIgnoreCase));
-            var positives = values.Distinct(StringComparer.OrdinalIgnoreCase).Take(type.MultiSelect ? 16 : 1);
-            foreach (var value in positives.DefaultIfEmpty(type.Values.First(v => v.IsNone).Key))
-            {
-                item.Tags.Add(new TaggingResultEntry
-                {
-                    Type = type.Key, Value = value, Confidence = matches.Length == 0 ? 0 :
-                        matches.All(c => c.Status == "sha256") ? 1 : 0.97
-                });
-            }
+            var positives = entries.GroupBy(t => t.Value, StringComparer.OrdinalIgnoreCase)
+                .Select(g => (Value: g.Key, Confidence: g.Max(t => t.Confidence)))
+                .Take(type.MultiSelect ? OpenTagRules.MaxValuesPerTypePerImage : 1);
+            foreach (var (value, confidence) in positives.DefaultIfEmpty((type.Values.First(v => v.IsNone).Key, 0d)))
+                item.Tags.Add(new TaggingResultEntry { Type = type.Key, Value = value, Confidence = confidence });
         }
     }
+
+    private static bool HasEvidence(SourceCheck check, TagSuggestion tag) =>
+        check.Url == tag.ValueKey && (check.Matched && SourcePost.FromUrl(tag.ValueKey) != null ||
+            check.Status == "ai" && High(tag.Confidence) && check.ModelConfidence == tag.Confidence &&
+            IsPostLink(tag.ValueKey));
 
     // Polling is offline, including after a restart. Old bound inboxes without a check
     // can still supply unrelated tags, but their links must not become active.
@@ -125,8 +184,7 @@ internal sealed class SourceAttribution(ImageRecord record, IReadOnlyList<Taggin
             if (urls.Count == 0) continue;
             var checks = (item.SourceChecks ?? []).OfType<SourceCheck>().Take(19).ToList();
             var positives = urls.Where(t => !OpenTagRules.IsNoneKey(type, t.ValueKey)).ToList();
-            var verified = positives.Where(t => SourcePost.FromUrl(t.ValueKey) != null &&
-                checks.Any(c => c.Matched && c.Url == t.ValueKey)).ToList();
+            var verified = positives.Where(t => checks.Any(c => HasEvidence(c, t))).ToList();
             if (verified.Count != positives.Count)
             {
                 reviewed.RemoveAll(t => t.ImageId == id && t.TypeKey == type.Key);

@@ -80,6 +80,28 @@ public sealed record AiStrictResultValidation(
 
 public static class AiResultValidator
 {
+    // Validation errors can echo arbitrary model output. Only log fixed labels and known field names.
+    internal static string DescribeFailure(IReadOnlyList<string> errors)
+    {
+        string[] labels =
+        [
+            "不支持的结果 schemaVersion", "结果 runId 与任务不匹配", "结果 libraryVersion 与任务不匹配",
+            "结果中的图片或标签结构无效", "结果为空", "结果包含无效的 imageId", "结果包含重复的 imageId",
+            "结果包含不属于本任务的 imageId", "结果遗漏了请求图片", "结果包含未请求或未知的标签类型",
+            "结果遗漏了请求类型", "置信度必须是 0..1 的有限数字", "开放式标签值不能为空",
+            "开放式标签值无效", "未知标签值", "原帖链接必须是有效的 http/https URL", "重复标签",
+            "单选类型只能返回一个值", "多选类型不能同时返回无属性与其他值", "开放式标签值过多"
+        ];
+        string[] fields = ["source_url", "source_platform", "official_cg_url", "coser", "ip", "character"];
+        return string.Join("、", errors.Select(error =>
+        {
+            var label = labels.FirstOrDefault(l => error.StartsWith(l, StringComparison.Ordinal));
+            if (label is null) return "图片或标签结构不符合要求";
+            var field = fields.FirstOrDefault(f => error.StartsWith($"{label}：{f}（图片 ", StringComparison.Ordinal));
+            return field is null ? label : $"{label} {field}";
+        }).Distinct().Take(3));
+    }
+
     public static IReadOnlyList<string> ValidateScope(
         TaggingResultDocument document,
         TagLibrary library,

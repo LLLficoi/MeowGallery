@@ -1536,6 +1536,8 @@ public sealed partial class AiTagQueueService
         var completed = operations.Count(o => o.Status == AiTagOperationStatuses.Applied);
         var failed = operations.Count(o => o.Status is AiTagOperationStatuses.Failed
             or AiTagOperationStatuses.ResearchFailed);
+        var cancelledOrSuperseded = operations.Count(o => o.Status is AiTagOperationStatuses.Cancelled
+            or AiTagOperationStatuses.Superseded);
         var visualFailed = operations.Count(o => o.Status == AiTagOperationStatuses.Failed);
         var researchFailed = operations.Count(o => o.Status == AiTagOperationStatuses.ResearchFailed);
         var visualRequestCount = 0;
@@ -1683,7 +1685,8 @@ public sealed partial class AiTagQueueService
             SetScreeningRequestCount = setBatch?.ScreeningPages ?? 0,
             SetComparisonRequestCount = setBatch?.ComparisonPages ?? 0,
             SetReusedFieldCount = setBatch?.ReuseCount ?? 0,
-            SetFallbackCount = setBatch?.FallbackCount ?? 0
+            SetFallbackCount = setBatch?.FallbackCount ?? 0,
+            CancelledOrSupersededCount = cancelledOrSuperseded
         };
     }
 
