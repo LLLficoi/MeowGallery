@@ -1130,7 +1130,7 @@
                                             ToolTip="{Binding AppliedSummaryToolTip}"
                                             ContextMenuOpening="AppliedTagContextMenuOpening">
                                         <Border.ContextMenu>
-                                            <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                            <ContextMenu>
                                                 <MenuItem Header="复制标签路径" Click="CopyAppliedLinkTagPath_Click"
                                                           AutomationProperties.Name="复制当前链接标签路径" />
                                                 <MenuItem Header="打开链接" Click="OpenAppliedLinkTag_Click"
@@ -1225,7 +1225,7 @@
                                                             <StackPanel Visibility="{Binding IsEditing, Converter={StaticResource InverseBoolToVisibility}}"
                                                                         ContextMenuOpening="LinkTagContextMenuOpening">
                                                                 <StackPanel.ContextMenu>
-                                                                    <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                                                    <ContextMenu>
                                                                         <MenuItem Header="复制标签路径" Click="CopyLinkTagPath_Click"
                                                                                   AutomationProperties.Name="复制该链接标签路径" />
                                                                         <MenuItem Header="打开链接" Click="OpenLinkTag_Click"

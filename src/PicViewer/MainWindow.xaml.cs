@@ -795,9 +795,15 @@ public partial class MainWindow : Window
 
     private void LinkTagContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        if (sender is not FrameworkElement { DataContext: TagOptionViewModel { IsLink: true } })
+        if (sender is not FrameworkElement { DataContext: TagOptionViewModel { IsLink: true } option } element)
         {
             e.Handled = true;
+            return;
+        }
+
+        if (element.ContextMenu is { } menu)
+        {
+            menu.DataContext = option;
         }
     }
 
@@ -819,9 +825,15 @@ public partial class MainWindow : Window
 
     private void AppliedTagContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        if (sender is not FrameworkElement { DataContext: TagTypeViewModel { HasLinkOptions: true } })
+        if (sender is not FrameworkElement { DataContext: TagTypeViewModel { HasLinkOptions: true } type } element)
         {
             e.Handled = true;
+            return;
+        }
+
+        if (element.ContextMenu is { } menu)
+        {
+            menu.DataContext = type;
         }
     }
 
