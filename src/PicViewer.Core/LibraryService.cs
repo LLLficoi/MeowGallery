@@ -157,7 +157,8 @@ public sealed partial class LibraryService : IDisposable
                 BuiltInTagLibrary.IsPristineLegacyV3(_tagLibrary) ||
                 BuiltInTagLibrary.IsPristineLegacyV4(_tagLibrary) ||
                 BuiltInTagLibrary.IsPristineLegacyV5(_tagLibrary) ||
-                BuiltInTagLibrary.IsPristineLegacyV6(_tagLibrary))
+                BuiltInTagLibrary.IsPristineLegacyV6(_tagLibrary) ||
+                BuiltInTagLibrary.IsPristineLegacyV7(_tagLibrary))
             {
                 // Upgrade shipped definitions only. Customized libraries keep their own schema.
                 await ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLibrary(), BuiltInTagLibrary.Version, cancellationToken)

@@ -120,7 +120,7 @@ public static class AiPromptBuilder
         var requestedKeys = requestedTypes.Select(t => t.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (requestedKeys.Contains("source_platform") || requestedKeys.Contains("source_url"))
         {
-            builder.AppendLine("- When researching provenance, prioritize searching Bilibili and 小红书 for the original post, then 微博, X, Pixiv and other platforms. Use visible watermarks, handles, UI and titles as clues, and verify the candidate page matches this exact image.");
+            builder.AppendLine("- When researching provenance, prioritize searching 微博, X, Pixiv, Bilibili and 小红书 first, while still considering other platforms because the image may originate elsewhere. Use visible watermarks, handles, UI and titles as clues, and verify the candidate page matches this exact image.");
         }
         if (requestedTypes.Any(t => t.OpenEnded))
         {
@@ -144,12 +144,12 @@ public static class AiPromptBuilder
 
         if (requestedKeys.Contains("source_platform"))
         {
-            builder.AppendLine("- source_platform: prefer canonical short names Bilibili, 小红书, 微博, X, Pixiv, prioritizing Bilibili and 小红书; other platforms use a short common name. Multiple platforms possible.");
+            builder.AppendLine("- source_platform: prefer canonical short names 微博, X, Pixiv, Bilibili, 小红书; other platforms are allowed and should use a short common name. Multiple platforms possible.");
         }
 
         if (requestedKeys.Contains("source_url"))
         {
-            builder.AppendLine("- source_url: only directly locatable original-post URLs beginning with http:// or https:// verified to point to this original image/post; never return profile pages, search pages, image CDN URLs, repost aggregators or fabricated URLs; each value is one URL; otherwise none. Prefer posts on Bilibili and 小红书 when found, while still accepting other platforms. Compare pose, crop, background, watermark and composition with the actual post media. A shared character, creator, title or style alone is insufficient. If you can only see text or a related artwork, return none.");
+            builder.AppendLine("- source_url: only directly locatable original-post URLs beginning with http:// or https:// verified to point to this original image/post; never return profile pages, search pages, image CDN URLs, repost aggregators or fabricated URLs; each value is one URL; otherwise none. Prefer posts on 微博, X, Pixiv, Bilibili or 小红书 when found, while still accepting other platforms. Compare pose, crop, background, watermark and composition with the actual post media. A shared character, creator, title or style alone is insufficient. If you can only see text or a related artwork, return none.");
         }
 
         if (requestedKeys.Contains("official_cg_url"))

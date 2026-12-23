@@ -80,7 +80,8 @@ public sealed record TagApplyResult(
 
 public static class BuiltInTagLibrary
 {
-    public const string Version = "builtin-v7";
+    public const string Version = "builtin-v8";
+    public const string LegacyV7Version = "builtin-v7";
     public const string LegacyV6Version = "builtin-v6";
     public const string LegacyV5Version = "builtin-v5";
     public const string LegacyV4Version = "builtin-v4";
@@ -434,11 +435,19 @@ public static class BuiltInTagLibrary
             "仅限游戏 CG。联网核实游戏官方发布者、当前图片与同组 CG 的对应关系，填写能直接定位这套图的官方发布页完整 HTTP(S) 链接。官网首页、账号主页、转载、玩家截图或无法证明同套时填 none。", "Official CG set URL", true, true))
         .ToArray();
 
-    // builtin-v7: prioritize Bilibili and 小红书 when researching image provenance.
-    public static IReadOnlyList<SeedType> Definitions { get; } = LegacyV6Definitions
+    // builtin-v7: add Bilibili and 小红书 to preferred source platforms.
+    public static IReadOnlyList<SeedType> LegacyV7Definitions { get; } = LegacyV6Definitions
         .Select(type => type.Key == "source_platform" ? type with
         {
             Description = "开放式多选：根据原帖链接、可见水印或可靠检索结果标注图片来源平台；优先使用 Bilibili、小红书、微博、X、Pixiv 这些名称，检索时优先查找 Bilibili 和小红书，其他平台写简短通用名。可以多平台；不要仅凭画风猜平台。无法确认时只输出 none。"
+        } : type)
+        .ToArray();
+
+    // builtin-v8: treat 微博、X、Pixiv、Bilibili and 小红书 as equal preferred platforms while allowing others.
+    public static IReadOnlyList<SeedType> Definitions { get; } = LegacyV7Definitions
+        .Select(type => type.Key == "source_platform" ? type with
+        {
+            Description = "开放式多选：根据原帖链接、可见水印或可靠检索结果标注图片来源平台；优先使用 微博、X、Pixiv、Bilibili、小红书 这些名称，检索时优先查找这五个平台，但图片也可能来自其他平台，应按实际来源写简短通用名；可以多平台；不要仅凭画风猜平台。无法确认时只输出 none。"
         } : type)
         .ToArray();
 
@@ -466,6 +475,12 @@ public static class BuiltInTagLibrary
     };
 
     public static TagLibrary CreateLibrary() => CreateLibrary(Definitions, Version);
+
+    public static TagLibrary CreateLegacyV7Library() => CreateLibrary(LegacyV7Definitions, LegacyV7Version);
+
+    public static bool IsPristineLegacyV7(TagLibrary library)
+        => string.Equals(library.Version, LegacyV7Version, StringComparison.OrdinalIgnoreCase) &&
+           TagLibraryRules.DefinitionsEqual(library, CreateLegacyV7Library().Types);
 
     public static TagLibrary CreateLegacyV6Library() => CreateLibrary(LegacyV6Definitions, LegacyV6Version);
 

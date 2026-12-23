@@ -81,11 +81,11 @@ internal static partial class Program
 
         var library = new LibraryService(paths, new WindowsPropertyMetadataReader());
         await library.InitializeAsync();
-        Equal("builtin-v7", library.TagLibrary.Version, "原版 v5 自动升级");
+        Equal("builtin-v8", library.TagLibrary.Version, "原版 v5 自动升级");
         Assert(!TagLibraryRules.IsAssignmentExpired(library.TagLibrary, library.TagAssignments.Single()) &&
                !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, library.OpenTagAssignments.Single()),
             "升级保留旧内容与作品标签");
-        var json = File.ReadAllText(Path.Combine(FixtureRoot(), "..", "..", "tag-library", "builtin-v7.json"));
+        var json = File.ReadAllText(Path.Combine(FixtureRoot(), "..", "..", "tag-library", "builtin-v8.json"));
         Assert(TagLibraryCodec.TryDeserialize(json, out var exported, out _) &&
                TagLibraryRules.DefinitionsEqual(library.TagLibrary, exported!.Types), "发布的标签库与内置定义一致");
         content = library.TagLibrary.FindType("content")!;
