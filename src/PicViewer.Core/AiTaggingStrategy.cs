@@ -271,9 +271,25 @@ public static class AiTaggingStrategyRules
             if (settings.AiSmartRecheckSourcePlatform) options.Add("来源平台");
             if (settings.AiSmartRecheckSourceUrl) options.Add("原帖及官方 CG 套图链接");
             lines.Add("来源补查：" + (options.Count == 0 ? "全部关闭" : string.Join("、", options)) + "。");
+            if (settings.AiSmartSetAcceleration)
+            {
+                var visualTarget = visual is null
+                    ? "未绑定视觉连接"
+                    : $"{visual.Name} · {visual.Model}（{DestinationHost(visual)}）";
+                var researchTarget = research is null
+                    ? "未绑定研究连接"
+                    : $"{research.Name} · {research.Model}（{DestinationHost(research)}）";
+                lines.Add("智能批量套图研究复用（已启用，仅本机内置 API 的智能批量操作；快速、深度、DSH 与单阶段刷新不受影响）：");
+                lines.Add($"- 画面预判/比较页与正式视觉上传：{visualTarget}，使用无元数据低分辨率编号缩略图联系表，最多 8 页预判、12 页比较，不发送本地标签或 URL。");
+                lines.Add($"- 联网研究上传：{researchTarget}；优先检查已有相册集，每张新图最多检查 3 个已有集、每集最多 2 张参考图，仅授权范围内的图片可上传，默认不追加范围外参考图。");
+                lines.Add("- 代表性研究结果须逐图复核后才复用；证据冲突、无效响应或代表图失败会回退单图智能流程，可能产生额外请求与计费。");
+            }
         }
 
-        lines.Add($"内置 API 并发上限：{Math.Clamp(settings.AiMaxConcurrency <= 0 ? 4 : settings.AiMaxConcurrency, 1, 8)}（画面任务待处理时，研究最多并行 2 张）。");
+        lines.Add($"内置 API 并发上限：{Math.Clamp(settings.AiMaxConcurrency <= 0 ? 4 : settings.AiMaxConcurrency, 1, 8)}（画面任务待处理时研究最多并行 2 张，其余时间可用满并发）。");
         return string.Join("\n", lines);
     }
+
+    private static string DestinationHost(AiConnectionProfile profile)
+        => Uri.TryCreate(profile.BaseUrl, UriKind.Absolute, out var uri) ? uri.Authority : profile.BaseUrl;
 }

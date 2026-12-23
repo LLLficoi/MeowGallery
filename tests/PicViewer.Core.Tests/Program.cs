@@ -80,7 +80,9 @@ internal static partial class Program
             ("AI 队列保护：跨引擎取代、失败重试、批次隔离与损坏结果", TestAiQueueIsolation),
             ("AI 发送前校验：领取及准备后原图变化", TestAiDiskVersionGuards),
             ("加速 AI 流程：分阶段写回、精确复用、智能补查、离线恢复、重试与取代", TestAcceleratedTaggingPipeline),
-            ("加速 AI 调度：有界并发、研究上限、429 退避恢复与 401 暂停隔离", TestAcceleratedConcurrencyAndBackoff)
+            ("加速 AI 调度：有界并发、研究上限、429 退避恢复与 401 暂停隔离", TestAcceleratedConcurrencyAndBackoff),
+            ("智能套图复用：可选加速、编号预判、临时分组、代表图研究、回退与 CG 阈值", TestSmartSetReuseAcceleration),
+            ("智能套图安全：绑定、取代、逐图证据、重试计数与中断恢复", TestSmartSetGuards)
         };
 
         Console.WriteLine("MeowGallery.Core tests");
@@ -6249,6 +6251,449 @@ internal static partial class Program
                 {
                     supersedeFixture.Dispose();
                 }
+            }
+            finally
+            {
+                fixture.Dispose();
+            }
+        }
+    }
+
+    private static async Task ProcessAllAcceleratedRunsAsync(AcceleratedFixture fixture, BuiltinApiTagWorker worker,
+        int maxRuns = 24)
+    {
+        for (var i = 0; i < maxRuns; i++)
+        {
+            var run = await worker.FindNextQueuedRunAsync();
+            if (run is null)
+            {
+                return;
+            }
+
+            await worker.ProcessRunAsync(run);
+            await fixture.Queue.PollAndApplyAsync();
+        }
+
+        throw new TestFailureException("套图加速测试在限定步数内未清空队列");
+    }
+
+    private static string ScreeningPageJson(string requestId, params (string Kind, string? Work)[] slots)
+    {
+        return JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            requestId,
+            slots = slots.Select((s, index) => new
+            {
+                slot = index + 1,
+                kind = s.Kind,
+                work = s.Work ?? string.Empty,
+                cosplay = s.Kind == "portrait",
+                subjectCount = 1,
+                confidence = 0.82
+            }).ToList()
+        });
+    }
+
+    private static string GroupingPageJson(string requestId, int[] members, string evidence)
+    {
+        return JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            requestId,
+            groups = new[]
+            {
+                new { members, cover = members[0], confidence = 0.91, evidence = new[] { evidence } }
+            }
+        });
+    }
+
+    private static async Task TestSmartSetReuseAcceleration()
+    {
+        // A. Optional screening/grouping + representative research reuse
+        using (var tempA = new TempDirectory("set-smart-reuse"))
+        {
+            var fixture = await CreateAcceleratedFixtureAsync(tempA.Path, "A", 2,
+                AiTaggingStrategies.Smart, bindVisual: true, bindResearch: true);
+            try
+            {
+                Assert(!fixture.Settings.AiSmartSetAcceleration, "套图复用升级默认关闭");
+                fixture.Settings.AiSmartSetAcceleration = true;
+                var disclosure = AiTaggingStrategyRules.BuildDisclosure(fixture.Settings);
+                Assert(disclosure.Contains("套图研究复用") && disclosure.Contains("vision.test") &&
+                       disclosure.Contains("research.test") && disclosure.Contains("8 页预判") &&
+                       disclosure.Contains("12 页比较") && disclosure.Contains("3 个已有集") &&
+                       disclosure.Contains("额外请求与计费"),
+                    "套图复用披露双目的地、参考范围、预算与额外费用");
+
+                var screening = 0;
+                var comparison = 0;
+                var visual = 0;
+                var research = 0;
+                var handler = new StubHttpMessageHandler((_, body, _) =>
+                {
+                    var prompt = ExtractPromptText(body);
+                    if (prompt.Contains("task=smart-set-screen", StringComparison.Ordinal))
+                    {
+                        screening++;
+                        Assert(!body.Contains("\"tools\"") && !body.Contains("\"thinking\"") &&
+                               !body.Contains("\"reasoning_effort\""), "预判请求省略工具与深度推理字段");
+                        Assert(!body.Contains("image-00", StringComparison.Ordinal) &&
+                               !body.Contains(tempA.Path, StringComparison.OrdinalIgnoreCase) &&
+                               !body.Contains("Neon Genesis", StringComparison.Ordinal),
+                            "预判请求不泄露文件名、路径或本地标签");
+                        return Task.FromResult(ChatResponse(ScreeningPageJson(ExtractRequestId(body),
+                            ("game_screenshot", "TestGame"), ("game_screenshot", "TestGame"))));
+                    }
+
+                    if (prompt.Contains("task=album-", StringComparison.Ordinal))
+                    {
+                        comparison++;
+                        Assert(!body.Contains("\"tools\"") && !body.Contains("\"thinking\""),
+                            "临时分组比较页不带搜索工具或深度推理");
+                        return Task.FromResult(ChatResponse(GroupingPageJson(ExtractRequestId(body),
+                            new[] { 1, 2 }, "same_game_screenshots")));
+                    }
+
+                    var model = ExtractModel(body);
+                    if (model == "vision-model")
+                    {
+                        visual++;
+                        return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture.Library, (_, key) =>
+                        {
+                            var type = fixture.Library.TagLibrary.FindType(key)!;
+                            return key switch
+                            {
+                                "content" => ("game_screenshot", 0.96),
+                                "ip" => ("TestGame Official", 0.74),
+                                "character" => ("Rei Ayanami", 0.90),
+                                _ => (type.NoneValue.Key, 0.90)
+                            };
+                        })));
+                    }
+
+                    research++;
+                    return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture.Library, (_, key) =>
+                    {
+                        var type = fixture.Library.TagLibrary.FindType(key)!;
+                        return key == "ip" ? ("TestGame Official", 0.95) : (type.NoneValue.Key, 0.90);
+                    })));
+                });
+                using var http = new HttpClient(handler);
+                using var worker = CreateAcceleratedWorker(fixture, http);
+                var ids = fixture.Images.Select(i => i.ImageId).ToList();
+                var enqueue = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(ids, AiTagRunReasons.BatchUpdate, AiTagOperations.Update));
+                Assert(enqueue.Success && enqueue.Operations.Count == 2 &&
+                       enqueue.Operations.All(o => o.SetAcceleration), "智能批量操作显式记录套图加速范围");
+                Assert(fixture.Queue.LoadAiSetBatch(enqueue.BatchId)?.Status == AiSetBatchStatuses.Pending,
+                    "入队创建待准备的套图批次");
+
+                await ProcessAllAcceleratedRunsAsync(fixture, worker);
+                Assert(screening == 1 && comparison == 1,
+                    $"预判与比较各发送一次编号联系表请求 (screening={screening}, comparison={comparison})");
+                Assert(visual == 2 && research == 1,
+                    $"逐图视觉两次，但同套共同 IP 只研究代表图一次 (visual={visual}, research={research})");
+                foreach (var image in fixture.Images)
+                {
+                    var ip = ActiveOpenTags(fixture.Library, image.ImageId, "ip").Single();
+                    Assert(ip.IsAi && ip.Value == "TestGame Official" && ip.Confidence == 0.95,
+                        "成员经逐图确认后复用代表图已核实 IP");
+                }
+
+                Assert(fixture.Queue.GetOperations(enqueue.BatchId).All(o =>
+                        o.Status == AiTagOperationStatuses.Applied),
+                    "代表图与复用成员均完成");
+                Assert(fixture.Library.Albums.Count == 0 && fixture.Library.AlbumCandidates.Count == 0,
+                    "临时分组不自动创建相册集或待确认建议");
+                var summary = fixture.Queue.GetBatchSummary(enqueue.BatchId, now: DateTimeOffset.UtcNow);
+                Assert(summary.SetAccelerationEnabled && summary.SetScreeningRequestCount == 1 &&
+                       summary.SetComparisonRequestCount == 1 && summary.SetReusedFieldCount >= 1 &&
+                       summary.SetFallbackCount == 0 && summary.VisualRequestCount == 2 &&
+                       summary.ResearchRequestCount == 1,
+                    "批次分别统计预判、比较、视觉、实际研究与复用字段");
+                var groups = fixture.Queue.GetAiSetGroups(enqueue.BatchId);
+                Assert(groups.Count == 1 && groups[0].Kind == AlbumEvidenceCodes.SameGame &&
+                       groups[0].Members.Count == 2 && groups[0].Status == AiSetGroupStatuses.Shared,
+                    "临时分组按同游戏规则保存且已共享核实结果");
+            }
+            finally
+            {
+                fixture.Dispose();
+            }
+        }
+
+        // B. Representative research failure releases held members to individual Smart processing
+        using (var tempB = new TempDirectory("set-smart-fallback"))
+        {
+            var fixture = await CreateAcceleratedFixtureAsync(tempB.Path, "B", 2,
+                AiTaggingStrategies.Smart, bindVisual: true, bindResearch: true);
+            try
+            {
+                fixture.Settings.AiSmartSetAcceleration = true;
+                var researchAttempts = 0;
+                var handler = new StubHttpMessageHandler((_, body, _) =>
+                {
+                    var prompt = ExtractPromptText(body);
+                    if (prompt.Contains("task=smart-set-screen", StringComparison.Ordinal))
+                    {
+                        return Task.FromResult(ChatResponse(ScreeningPageJson(ExtractRequestId(body),
+                            ("game_screenshot", "TestGame"), ("game_screenshot", "TestGame"))));
+                    }
+
+                    if (prompt.Contains("task=album-", StringComparison.Ordinal))
+                    {
+                        return Task.FromResult(ChatResponse(GroupingPageJson(ExtractRequestId(body),
+                            new[] { 1, 2 }, "same_game_screenshots")));
+                    }
+
+                    if (ExtractModel(body) == "vision-model")
+                    {
+                        return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture.Library, (_, key) =>
+                        {
+                            var type = fixture.Library.TagLibrary.FindType(key)!;
+                            return key switch
+                            {
+                                "content" => ("game_screenshot", 0.96),
+                                "ip" => ("Neon Genesis Evangelion", 0.74),
+                                "character" => ("Rei Ayanami", 0.90),
+                                _ => (type.NoneValue.Key, 0.90)
+                            };
+                        })));
+                    }
+
+                    researchAttempts++;
+                    if (researchAttempts == 1)
+                    {
+                        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError)
+                        {
+                            Content = new StringContent("secret failure", Encoding.UTF8, "text/plain")
+                        });
+                    }
+
+                    return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture.Library, (_, key) =>
+                    {
+                        var type = fixture.Library.TagLibrary.FindType(key)!;
+                        return key == "ip" ? ("Fallback Verified IP", 0.93) : (type.NoneValue.Key, 0.90);
+                    })));
+                });
+                using var http = new HttpClient(handler);
+                using var worker = CreateAcceleratedWorker(fixture, http);
+                var ids = fixture.Images.Select(i => i.ImageId).ToList();
+                var enqueue = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(ids, AiTagRunReasons.BatchUpdate, AiTagOperations.Update));
+                Assert(enqueue.Success, "回退测试批次入队");
+                await ProcessAllAcceleratedRunsAsync(fixture, worker);
+                Assert(researchAttempts == 2, "代表图失败后，等待成员改走自己的单图研究且不再递归分组");
+                var ops = fixture.Queue.GetOperations(enqueue.BatchId);
+                Assert(ops.Count(o => o.Status == AiTagOperationStatuses.ResearchFailed) == 1 &&
+                       ops.Count(o => o.Status == AiTagOperationStatuses.Applied) == 1,
+                    "代表图研究失败保留视觉标签，等待成员独立完成");
+                var completed = ops.Single(o => o.Status == AiTagOperationStatuses.Applied).ImageId;
+                var ip = ActiveOpenTags(fixture.Library, completed, "ip").Single();
+                Assert(ip.IsAi && ip.Value == "Fallback Verified IP", "回退成员独立研究写回");
+                var summary = fixture.Queue.GetBatchSummary(enqueue.BatchId, now: DateTimeOffset.UtcNow);
+                Assert(summary.SetFallbackCount >= 1 && summary.SetReusedFieldCount == 0,
+                    "回退与零复用分别统计");
+            }
+            finally
+            {
+                fixture.Dispose();
+            }
+        }
+
+        // C. Official CG reuse requires confidence >= 0.90 for every member
+        using (var tempC = new TempDirectory("set-cg-threshold"))
+        {
+            var fixture = await CreateAcceleratedFixtureAsync(tempC.Path, "C", 2,
+                AiTaggingStrategies.Smart, bindVisual: true, bindResearch: true, recheckSourceUrl: true);
+            try
+            {
+                fixture.Settings.AiSmartSetAcceleration = true;
+                var screening = 0;
+                var comparison = 0;
+                var visual = 0;
+                var research = 0;
+                var handler = new StubHttpMessageHandler((_, body, _) =>
+                {
+                    var prompt = ExtractPromptText(body);
+                    if (prompt.Contains("task=smart-set-screen", StringComparison.Ordinal))
+                    {
+                        screening++;
+                        return Task.FromResult(ChatResponse(ScreeningPageJson(ExtractRequestId(body),
+                            ("game_cg", "GameCG"), ("game_cg", "GameCG"))));
+                    }
+
+                    if (prompt.Contains("task=album-", StringComparison.Ordinal))
+                    {
+                        comparison++;
+                        return Task.FromResult(ChatResponse(GroupingPageJson(ExtractRequestId(body),
+                            new[] { 1, 2 }, "official_cg_set")));
+                    }
+
+                    if (ExtractModel(body) == "vision-model")
+                    {
+                        visual++;
+                        return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture.Library, (_, key) =>
+                        {
+                            var type = fixture.Library.TagLibrary.FindType(key)!;
+                            return key switch
+                            {
+                                "content" => ("game_cg", 0.96),
+                                "ip" => ("GameCG Work", 0.93),
+                                "character" => ("Hero", 0.92),
+                                _ => (type.NoneValue.Key, 0.90)
+                            };
+                        })));
+                    }
+
+                    research++;
+                    return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture.Library, (_, key) =>
+                    {
+                        var type = fixture.Library.TagLibrary.FindType(key)!;
+                        return key switch
+                        {
+                            "official_cg_url" => ("https://publisher.test/cg/set-1", 0.89),
+                            "source_url" => ("https://social.test/post/1", 0.91),
+                            _ => (type.NoneValue.Key, 0.90)
+                        };
+                    })));
+                });
+                using var http = new HttpClient(handler);
+                using var worker = CreateAcceleratedWorker(fixture, http);
+                var ids = fixture.Images.Select(i => i.ImageId).ToList();
+                var lowEnqueue = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(ids, AiTagRunReasons.BatchUpdate, AiTagOperations.Update));
+                Assert(lowEnqueue.Success, "CG 加速批次入队");
+                await ProcessAllAcceleratedRunsAsync(fixture, worker);
+                Assert(research == 2 && visual == 2 && screening == 1 && comparison == 0,
+                    "低置信官方链接不复用，成员各自完成研究");
+                var lowSummary = fixture.Queue.GetBatchSummary(lowEnqueue.BatchId, now: DateTimeOffset.UtcNow);
+                Assert(lowSummary.SetReusedFieldCount == 0 && fixture.Queue.GetAiSetGroups(lowEnqueue.BatchId).Count == 0,
+                    $"低于 0.90 的官方 CG 链接不计复用 (reuse={lowSummary.SetReusedFieldCount}, fallback={lowSummary.SetFallbackCount})");
+                foreach (var image in fixture.Images)
+                {
+                    Assert(ActiveOpenTags(fixture.Library, image.ImageId, "official_cg_url").Any(a =>
+                            a.IsAi && a.Value == "https://publisher.test/cg/set-1"),
+                        "低置信结果只作为各图自己的研究写回");
+                }
+
+                // Even a high-confidence representative URL does not identify the other image.
+                using var tempC2 = new TempDirectory("set-cg-share");
+                var fixture2 = await CreateAcceleratedFixtureAsync(tempC2.Path, "C2", 2,
+                    AiTaggingStrategies.Smart, bindVisual: true, bindResearch: true, recheckSourceUrl: true);
+                try
+                {
+                    fixture2.Settings.AiSmartSetAcceleration = true;
+                    var screening2 = 0;
+                    var comparison2 = 0;
+                    var visual2 = 0;
+                    var research2 = 0;
+                    var handler2 = new StubHttpMessageHandler((_, body, _) =>
+                    {
+                        var prompt = ExtractPromptText(body);
+                        if (prompt.Contains("task=smart-set-screen", StringComparison.Ordinal))
+                        {
+                            screening2++;
+                            return Task.FromResult(ChatResponse(ScreeningPageJson(ExtractRequestId(body),
+                                ("game_cg", "GameCG"), ("game_cg", "GameCG"))));
+                        }
+
+                        if (prompt.Contains("task=album-", StringComparison.Ordinal))
+                        {
+                            comparison2++;
+                            return Task.FromResult(ChatResponse(GroupingPageJson(ExtractRequestId(body),
+                                new[] { 1, 2 }, "official_cg_set")));
+                        }
+
+                        if (ExtractModel(body) == "vision-model")
+                        {
+                            visual2++;
+                            return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture2.Library, (_, key) =>
+                            {
+                                var type = fixture2.Library.TagLibrary.FindType(key)!;
+                                return key switch
+                                {
+                                    "content" => ("game_cg", 0.96),
+                                    "ip" => ("GameCG Work", 0.93),
+                                    "character" => ("Hero", 0.92),
+                                    _ => (type.NoneValue.Key, 0.90)
+                                };
+                            })));
+                        }
+
+                        research2++;
+                        Assert(ExtractPromptTargets(prompt).Contains("official_cg_url"), "每张 CG 都要独立核实官方链接");
+                        return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture2.Library, (_, key) =>
+                        {
+                            var type = fixture2.Library.TagLibrary.FindType(key)!;
+                            return key switch
+                            {
+                                "official_cg_url" => ($"https://publisher.test/cg/set-{research2}", 0.95),
+                                "source_url" => ("https://social.test/post/1", 0.91),
+                                _ => (type.NoneValue.Key, 0.90)
+                            };
+                        })));
+                    });
+                    using var http2 = new HttpClient(handler2);
+                    using var worker2 = CreateAcceleratedWorker(fixture2, http2);
+                    var ids2 = fixture2.Images.Select(i => i.ImageId).ToList();
+                    var highEnqueue = await fixture2.Queue.EnqueueScopedAsync(fixture2.Settings,
+                        new AiTagOperationRequest(ids2, AiTagRunReasons.BatchUpdate, AiTagOperations.Update));
+                    Assert(highEnqueue.Success, "高置信 CG 加速批次入队");
+                    await ProcessAllAcceleratedRunsAsync(fixture2, worker2);
+                    Assert(research2 == 2 && visual2 == 2 && screening2 == 1 && comparison2 == 0,
+                        "官方页面未逐图核实时不上传套图比较页");
+                    Assert(fixture2.Images.SelectMany(image =>
+                            ActiveOpenTags(fixture2.Library, image.ImageId, "official_cg_url"))
+                        .Select(a => a.Value).Distinct().Count() == 2, "不同官方发布页不能相互覆盖");
+
+                    var highSummary = fixture2.Queue.GetBatchSummary(highEnqueue.BatchId, now: DateTimeOffset.UtcNow);
+                    Assert(highSummary.SetReusedFieldCount == 0, "高置信官方链接也不能继承");
+                    Assert(fixture2.Library.Albums.Count == 0 && fixture2.Library.AlbumCandidates.Count == 0,
+                        "CG 临时分组不创建相册集");
+                }
+                finally
+                {
+                    fixture2.Dispose();
+                }
+            }
+            finally
+            {
+                fixture.Dispose();
+            }
+        }
+
+        // D. Quick strategy ignores Smart set acceleration
+        using (var tempD = new TempDirectory("set-smart-disabled"))
+        {
+            var fixture = await CreateAcceleratedFixtureAsync(tempD.Path, "D", 2,
+                AiTaggingStrategies.Quick, bindVisual: true, bindResearch: false);
+            try
+            {
+                fixture.Settings.AiSmartSetAcceleration = true;
+                var requests = 0;
+                var handler = new StubHttpMessageHandler((_, body, _) =>
+                {
+                    requests++;
+                    var prompt = ExtractPromptText(body);
+                    Assert(!prompt.Contains("smart-set-screen", StringComparison.Ordinal) &&
+                           !prompt.Contains("task=album-", StringComparison.Ordinal),
+                        "快速策略不发送预判或比较页");
+                    return Task.FromResult(ChatResponse(BuildPromptResult(body, fixture.Library, (_, key) =>
+                        (fixture.Library.TagLibrary.FindType(key)!.NoneValue.Key, 0.9))));
+                });
+                using var http = new HttpClient(handler);
+                using var worker = CreateAcceleratedWorker(fixture, http);
+                var ids = fixture.Images.Select(i => i.ImageId).ToList();
+                var enqueue = await fixture.Queue.EnqueueScopedAsync(fixture.Settings,
+                    new AiTagOperationRequest(ids, AiTagRunReasons.BatchUpdate, AiTagOperations.Update,
+                        SetAcceleration: true));
+                Assert(enqueue.Success && enqueue.Operations.All(o => !o.SetAcceleration) &&
+                       fixture.Queue.LoadAiSetBatch(enqueue.BatchId) is null,
+                    "快速策略忽略套图加速请求");
+                await ProcessAllAcceleratedRunsAsync(fixture, worker);
+                Assert(requests == 2, "非智能策略保持逐图原有流程");
             }
             finally
             {

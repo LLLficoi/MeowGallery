@@ -102,6 +102,7 @@ public sealed partial class LibraryService
             var newOperationStatus = AiTagOperationStatuses.Applied;
             string? failureStage = null;
             string? error = null;
+            SetSharePlan sharePlan = default;
 
             if (stage.Stage == AiTagStages.Visual)
             {
@@ -112,6 +113,12 @@ public sealed partial class LibraryService
                         this, stage.ImageId, operation, stage.RequestedScope, appliedSuggestions);
                     if (researchTargets.Count > 0)
                     {
+                        if (operation.SetAcceleration)
+                        {
+                            sharePlan = PlanAiSetResearchForVisual(operation, stage, researchTargets,
+                                appliedSuggestions, now);
+                        }
+
                         if (TryParseDestination(operation.ResearchProfileId, operation.ResearchDestination,
                                 out var profileId, out var endpointHash, out var adapter, out var model))
                         {
@@ -215,6 +222,20 @@ public sealed partial class LibraryService
                 ClearUnverifiedTypeIds: clearUnverifiedTypeIds,
                 WritebackMilliseconds: 0);
             await Task.Run(() => _store.ApplyAiTagStageResult(commit), cancellationToken).ConfigureAwait(false);
+
+            if (sharePlan.Group is { } shareGroup && childStage is not null)
+            {
+                if (sharePlan.IsRepresentative)
+                {
+                    _store.UpdateAiSetGroupRepresentative(shareGroup.GroupId, stage.ImageId, childStage.RunId, now);
+                }
+                else if (sharePlan.Hold)
+                {
+                    _store.CreateAiSetPending(new AiSetPendingResearch(
+                        childStage.RunId, shareGroup.GroupId, stage.ImageId, stage.OperationId,
+                        sharePlan.SharedTypes, Held: true, now, now));
+                }
+            }
 
             if (applied.Count > 0)
             {
@@ -324,6 +345,8 @@ public sealed partial class LibraryService
                     stage.BackoffMilliseconds, stage.ValidationMilliseconds, writebackMilliseconds,
                     stage.RetryCount, stage.HttpAttempts, errorCategory, now);
             }
+
+            ReleaseAiSetWaitersAfterFailure(stage, now);
         }
         finally
         {

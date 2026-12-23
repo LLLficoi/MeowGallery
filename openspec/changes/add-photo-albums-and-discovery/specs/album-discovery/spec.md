@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Explicit and isolated discovery scope
-Discovery MUST run only on user request, independently of tag runs. All-library mode MUST snapshot every indexed ImageId in the active store regardless of filters or existing membership. Selection mode MUST snapshot exactly the distinct checked IDs, including those now hidden by filters. Only in-scope photos may be compared, decoded for discovery, submitted or suggested. Neither mode may change tag assignments, trigger tagging or consume tag jobs.
+Discovery MUST run only on user request, independently of tag runs. All-library mode MUST snapshot every indexed ImageId regardless of filters or membership. Selection mode MUST snapshot the distinct checked IDs, including hidden ones. Only unassigned in-scope photos may be suggested. Extra album references require explicit upload confirmation. Neither mode may change tags, trigger tagging or consume tag jobs.
 
 #### Scenario: All photos with an active filter
 - **WHEN** 20 of 500 indexed photos are visible and the user chooses all-library discovery
@@ -12,15 +12,15 @@ Discovery MUST run only on user request, independently of tag runs. All-library 
 
 #### Scenario: Change selection after starting
 - **WHEN** the user starts discovery on A, B and C with C hidden, then checks D next to B on disk
-- **THEN** only A, B and C are eligible, even for cross-page comparisons and cover selection
-- **AND** if fewer than two are readable no request is sent
+- **THEN** only A, B and C are eligible as new members and D cannot enter the scan through file proximity
+- **AND** a single readable new photo can be compared with authorized existing album references
 
 #### Scenario: Ordinary gallery activity
 - **WHEN** the user imports photos, runs F5 or updates AI tags
 - **THEN** no discovery or cover request starts and no existing album is regrouped
 
 ### Requirement: Multi-signal set recognition
-The harness MUST consider visual continuity, available capture context, local save sequences and active tags without requiring any tag, face, single person, outfit or directory in common. It MUST distinguish capture time from creation and modification times. A suggestion MUST have corroborated visual evidence of the same shoot. A shared label, similar clothing, filename sequence or nearby timestamp alone MUST NOT establish membership. An empty result MUST be accepted.
+The harness MUST apply content-specific album membership rules and consider visual continuity, capture context, local save sequences and active tags. It MUST distinguish capture time from creation and modification times. Portrait and cosplay suggestions MUST have corroborated evidence of the same shoot. Similar clothing, filename sequence or nearby timestamp alone MUST NOT establish membership. An empty result MUST be accepted.
 
 #### Scenario: Faceless detail in a sequence
 - **WHEN** an untagged portrait, back view and cropped prop detail share distinctive set details and sequential save names but lack EXIF
@@ -36,11 +36,12 @@ The harness MUST consider visual continuity, available capture context, local sa
 - **THEN** visual retrieval can nominate them for comparison independently of sequence or directory
 
 ### Requirement: Bounded comparison and validated AI covers
-Discovery MUST use bounded comparison pages and a finite request budget. A merged group MUST have explicit visual verification across pages, never just transitive overlap. The model MUST choose a representative, clear member for each proposed group independent of file order or face visibility. Standalone AI cover selection MUST consider all members and MUST NOT change membership.
+Discovery MUST use bounded comparison pages and a finite request budget. Cross-page comparisons MUST enforce the content rules for the entire group. Overlapping valid suggestions MUST follow consolidated incremental review. The model MUST choose a representative, clear member for each new group independent of file order or face visibility. Standalone AI cover selection MUST consider all members and MUST NOT change membership.
 
 #### Scenario: Cross-page bridge
-- **WHEN** A and B are grouped on one page and B and C on another with no further evidence
-- **THEN** the harness does not infer [A, B, C] from B alone
+- **WHEN** AB and BC are valid compatible suggestions on different pages
+- **THEN** the review presents ABC once
+- **AND** shared membership cannot bypass the common official release requirement for CG
 
 #### Scenario: Long set
 - **WHEN** the model verifies one coherent set across several pages
@@ -58,7 +59,7 @@ A response MUST match its version, request and scope. Each group MUST have at le
 - **THEN** the candidate uses the third member as its AI cover without reordering the photos
 
 ### Requirement: Review before creation
-The system MUST separate pending suggestions from albums, display proposed members, reasons, overlap and cover, and support removing mistakes, reordering, changing cover, confirming or dismissing. Confirmation MUST revalidate store, membership, current signatures and duplicates and atomically consume the suggestion and create one album. Repeated scans MUST NOT overwrite existing albums or duplicate identical pending or confirmed sets.
+The system MUST separate pending suggestions from albums. New-set review MUST show members, reasons and cover and allow removal, reordering and cover changes. Addition review MUST name the target and show only additions. Confirmation MUST recheck store, membership, signatures, target revision and duplicates, then atomically consume contributing suggestions and create or append. Repeated scans MUST NOT overwrite albums or duplicate identical sets.
 
 #### Scenario: Correct a suggestion
 - **WHEN** a user removes an unrelated image, manually chooses a cover and confirms the remaining three
@@ -68,7 +69,7 @@ The system MUST separate pending suggestions from albums, display proposed membe
 #### Scenario: Repeat recognition after manual edits
 - **WHEN** a new scan suggests the same IDs as an existing album in a different order with a different cover
 - **THEN** no duplicate suggestion appears and the existing name, order and manual cover remain intact
-- **AND** a partially overlapping suggestion is marked for review without appending any members automatically
+- **AND** verified additions require separate confirmation before appending and dismissal leaves the album untouched
 
 #### Scenario: Stale or dismissed candidate
 - **WHEN** a member is deleted or replaced before confirmation, or the suggestion is ignored

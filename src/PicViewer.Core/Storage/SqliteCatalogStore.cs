@@ -23,7 +23,7 @@ public sealed record ImageExclusion(Guid SourceId, string RelativePath, long Exc
 /// </summary>
 public sealed partial class SqliteCatalogStore
 {
-    public const int SchemaVersion = 13;
+    public const int SchemaVersion = 14;
     public const string AppVersion = "1.1.0";
 
     public string StoreRoot { get; }
@@ -98,7 +98,7 @@ public sealed partial class SqliteCatalogStore
             PRIMARY KEY(source_id, relative_path)
         );
         CREATE INDEX IF NOT EXISTS idx_exclusions_source ON exclusions(source_id);
-        """ + TagSchemaSql + AiQueueSchemaSql + AlbumSchemaSql + AiStageSchemaSql;
+        """ + TagSchemaSql + AiQueueSchemaSql + AlbumSchemaSql + AiStageSchemaSql + AiSetSchemaSql;
 
     private const string ExclusionsSchemaSql = """
         CREATE TABLE IF NOT EXISTS exclusions (
@@ -253,6 +253,7 @@ public sealed partial class SqliteCatalogStore
             research_destination TEXT,
             failure_stage TEXT,
             error TEXT,
+            set_acceleration INTEGER NOT NULL DEFAULT 0,
             created_utc_ticks INTEGER NOT NULL,
             updated_utc_ticks INTEGER NOT NULL,
             completed_utc_ticks INTEGER
@@ -345,6 +346,64 @@ public sealed partial class SqliteCatalogStore
         );
         CREATE INDEX IF NOT EXISTS idx_ai_unverified_tags_image
             ON ai_unverified_tags(image_id);
+        """;
+
+    private const string AiSetSchemaSql = """
+        CREATE TABLE IF NOT EXISTS ai_set_batches (
+            batch_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            image_ids TEXT NOT NULL DEFAULT '[]',
+            screened_json TEXT NOT NULL DEFAULT '{}',
+            screening_pages INTEGER NOT NULL DEFAULT 0,
+            comparison_pages INTEGER NOT NULL DEFAULT 0,
+            fallback_count INTEGER NOT NULL DEFAULT 0,
+            reuse_count INTEGER NOT NULL DEFAULT 0,
+            error TEXT,
+            created_utc_ticks INTEGER NOT NULL,
+            updated_utc_ticks INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_set_batches_status
+            ON ai_set_batches(status, created_utc_ticks);
+        CREATE TABLE IF NOT EXISTS ai_set_groups (
+            group_id TEXT PRIMARY KEY,
+            batch_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            members TEXT NOT NULL DEFAULT '[]',
+            evidence TEXT NOT NULL DEFAULT '[]',
+            representative_image_id TEXT,
+            representative_run_id TEXT,
+            status TEXT NOT NULL DEFAULT 'active',
+            representative_result TEXT NOT NULL DEFAULT '{}',
+            created_utc_ticks INTEGER NOT NULL,
+            updated_utc_ticks INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_set_groups_batch
+            ON ai_set_groups(batch_id);
+        CREATE TABLE IF NOT EXISTS ai_set_pending (
+            run_id TEXT PRIMARY KEY,
+            group_id TEXT NOT NULL,
+            image_id TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            shared_types TEXT NOT NULL DEFAULT '[]',
+            held INTEGER NOT NULL DEFAULT 1,
+            created_utc_ticks INTEGER NOT NULL,
+            updated_utc_ticks INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_set_pending_group
+            ON ai_set_pending(group_id);
+        CREATE TABLE IF NOT EXISTS ai_set_reuse (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            batch_id TEXT NOT NULL,
+            group_id TEXT NOT NULL,
+            image_id TEXT NOT NULL,
+            type_key TEXT NOT NULL,
+            source_image_id TEXT NOT NULL,
+            source_kind TEXT NOT NULL,
+            confidence REAL,
+            created_utc_ticks INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_set_reuse_batch
+            ON ai_set_reuse(batch_id);
         """;
 
     private const string ImageColumns =
@@ -1959,6 +2018,18 @@ public sealed partial class SqliteCatalogStore
             {
                 connection.ExecuteNonQuery("ALTER TABLE album_candidates ADD COLUMN target_album_id TEXT");
                 connection.ExecuteNonQuery("ALTER TABLE album_candidates ADD COLUMN target_revision INTEGER");
+            }
+
+            if (userVersion < 14)
+            {
+                if (connection.ExecuteScalarInt64(
+                        "SELECT COUNT(*) FROM pragma_table_info('ai_tag_operations') WHERE name = 'set_acceleration'") == 0)
+                {
+                    connection.ExecuteNonQuery(
+                        "ALTER TABLE ai_tag_operations ADD COLUMN set_acceleration INTEGER NOT NULL DEFAULT 0");
+                }
+
+                connection.Execute(AiSetSchemaSql);
             }
 
             connection.ExecuteNonQuery("UPDATE meta SET value = ? WHERE key = 'schema_version'",

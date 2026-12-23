@@ -48,6 +48,8 @@ public sealed class AppSettings
     public bool AiSmartRecheckCoser { get; set; }
     public bool AiSmartRecheckSourcePlatform { get; set; }
     public bool AiSmartRecheckSourceUrl { get; set; }
+    /// <summary>Optional Smart batch set-based research reuse. Default off; explicit opt-in only.</summary>
+    public bool AiSmartSetAcceleration { get; set; }
     /// <summary>Built-in API global concurrency ceiling (1..8, default 4).</summary>
     public int AiMaxConcurrency { get; set; } = 4;
 
@@ -316,7 +318,8 @@ public sealed partial class SettingsStore
         bool recheckCoser,
         bool recheckSourcePlatform,
         bool recheckSourceUrl,
-        int maxConcurrency)
+        int maxConcurrency,
+        bool? setAcceleration = null)
     {
         var previous = (
             Strategy: settings.AiTaggingStrategy,
@@ -325,6 +328,7 @@ public sealed partial class SettingsStore
             Coser: settings.AiSmartRecheckCoser,
             Platform: settings.AiSmartRecheckSourcePlatform,
             Url: settings.AiSmartRecheckSourceUrl,
+            SetAcceleration: settings.AiSmartSetAcceleration,
             Concurrency: settings.AiMaxConcurrency);
         settings.AiTaggingStrategy = AiTaggingStrategies.Normalize(strategy);
         settings.AiVisualProfileId = string.IsNullOrWhiteSpace(visualProfileId) ? null : visualProfileId.Trim();
@@ -332,6 +336,10 @@ public sealed partial class SettingsStore
         settings.AiSmartRecheckCoser = recheckCoser;
         settings.AiSmartRecheckSourcePlatform = recheckSourcePlatform;
         settings.AiSmartRecheckSourceUrl = recheckSourceUrl;
+        if (setAcceleration.HasValue)
+        {
+            settings.AiSmartSetAcceleration = setAcceleration.Value;
+        }
         settings.AiMaxConcurrency = Math.Clamp(maxConcurrency, 1, 8);
         AiTaggingStrategyRules.NormalizeSettings(settings);
         var error = AiTaggingStrategyRules.ValidateSettings(settings);
@@ -360,6 +368,7 @@ public sealed partial class SettingsStore
             settings.AiSmartRecheckCoser = previous.Coser;
             settings.AiSmartRecheckSourcePlatform = previous.Platform;
             settings.AiSmartRecheckSourceUrl = previous.Url;
+            settings.AiSmartSetAcceleration = previous.SetAcceleration;
             settings.AiMaxConcurrency = previous.Concurrency;
         }
     }

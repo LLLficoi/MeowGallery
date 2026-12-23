@@ -46,6 +46,8 @@ public sealed partial class AiTagQueueService : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         EnsureDirectories();
+        _setPrepClaims.Clear();
+        _library.Store.ResetPreparingAiSetBatches(DateTimeOffset.UtcNow.UtcTicks);
         await ReconcilePendingStagesAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -81,6 +83,9 @@ public sealed partial class AiTagQueueService : IDisposable
             .Select(row => row.OperationId!.Value).Distinct().ToList();
         foreach (var operationId in operations)
         {
+            _library.Store.FallbackAiSetGroupsForImage(
+                _library.Store.LoadAiTagOperations(operationId: operationId).SingleOrDefault()?.ImageId ?? Guid.Empty, now);
+            _library.Store.ClearAiSetPendingForOperation(operationId, now);
             _library.Store.SupersedeAiTagOperation(operationId, AiTagOperationStatuses.Superseded,
                 "已被同一图片的新 AI 标签操作取代。", now);
         }

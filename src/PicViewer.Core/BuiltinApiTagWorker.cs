@@ -38,9 +38,12 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
     private readonly AiLocalStateStore _localState;
     private readonly TaggingHarness _harness;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private readonly HttpClient? _httpClient;
+    private readonly int _maxRateLimitRetries;
     private readonly string _engineSelection;
     private readonly int _configuredConcurrency;
     private readonly bool _deepStrategy;
+    private readonly bool _smartStrategy;
     private readonly Dictionary<string, ConnectionRuntime> _runtimes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ThrottleState> _throttles = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _throttleSync = new();
@@ -64,6 +67,8 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
         _credentialStore = credentialStore ?? new WindowsCredentialStore();
         _localState = localStateStore ?? new AiLocalStateStore();
         _delay = delay ?? Task.Delay;
+        _httpClient = httpClient;
+        _maxRateLimitRetries = maxRateLimitRetries;
         _engineSelection = (settings.AiTaggingEngine ?? string.Empty).Trim();
         _harness = new TaggingHarness(library, httpClient, delay, maxRateLimitRetries);
         _configuredConcurrency = Math.Clamp(settings.AiMaxConcurrency <= 0 ? 4 : settings.AiMaxConcurrency, 1, 8);
@@ -83,6 +88,7 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
         AiTaggingStrategyRules.NormalizeSettings(settings);
         var selectedBindings = AiTaggingStrategyRules.ResolveBindings(settings);
         _deepStrategy = selectedBindings.Strategy == AiTaggingStrategies.Deep;
+        _smartStrategy = selectedBindings.Strategy == AiTaggingStrategies.Smart;
         _configurationError = AiTaggingStrategyRules.ValidateSettings(settings);
         if (_configurationError is not null)
         {
@@ -351,22 +357,83 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
             return null;
         }
 
-        RefreshAllConnections();
-        var policies = BuildPolicies();
-        if (policies.Count == 0)
+        while (true)
         {
-            return null;
+            cancellationToken.ThrowIfCancellationRequested();
+            RefreshAllConnections();
+            var policies = BuildPolicies();
+            if (policies.Count == 0)
+            {
+                return null;
+            }
+
+            // A blocked preparation must not mask unrelated, runnable stages.
+            var claimed = await _queue.ClaimNextStageAsync(policies, requireBound: true, cancellationToken)
+                .ConfigureAwait(false);
+            if (claimed is not null)
+            {
+                _claimedStages[claimed.Run.RunId] = claimed;
+                return claimed.Run;
+            }
+
+            var visual = policies.FirstOrDefault(p => p.Binding.Mode == AiTagModes.Visual &&
+                !p.VisualRefreshOnly && !p.Paused && !IsCoolingDown(p.Binding));
+            if (!_smartStrategy || visual is null)
+                return null;
+
+            var preparation = await _queue.TryClaimNextSetBatchAsync(visual, cancellationToken).ConfigureAwait(false);
+            if (preparation is null)
+                return null;
+
+            var runtime = _runtimes.Values.Single(r => r.Binding == visual.Binding);
+            await PrepareSetBatchAsync(preparation, runtime, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task PrepareSetBatchAsync(AiSetPreparationWork preparation, ConnectionRuntime runtime,
+        CancellationToken cancellationToken)
+    {
+        var batchId = preparation.Batch.BatchId;
+        var key = runtime.Credential?.ApiKey;
+        bool CanSend()
+        {
+            RefreshRuntime(runtime);
+            return runtime.IsUsable && runtime.Credential?.ApiKey == key &&
+                   !IsCoolingDown(runtime.Binding);
         }
 
-        var claimed = await _queue.ClaimNextStageAsync(policies, requireBound: true, cancellationToken)
-            .ConfigureAwait(false);
-        if (claimed is null)
+        try
         {
-            return null;
-        }
+            if (string.IsNullOrEmpty(key) || !CanSend())
+                throw new AiSubmissionStoppedException("画面连接已暂停或凭据已变化。");
 
-        _claimedStages[claimed.Run.RunId] = claimed;
-        return claimed.Run;
+            using var helper = new SmartSetPreparation(_library, _queue, _httpClient, _delay,
+                maxRetries: _maxRateLimitRetries);
+            var groups = await helper.PrepareAsync(preparation, runtime.Profile, key, CanSend, cancellationToken)
+                .ConfigureAwait(false);
+            await _queue.CompleteAiSetBatchAsync(batchId, false, null, groups).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await _queue.CompleteAiSetBatchAsync(batchId, true, "准备已中断，保留逐图任务。",
+                Array.Empty<AiSetPreparedGroup>()).ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception ex) when (ex is AiRequestException or AiSubmissionStoppedException or
+                                    InvalidDataException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            if (ex is AiRequestException { Category: AiErrorCategory.Authentication })
+                PauseForAuthentication(runtime);
+            if (ex is AiRequestException { Category: AiErrorCategory.RateLimited } limit)
+                RecordRateLimit(runtime.Binding, limit.RetryAfter ?? TimeSpan.FromSeconds(2));
+
+            await _queue.CompleteAiSetBatchAsync(batchId, true, "套图准备已停止，保留逐图任务。",
+                Array.Empty<AiSetPreparedGroup>()).ConfigureAwait(false);
+        }
+        finally
+        {
+            await _queue.ReleaseAiSetBatchClaimAsync(batchId).ConfigureAwait(false);
+        }
     }
 
     public async Task<AiTagWorkerOutcome> ProcessRunAsync(AiTagRun run, CancellationToken cancellationToken = default)
@@ -720,6 +787,16 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
             {
                 throttle.SuccessStreak = 0;
             }
+        }
+    }
+
+    private bool IsCoolingDown(AiExecutionBinding binding)
+    {
+        var key = DestinationKey(binding);
+        lock (_throttleSync)
+        {
+            return _throttles.TryGetValue(key, out var throttle) &&
+                   throttle.CooldownUntil is { } until && until > DateTimeOffset.UtcNow;
         }
     }
 

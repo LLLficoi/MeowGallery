@@ -195,6 +195,15 @@ public sealed partial class AiTagQueueService
 
             var now = DateTimeOffset.UtcNow.UtcTicks;
             var targetSet = plans.Select(p => p.Record.ImageId).ToHashSet();
+            var accelerateSets = strategy == AiTaggingStrategies.Smart &&
+                                 request.OperationKind is AiTagOperations.Update or AiTagOperations.FillMissing &&
+                                 plans.Count(p => p.FirstStage == AiTagStages.Visual) >= 2 &&
+                                 (request.SetAcceleration ?? settings.AiSmartSetAcceleration);
+            if (accelerateSets)
+            {
+                _library.Store.CreateAiSetBatch(batchId, plans.Where(p => p.FirstStage == AiTagStages.Visual).Select(p => p.Record.ImageId).ToList(), now);
+            }
+
             var (supersededOps, supersededRuns) = SupersedeOverlappingRunsLocked(targetSet, now);
 
             var created = new List<AiTagOperation>();
@@ -223,7 +232,10 @@ public sealed partial class AiTagQueueService
                     null,
                     now,
                     now,
-                    null);
+                    null)
+                {
+                    SetAcceleration = accelerateSets && firstStage == AiTagStages.Visual
+                };
                 var binding = firstStage == AiTagStages.Visual ? bindings.Visual : bindings.Research;
                 if (binding is null)
                 {
@@ -349,6 +361,7 @@ public sealed partial class AiTagQueueService
         try
         {
             EnsureDirectories();
+            _library.Store.ReleaseOrphanedSetWaiters();
             var materialized = 0;
             var queuedRuns = _library.Store.LoadAiTagRuns(queuedOnly: true).ToList();
             foreach (var run in queuedRuns)
@@ -382,6 +395,9 @@ public sealed partial class AiTagQueueService
                     ArchiveRunFiles(run.RunId, SupersededDirectory);
                     continue;
                 }
+
+                if (_library.Store.IsAiSetResearchHeld(run.RunId))
+                    continue;
 
                 if (File.Exists(GetInboxPath(run.RunId)))
                 {
@@ -460,6 +476,17 @@ public sealed partial class AiTagQueueService
             return;
         }
 
+        if (_library.Store.IsAiSetResearchHeld(childRunId))
+        {
+            return;
+        }
+
+        var childRun = _library.Store.LoadAiTagRuns(id: childRunId).SingleOrDefault();
+        if (childRun is null || childRun.Status != AiTagRunStatuses.Queued)
+        {
+            return;
+        }
+
         var stage = _library.Store.LoadAiTagStageRecord(childRunId);
         if (stage is null)
         {
@@ -518,9 +545,14 @@ public sealed partial class AiTagQueueService
 
             var allStageRecords = _library.Store.LoadAiTagStageRecords(queuedOnly: true);
             var stageByRun = allStageRecords.ToDictionary(s => s.RunId);
+            var heldSetResearchRuns = _library.Store.LoadHeldAiSetResearchRuns();
+            if (heldSetResearchRuns.Count > 0 && _library.Store.ReleaseOrphanedSetWaiters())
+                heldSetResearchRuns = _library.Store.LoadHeldAiSetResearchRuns();
+            var preparingSetBatches = _library.Store.LoadPendingAiSetBatches()
+                .Select(b => b.BatchId).ToHashSet();
             Dictionary<Guid, AiTagOperation>? operationByOperationId = null;
             var pendingVisual = queuedRuns.Any(r =>
-                stageByRun.TryGetValue(r.RunId, out var s) && s.Stage == AiTagStages.Visual &&
+                stageByRun.TryGetValue(r.RunId, out var s) && s.Stage == AiTagStages.Visual && !preparingSetBatches.Contains(s.BatchId) &&
                 !File.Exists(GetInboxPath(r.RunId)) &&
                 policies.Any(p => !p.Paused && (p.CooldownUntil is null || p.CooldownUntil <= now) &&
                     (!p.VisualRefreshOnly || s.OperationKind == AiTagOperations.VisualRefresh) &&
@@ -553,6 +585,25 @@ public sealed partial class AiTagQueueService
             else if (pendingResearch)
             {
                 preferredStage = AiTagStages.Research;
+            }
+
+            // The comparison model orders each group with the clearest member first.
+            // Prefer that visual stage within its own batch, without waiting for it to succeed.
+            var acceleratedVisuals = Enumerable.Range(0, queuedRuns.Count)
+                .Where(i => stageByRun.TryGetValue(queuedRuns[i].RunId, out var s) &&
+                    s.Stage == AiTagStages.Visual && !preparingSetBatches.Contains(s.BatchId) &&
+                    FindOperation(s)?.SetAcceleration == true)
+                .GroupBy(i => stageByRun[queuedRuns[i].RunId].BatchId);
+            foreach (var batch in acceleratedVisuals)
+            {
+                var preferred = _library.Store.LoadAiSetGroups(batch.Key)
+                    .Where(g => g.Status == AiSetGroupStatuses.Active && g.RepresentativeImageId is null)
+                    .Select(g => g.Members.FirstOrDefault()).ToHashSet();
+                if (preferred.Count == 0) continue;
+                var ordered = batch.Select(i => queuedRuns[i])
+                    .OrderByDescending(r => preferred.Contains(stageByRun[r.RunId].ImageId)).ToArray();
+                var next = 0;
+                foreach (var index in batch) queuedRuns[index] = ordered[next++];
             }
 
             if (preferredStage is not null)
@@ -601,7 +652,7 @@ public sealed partial class AiTagQueueService
             var researchLimit = policies.Count == 0 ? 2 : Math.Clamp(policies[0].ResearchLimit <= 0 ? 2 : policies[0].ResearchLimit, 1, globalLimit);
             // Reserve capacity while visual work is eligible, then let research fill idle slots.
             if (pendingVisual) researchLimit = Math.Min(2, researchLimit);
-            if (ActiveCount() >= globalLimit)
+            if (ActiveCount() + _setPrepClaims.Count >= globalLimit)
             {
                 return null;
             }
@@ -676,6 +727,18 @@ public sealed partial class AiTagQueueService
                     continue;
                 }
 
+                // Accelerated Smart stages wait until batch preparation (screening/comparison)
+                // finishes or falls back; held shared-research members do not occupy a slot.
+                if (operation.SetAcceleration && preparingSetBatches.Contains(operation.BatchId))
+                {
+                    continue;
+                }
+
+                if (stage.Stage == AiTagStages.Research && heldSetResearchRuns.Contains(run.RunId))
+                {
+                    continue;
+                }
+
                 var policyForStage = policies.FirstOrDefault(p => p.Binding.Matches(stage, operation));
                 if (policyForStage is null || policyForStage.Paused ||
                     (policyForStage.VisualRefreshOnly && stage.OperationKind != AiTagOperations.VisualRefresh) ||
@@ -690,7 +753,8 @@ public sealed partial class AiTagQueueService
                 }
 
                 var stageKey = policyForStage.Binding.EndpointHash + "|" + policyForStage.Binding.ProfileId;
-                if (ActiveForBinding(stageKey) >= Math.Max(1, policyForStage.EffectiveLimit))
+                if (ActiveForBinding(stageKey) + (stage.Stage == AiTagStages.Visual ? _setPrepClaims.Count : 0)
+                    >= Math.Max(1, policyForStage.EffectiveLimit))
                 {
                     continue;
                 }
@@ -1581,7 +1645,7 @@ public sealed partial class AiTagQueueService
             else
             {
                 var visualParallel = Math.Max(1, Math.Clamp(concurrency <= 0 ? 4 : concurrency, 1, 8));
-                var researchParallel = Math.Min(2, visualParallel);
+                var researchParallel = remainingVisual > 0 ? Math.Min(2, visualParallel) : visualParallel;
                 var visualSeconds = remainingVisual > 0
                     ? visualAvg!.Value.TotalSeconds * remainingVisual / visualParallel
                     : 0;
@@ -1592,6 +1656,7 @@ public sealed partial class AiTagQueueService
             }
         }
 
+        var setBatch = batchId.HasValue ? _library.Store.LoadAiSetBatch(batchId.Value) : null;
         return new AiTagBatchSummary(
             operations.Count,
             queued,
@@ -1605,14 +1670,21 @@ public sealed partial class AiTagQueueService
             completed,
             visualRequestCount,
             researchRequestCount,
-            retryCount,
+            retryCount + (setBatch?.PreparationRetries ?? 0),
             throughput,
             successRate,
             estimate,
             estimateUnavailable,
             allPaused,
             "仅含已确定任务；不包含未勾选或被人工保护的字段。",
-            durations);
+            durations)
+        {
+            SetAccelerationEnabled = setBatch is not null,
+            SetScreeningRequestCount = setBatch?.ScreeningPages ?? 0,
+            SetComparisonRequestCount = setBatch?.ComparisonPages ?? 0,
+            SetReusedFieldCount = setBatch?.ReuseCount ?? 0,
+            SetFallbackCount = setBatch?.FallbackCount ?? 0
+        };
     }
 
     private static TimeSpan? AverageStageDuration(
@@ -1667,9 +1739,35 @@ public sealed partial class AiTagQueueService
         writebackWatch.Stop();
         _library.Store.UpdateAiTagStageWriteback(stage.RunId, writebackWatch.ElapsedMilliseconds,
             DateTimeOffset.UtcNow.UtcTicks);
-        if (outcome is not null && outcome.Plan is not null && outcome.Plan.ChildRunId is not null)
+        if (outcome is not null)
         {
-            await MaterializeChildOutboxLockedAsync(outcome.Operation, outcome.Plan).ConfigureAwait(false);
+            if (outcome.Plan is not null && stage.Stage == AiTagStages.Research &&
+                _library.Store.LoadAiTagOperations(operationId: stage.OperationId).SingleOrDefault() is { SetAcceleration: true })
+            {
+                await _library.ProcessAiSetReuseAfterResearchAsync(stage, outcome.AppliedSuggestions, cancellationToken)
+                    .ConfigureAwait(false);
+                NotifyWorkAvailable();
+            }
+
+            if (outcome.Plan?.ChildRunId is { } childRunId && outcome.Plan is not null)
+            {
+                if (_library.Store.IsAiSetResearchHeld(childRunId))
+                {
+                    // A representative result may already be available (for example a later
+                    // member finishes visual after the representative completed).
+                    await _library.ProcessAiSetReuseForPendingMemberAsync(stage.BatchId, stage.ImageId, childRunId,
+                        cancellationToken).ConfigureAwait(false);
+                    if (!_library.Store.IsAiSetResearchHeld(childRunId))
+                    {
+                        await MaterializeChildOutboxLockedAsync(outcome.Operation, outcome.Plan).ConfigureAwait(false);
+                        NotifyWorkAvailable();
+                    }
+                }
+                else
+                {
+                    await MaterializeChildOutboxLockedAsync(outcome.Operation, outcome.Plan).ConfigureAwait(false);
+                }
+            }
         }
 
         return outcome;

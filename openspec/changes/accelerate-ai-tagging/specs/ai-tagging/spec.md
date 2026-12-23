@@ -62,7 +62,7 @@ Upgrades MUST preserve the active adapter, endpoint, reasoning settings and auto
 - **THEN** the tagging worker leaves A's backlog queued and sends no request to A
 
 ### Requirement: Scoped tagging actions
-Single and batch actions MUST offer strategy refresh, fill missing, visual refresh and source research. Visual scope includes closed types and open ip and character only. Source scope includes open coser, source_platform and source_url only. Explicit visual or source refresh MUST run just that stage. All actions MUST skip active manual types and empty stages.
+Single and batch actions MUST offer strategy refresh, fill missing, visual refresh and source research. Visual scope includes closed types and open ip and character only. Source scope includes open coser, source_platform, source_url and official_cg_url only. Explicit visual or source refresh MUST run just that stage. All actions MUST skip active manual types and empty stages.
 
 #### Scenario: No eligible types
 - **WHEN** all requested types have active manual values including none
@@ -107,7 +107,8 @@ Smart MUST commit visual tags through the inbox before research, immediately ena
 
 #### Scenario: Only source work remains
 - **WHEN** all visual fields are current during fill and the opted-in source URL is missing
-- **THEN** only a source_url research request is made
+- **THEN** only source_url is requested for a non-CG image
+- **AND** for game CG the same option also permits a missing or expired official_cg_url within scope
 
 ### Requirement: Smart identity rechecks
 Smart MUST recheck a newly generated ip or character positive set with minimum confidence below 0.75, or a newly generated none when its counterpart has a valid positive. Inconclusive research MUST preserve positive visual identification and mark it unverified.
@@ -135,11 +136,12 @@ Research failure MUST leave committed visual tags usable. A retry MUST repeat on
 - **AND** no visual request is repeated and no empty request is sent
 
 ### Requirement: Bounded concurrent API processing
-The built-in scheduler MUST enforce an integer limit of 1 to 8, default 4, with at most two research requests within that limit. Claiming MUST be exclusive and ready stages MUST progress without starvation. Encoding and HTTP MUST NOT hold the queue write lock. Inbox validation and atomic application MUST remain serialized. Replacement MUST wait for the previous host to stop and drain.
+The built-in scheduler MUST enforce an integer limit of 1 to 8, default 4. Research MUST respect the Research batch capacity requirement. Claiming MUST be exclusive and ready stages MUST progress without starvation. Encoding and HTTP MUST NOT hold the queue write lock. Inbox validation and atomic application MUST remain serialized. Replacement MUST wait for the previous host to stop and drain.
 
 #### Scenario: Saturated research
 - **WHEN** two research calls are blocked at global limit four and multiple visual jobs are ready
 - **THEN** two visual requests can progress, no third research request starts and no run is claimed twice
+- **AND** once no eligible visual work remains, research may use all four slots subject to backoff
 
 ### Requirement: Invalidate obsolete operations
 Cancellation, supersession, deletion, changed file signatures or library invalidation MUST prevent obsolete submissions, retries and writes. A new same-image operation with work MUST supersede the prior operation. A derived stage MUST NOT supersede its own parent.

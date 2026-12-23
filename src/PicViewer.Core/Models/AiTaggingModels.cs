@@ -97,7 +97,11 @@ public sealed record AiTagOperation(
     string? Error,
     long CreatedUtcTicks,
     long UpdatedUtcTicks,
-    long? CompletedUtcTicks);
+    long? CompletedUtcTicks)
+{
+    /// <summary>Explicit opt-in for temporary set grouping inside a Smart batch.</summary>
+    public bool SetAcceleration { get; init; }
+}
 
 public sealed record AiTagStageRecord(
     Guid RunId,
@@ -212,7 +216,14 @@ public sealed record AiTagBatchSummary(
     bool EstimateUnavailable,
     bool AllPaused,
     string EstimateNote,
-    IReadOnlyDictionary<string, AiTagStageMetrics> StageDurations);
+    IReadOnlyDictionary<string, AiTagStageMetrics> StageDurations)
+{
+    public int SetScreeningRequestCount { get; init; }
+    public int SetComparisonRequestCount { get; init; }
+    public int SetReusedFieldCount { get; init; }
+    public int SetFallbackCount { get; init; }
+    public bool SetAccelerationEnabled { get; init; }
+}
 
 public sealed record AiTaggingStrategyDraft(
     string Strategy,
@@ -222,13 +233,15 @@ public sealed record AiTaggingStrategyDraft(
     bool RecheckSourcePlatform,
     bool RecheckSourceUrl,
     int MaxConcurrency,
-    string Disclosure);
+    string Disclosure,
+    bool SetAcceleration = false);
 
 public sealed record AiTagOperationRequest(
     IReadOnlyList<Guid> ImageIds,
     string Reason,
     string OperationKind,
-    string? BatchId = null);
+    string? BatchId = null,
+    bool? SetAcceleration = null);
 
 public sealed record AiTagEnqueueFailure(string? Error);
 

@@ -62,8 +62,9 @@ public sealed partial class SqliteCatalogStore
                 operation_id, batch_id, image_id, reason, kind, strategy, status, max_target_types,
                 smart_recheck_coser, smart_recheck_source_platform, smart_recheck_source_url,
                 visual_profile_id, visual_destination, research_profile_id, research_destination,
-                failure_stage, error, created_utc_ticks, updated_utc_ticks, completed_utc_ticks)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                failure_stage, error, set_acceleration, created_utc_ticks, updated_utc_ticks,
+                completed_utc_ticks)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """);
         command.BindAll(
             operation.OperationId.ToString("N"), operation.BatchId.ToString("N"),
@@ -73,7 +74,7 @@ public sealed partial class SqliteCatalogStore
             operation.SmartRecheckSourceUrl ? 1 : 0,
             operation.VisualProfileId, operation.VisualDestination,
             operation.ResearchProfileId, operation.ResearchDestination,
-            operation.FailureStage, operation.Error,
+            operation.FailureStage, operation.Error, operation.SetAcceleration ? 1 : 0,
             operation.CreatedUtcTicks, operation.UpdatedUtcTicks, operation.CompletedUtcTicks);
         command.Step();
     }
@@ -298,7 +299,8 @@ public sealed partial class SqliteCatalogStore
                 SELECT operation_id, batch_id, image_id, reason, kind, strategy, status, max_target_types,
                        smart_recheck_coser, smart_recheck_source_platform, smart_recheck_source_url,
                        visual_profile_id, visual_destination, research_profile_id, research_destination,
-                       failure_stage, error, created_utc_ticks, updated_utc_ticks, completed_utc_ticks
+                       failure_stage, error, created_utc_ticks, updated_utc_ticks, completed_utc_ticks,
+                       set_acceleration
                 FROM ai_tag_operations o WHERE 1=1
                 """;
             var args = new List<object?>();
@@ -367,7 +369,10 @@ public sealed partial class SqliteCatalogStore
             command.GetString(16),
             command.GetInt64(17),
             command.GetInt64(18),
-            command.GetNullableInt64(19));
+            command.GetNullableInt64(19))
+        {
+            SetAcceleration = command.GetInt64(20) != 0
+        };
     }
 
     public IReadOnlyList<AiTagStageRecord> LoadAiTagStageRecords(Guid? operationId = null, Guid? batchId = null, bool queuedOnly = false)

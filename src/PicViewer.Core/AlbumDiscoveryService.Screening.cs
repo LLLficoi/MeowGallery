@@ -12,7 +12,7 @@ public sealed partial class AlbumDiscoveryService
 {
     private static readonly Regex TrailingDigitsRegex = new(@"^(.*?)(\d+)$", RegexOptions.Compiled);
 
-    private static LocalFeature ExtractFeature(ImageRecord record, AlbumSignals signals)
+    internal static LocalFeature ExtractFeature(ImageRecord record, AlbumSignals signals)
     {
         try
         {
@@ -137,7 +137,7 @@ public sealed partial class AlbumDiscoveryService
         }
     }
 
-    private Dictionary<Guid, Dictionary<Guid, NeighborLink>> BuildLinks(
+    internal Dictionary<Guid, Dictionary<Guid, NeighborLink>> BuildLinks(
         IReadOnlyList<ImageRecord> records,
         Dictionary<Guid, LocalFeature> features,
         IReadOnlyList<Guid> readableIds,
@@ -570,7 +570,7 @@ public sealed partial class AlbumDiscoveryService
         return 0.65 * colorDistance + 0.35 * hashDistance;
     }
 
-    private static List<PlannedPage> PlanPages(
+    internal static List<PlannedPage> PlanPages(
         IReadOnlyList<ImageRecord> records,
         Dictionary<Guid, LocalFeature> features,
         IReadOnlyList<Guid> readableIds,

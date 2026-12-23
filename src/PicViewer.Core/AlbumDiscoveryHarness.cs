@@ -32,13 +32,15 @@ public sealed class AlbumDiscoveryHarness : IDisposable
         string apiKey,
         AlbumGroupingPageRequest request,
         CancellationToken cancellationToken = default,
-        Func<CancellationToken, Task>? beforeAttempt = null)
+        Func<CancellationToken, Task>? beforeAttempt = null,
+        bool includeThinking = true)
     {
         ValidateProfileAndKey(profile, apiKey);
         ValidateRequestSlots(request.Slots, request.RequestId);
         var jpeg = BuildContactSheetJpeg(request.Slots);
         var prompt = BuildGroupingPrompt(request);
-        var responseBody = await SendAsync(profile, apiKey, prompt, jpeg, cancellationToken, beforeAttempt)
+        var responseBody = await SendAsync(profile, apiKey, prompt, jpeg, cancellationToken, beforeAttempt,
+                includeThinking)
             .ConfigureAwait(false);
         var content = AiAdapterRegistry.ExtractCompletionContent(responseBody);
         string json;
@@ -101,7 +103,8 @@ public sealed class AlbumDiscoveryHarness : IDisposable
         string prompt,
         byte[] jpeg,
         CancellationToken cancellationToken,
-        Func<CancellationToken, Task>? beforeAttempt)
+        Func<CancellationToken, Task>? beforeAttempt,
+        bool includeThinking = true)
     {
         var adapter = AiAdapterRegistry.Create(profile.Adapter);
         if (!string.Equals(adapter.SupportedMode, profile.Mode, StringComparison.OrdinalIgnoreCase))
@@ -111,7 +114,7 @@ public sealed class AlbumDiscoveryHarness : IDisposable
         }
 
         var dataUrl = AiImageEncoder.ToDataUrl(jpeg);
-        var requestJson = BuildDedicatedRequestJson(profile, prompt, dataUrl);
+        var requestJson = BuildDedicatedRequestJson(profile, prompt, dataUrl, includeThinking);
         return await _transport.SendChatCompletionsAsync(
                 profile, apiKey, requestJson, cancellationToken,
                 allowRateLimitRetries: true, beforeAttempt: beforeAttempt)
@@ -125,7 +128,8 @@ public sealed class AlbumDiscoveryHarness : IDisposable
     internal static string BuildDedicatedRequestJson(
         AiConnectionProfile profile,
         string prompt,
-        string imageDataUrl)
+        string imageDataUrl,
+        bool includeThinking = true)
     {
         var payload = new Dictionary<string, object?>
         {
@@ -144,7 +148,8 @@ public sealed class AlbumDiscoveryHarness : IDisposable
             },
             ["stream"] = false
         };
-        if (string.Equals(profile.Adapter, AiAdapters.DeepSeekResearch, StringComparison.OrdinalIgnoreCase))
+        if (includeThinking &&
+            string.Equals(profile.Adapter, AiAdapters.DeepSeekResearch, StringComparison.OrdinalIgnoreCase))
         {
             var effort = string.IsNullOrWhiteSpace(profile.ReasoningEffort)
                 ? "high"

@@ -9,7 +9,7 @@ public sealed partial class AlbumDiscoveryService
     private const double MinimumEdgeAlignment = 0.78;
     private const double MaximumAspectRatioChange = 1.06;
 
-    private Dictionary<Guid, AlbumSignals> ReadSignals(IEnumerable<Guid> ids)
+    internal Dictionary<Guid, AlbumSignals> ReadSignals(IEnumerable<Guid> ids)
     {
         var signals = ids.ToDictionary(id => id, _ => new AlbumSignals());
         var library = _library.TagLibrary;
@@ -80,8 +80,8 @@ public sealed partial class AlbumDiscoveryService
 
     // Apply to complete groups, including the union after verification. Pairwise aliases
     // or shared neighbours do not prove there is one title/release for the entire set.
-    private static bool SupportsGroup(IReadOnlyList<Guid> ids, string kind,
-        Dictionary<Guid, LocalFeature> features, Dictionary<Guid, AlbumSignals>? current = null)
+    internal static bool SupportsGroup(IReadOnlyList<Guid> ids, string kind,
+        Dictionary<Guid, LocalFeature> features, Dictionary<Guid, AlbumSignals>? current = null, bool requireSameWork = false)
     {
         HashSet<string>? common = null;
         for (var i = 0; i < ids.Count; i++)
@@ -95,7 +95,7 @@ public sealed partial class AlbumDiscoveryService
                     if (!SameComposition(feature, features[ids[j]])) return false;
             }
 
-            if (kind is SameGame or SameComic or OfficialCg)
+            if (requireSameWork || kind is SameGame or SameComic or OfficialCg)
             {
                 var values = kind == OfficialCg ? image.Releases : image.Titles;
                 if (kind != OfficialCg && values.Count == 0) continue;

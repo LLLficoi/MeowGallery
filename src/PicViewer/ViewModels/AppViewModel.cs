@@ -302,6 +302,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             AiSmartRecheckCoser = _settings.AiSmartRecheckCoser,
             AiSmartRecheckSourcePlatform = _settings.AiSmartRecheckSourcePlatform,
             AiSmartRecheckSourceUrl = _settings.AiSmartRecheckSourceUrl,
+            AiSmartSetAcceleration = _settings.AiSmartSetAcceleration,
             AiMaxConcurrency = _settings.AiMaxConcurrency,
             AiMigrationPending = _settings.AiMigrationPending,
             AiMigrationNeedsCustomEndpointConfirmation = _settings.AiMigrationNeedsCustomEndpointConfirmation,
@@ -2486,6 +2487,10 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                     (summary.ResearchFailedCount > 0 ? $"（画面已保存/研究失败 {summary.ResearchFailedCount}）" : string.Empty) +
                     $" · 完成 {summary.CompletedCount}";
                 status += $" · 画面请求 {summary.VisualRequestCount} · 研究请求 {summary.ResearchRequestCount} · 重试 {summary.RetryCount}";
+                if (summary.SetAccelerationEnabled)
+                {
+                    status += $" · 套图预判 {summary.SetScreeningRequestCount} · 套图比较 {summary.SetComparisonRequestCount} · 复用字段 {summary.SetReusedFieldCount} · 套图回退 {summary.SetFallbackCount}";
+                }
             }
 
             if (pausedCount > 0 && builtin is not null)
@@ -2780,7 +2785,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             _settings.AiSmartRecheckSourcePlatform,
             _settings.AiSmartRecheckSourceUrl,
             Math.Clamp(_settings.AiMaxConcurrency <= 0 ? 4 : _settings.AiMaxConcurrency, 1, 8),
-            AiTaggingStrategyRules.BuildDisclosure(_settings));
+            AiTaggingStrategyRules.BuildDisclosure(_settings),
+            _settings.AiSmartSetAcceleration);
     }
 
     public async Task<AiOperationResult> SaveAiTaggingStrategyAsync(
@@ -2790,7 +2796,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         bool recheckCoser,
         bool recheckSourcePlatform,
         bool recheckSourceUrl,
-        int maxConcurrency)
+        int maxConcurrency,
+        bool? setAcceleration = null)
     {
         await _aiLifecycleGate.WaitAsync().ConfigureAwait(true);
         try
@@ -2801,7 +2808,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             }
 
             var result = _settingsStore.ApplyAiTaggingStrategyChange(_settings, strategy, visualProfileId,
-                researchProfileId, recheckCoser, recheckSourcePlatform, recheckSourceUrl, maxConcurrency);
+                researchProfileId, recheckCoser, recheckSourcePlatform, recheckSourceUrl, maxConcurrency,
+                setAcceleration);
             await StopAiQueueCoreAsync().ConfigureAwait(true);
             await StartAiQueueCoreAsync().ConfigureAwait(true);
             NotifyAiProperties();

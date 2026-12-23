@@ -244,6 +244,7 @@ public partial class AiSettingsWindow : Window
             RecheckCoserCheck.IsChecked = draft.RecheckCoser;
             RecheckPlatformCheck.IsChecked = draft.RecheckSourcePlatform;
             RecheckUrlCheck.IsChecked = draft.RecheckSourceUrl;
+            SetAccelerationCheck.IsChecked = draft.SetAcceleration;
             ConcurrencyBox.Text = draft.MaxConcurrency.ToString();
             StrategyDisclosureText.Text = draft.Disclosure;
         }
@@ -262,7 +263,8 @@ public partial class AiSettingsWindow : Window
             RecheckPlatformCheck.IsChecked == true,
             RecheckUrlCheck.IsChecked == true,
             int.TryParse(ConcurrencyBox.Text.Trim(), out var concurrency) ? concurrency : 4,
-            StrategyDisclosureText.Text);
+            StrategyDisclosureText.Text,
+            SetAccelerationCheck.IsChecked == true);
 
     private static string? NullIfEmpty(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
@@ -311,6 +313,7 @@ public partial class AiSettingsWindow : Window
             AiSmartRecheckCoser = draft.RecheckCoser,
             AiSmartRecheckSourcePlatform = draft.RecheckSourcePlatform,
             AiSmartRecheckSourceUrl = draft.RecheckSourceUrl,
+            AiSmartSetAcceleration = draft.SetAcceleration,
             AiMaxConcurrency = Math.Clamp(draft.MaxConcurrency <= 0 ? 4 : draft.MaxConcurrency, 1, 8)
         };
         preview.AiProfiles = _vm.GetAiProfilesForEditing().ToList();
@@ -329,6 +332,9 @@ public partial class AiSettingsWindow : Window
         {
             var confirm = MessageBox.Show(this,
                 "智能策略会先上传画面识别，并可能对存疑的身份字段或勾选的缺失来源字段再次上传联网研究，产生第二次计费。\n\n" +
+                (draft.SetAcceleration
+                    ? "已勾选“智能批量套图复用”：批量操作会额外上传低分辨率编号比较页，并对已授权参考图做套图比较；代表图结果须逐图复核，失败会回退单图流程，可能增加请求与费用。\n\n"
+                    : string.Empty) +
                 "请确认以下目标与费用说明：\n\n" + StrategyDisclosureText.Text + "\n\n继续启用智能策略？",
                 "启用智能策略", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
             if (confirm != MessageBoxResult.OK)
@@ -340,7 +346,7 @@ public partial class AiSettingsWindow : Window
         var result = await _vm.SaveAiTaggingStrategyAsync(
             draft.Strategy, draft.VisualProfileId, draft.ResearchProfileId,
             draft.RecheckCoser, draft.RecheckSourcePlatform, draft.RecheckSourceUrl,
-            draft.MaxConcurrency);
+            draft.MaxConcurrency, draft.SetAcceleration);
         if (!result.Success)
         {
             MessageBox.Show(this, result.Error ?? "保存策略设置失败。", "任务策略",
