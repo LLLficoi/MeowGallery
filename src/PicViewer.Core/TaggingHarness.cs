@@ -22,13 +22,16 @@ public sealed class TaggingHarness : IDisposable
 {
     private readonly LibraryService? _library;
     private readonly AiApiTransport _transport;
+    private readonly SourcePostVerifier _verifier;
 
     public TaggingHarness(
         LibraryService? library = null,
         HttpClient? httpClient = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null,
-        int maxRateLimitRetries = AiApiTransport.DefaultMaxRateLimitRetries)
+        int maxRateLimitRetries = AiApiTransport.DefaultMaxRateLimitRetries,
+        SourcePostVerifier? verifier = null)
     {
+        _verifier = verifier ?? SourcePostVerifier.Shared;
         _library = library;
         _transport = new AiApiTransport(httpClient, delay, maxRateLimitRetries);
     }
@@ -82,8 +85,44 @@ public sealed class TaggingHarness : IDisposable
                 $"适配器 {profile.Adapter} 不支持模式 {profile.Mode}，禁止静默降级。");
         }
 
+        if (!targetTypeKeys.ToHashSet(StringComparer.OrdinalIgnoreCase)
+                .SetEquals(requestedTypes.Select(t => t.Key)))
+            throw new AiRequestException(AiErrorCategory.Configuration, "任务缺少请求的标签类型。");
+        var attribution = new SourceAttribution(record, requestedTypes, _verifier);
+        IReadOnlyList<TaggingJobType> remaining = requestedTypes;
+        if (string.Equals(profile.Mode, AiTagModes.Research, StringComparison.OrdinalIgnoreCase))
+        {
+            if (beforeAttempt != null && requestedTypes.Any(t => t.Key == "source_url"))
+                await beforeAttempt(cancellationToken).ConfigureAwait(false);
+            remaining = await attribution.PrepareAsync(cancellationToken).ConfigureAwait(false);
+            if (remaining.Count == 0)
+            {
+                var local = new TaggingResultDocument
+                {
+                    RunId = job.RunId, LibraryVersion = job.LibraryVersion,
+                    Items = [new TaggingResultItem { ImageId = image.ImageId }]
+                };
+                await attribution.CompleteAsync(local.Items[0], cancellationToken).ConfigureAwait(false);
+                Validate(local, targetTypeKeys);
+                return local;
+            }
+        }
+
+        void Validate(TaggingResultDocument doc, IReadOnlyList<string> keys)
+        {
+            var expected = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                [image.ImageId] = keys
+            };
+            var validation = AiResultValidator.ValidateStrict(doc, _library.TagLibrary,
+                job.RunId ?? string.Empty, job.LibraryVersion, expected);
+            if (validation.Errors.Count > 0)
+                throw new AiRequestException(AiErrorCategory.InvalidResult,
+                    "AI 结果未通过范围校验：" + string.Join("；", validation.Errors.Take(8)));
+        }
+
         var prompt = AiPromptBuilder.BuildPrompt(
-            adapter.AdapterId, requestedTypes, job.RunId ?? string.Empty, job.LibraryVersion, image.ImageId);
+            adapter.AdapterId, remaining, job.RunId ?? string.Empty, job.LibraryVersion, image.ImageId);
         var encodeWatch = System.Diagnostics.Stopwatch.StartNew();
         var maxDimension = AiImageEncoder.MaxDimensionForMode(profile.Mode);
         var dataUrl = AiImageEncoder.EncodeRecordAsDataUrl(record, maxDimension);
@@ -132,17 +171,9 @@ public sealed class TaggingHarness : IDisposable
                 throw new AiRequestException(AiErrorCategory.InvalidResult, ex.Message);
             }
 
-            var expectedScope = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
-            {
-                [image.ImageId] = targetTypeKeys
-            };
-            var validation = AiResultValidator.ValidateStrict(
-                document, _library.TagLibrary, job.RunId ?? string.Empty, job.LibraryVersion, expectedScope);
-            if (validation.Errors.Count > 0)
-            {
-                throw new AiRequestException(AiErrorCategory.InvalidResult,
-                    "AI 结果未通过范围校验：" + string.Join("；", validation.Errors.Take(8)));
-            }
+            Validate(document, remaining.Select(t => t.Key).ToArray());
+            await attribution.CompleteAsync(document.Items.Single(), cancellationToken).ConfigureAwait(false);
+            if (document.Items[0].SourceChecks != null) Validate(document, targetTypeKeys);
 
             return document;
         }

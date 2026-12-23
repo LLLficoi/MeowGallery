@@ -92,6 +92,8 @@
                       AutomationProperties.Name="只补全该图片缺失或过期的 AI 标签" />
             <MenuItem Header="重新识别画面…" Click="RefreshPhotoAiVisual_Click"
                       AutomationProperties.Name="只重新识别该图片的画面标签" />
+            <MenuItem Header="本地溯源…" Click="LocalSource_Click"
+                      AutomationProperties.Name="在本机检查下载来源、元数据与水印，可选联网比对" />
             <MenuItem Header="深度研究来源…" Click="ResearchPhotoAiSources_Click"
                       AutomationProperties.Name="只联网研究该图片的来源字段" />
             <MenuItem Header="重试失败阶段…" Click="RetryPhotoAiStage_Click"
@@ -921,6 +923,10 @@
                     <Button Style="{StaticResource SecondaryButtonStyle}" Content="全选当前"
                             Click="SelectAllVisibleBatch_Click" Height="30" Padding="10,4" FontSize="11.5"
                             AutomationProperties.Name="全选当前筛选结果" />
+                    <Button Style="{StaticResource SecondaryButtonStyle}" Content="选可疑原帖"
+                            Click="SelectSuspectSources_Click" Height="30" Padding="10,4" FontSize="11.5"
+                            Margin="6,0,0,0" ToolTip="改选当前视图中待确认、链接重复或与下载文件名冲突的 AI 原帖。仅在本机筛选，不更改标签。"
+                            AutomationProperties.Name="选中可疑 AI 原帖" />
                     <Button Style="{StaticResource SecondaryButtonStyle}" Content="新建相册集"
                             Click="CreateAlbumFromBatch_Click" Height="30" Padding="10,4" FontSize="11.5"
                             Margin="6,0,0,0" IsEnabled="{Binding CanCreateAlbumFromSelection}"

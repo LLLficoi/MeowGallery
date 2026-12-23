@@ -59,7 +59,7 @@ public static class AiPromptBuilder
         builder.AppendLine("- Return no type outside the requested scope; an unrequested type must not be synthesized.");
         builder.AppendLine("- Every entry needs a finite numeric confidence from 0.0 to 1.0.");
         builder.AppendLine("- Closed single-select: exactly one allowed value key. Closed multi-select: every applicable value key, or only its none key when none apply. Never mix none with positive values of the same type.");
-        builder.AppendLine("- Open-ended: one entry per distinct normalized value (or only the type's none key); at most 16 positive values per type; source_url values must be absolute http/https URLs.");
+        builder.AppendLine("- Open-ended: one entry per distinct normalized value (or only the type's none key); at most 16 positive values per type.");
         builder.AppendLine("- Finish with ONLY one raw JSON object, without markdown fences, commentary or trailing text.");
         builder.AppendLine("Required exact shape:");
         builder.AppendLine("{\"schemaVersion\":1,\"runId\":\"" + runId + "\",\"libraryVersion\":\"" + libraryVersion +
@@ -145,7 +145,7 @@ public static class AiPromptBuilder
 
         if (requestedKeys.Contains("source_url"))
         {
-            builder.AppendLine("- source_url: only directly locatable original-post URLs beginning with http:// or https:// verified to point to this original image/post; never return profile pages, search pages, image CDN URLs, repost aggregators or fabricated URLs; each value is one URL; otherwise none.");
+            builder.AppendLine("- source_url: only directly locatable original-post URLs beginning with http:// or https:// verified to point to this original image/post; never return profile pages, search pages, image CDN URLs, repost aggregators or fabricated URLs; each value is one URL; otherwise none. Compare pose, crop, background, watermark and composition with the actual post media. A shared character, creator, title or style alone is insufficient. If you can only see text or a related artwork, return none.");
         }
 
         if (requestedKeys.Contains("official_cg_url"))

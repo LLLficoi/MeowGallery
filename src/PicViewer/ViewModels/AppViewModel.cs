@@ -274,6 +274,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             AiTagOperations.ResearchSources => "只联网研究 Coser、来源平台、原帖和官方 CG 套图链接，不重跑画面识别。",
             _ => "按当前策略刷新可写标签；人工值保持不变。"
         };
+        if (operationKind != AiTagOperations.VisualRefresh)
+            target += "\n如涉及原帖核验，将用公开帖子 ID 查询 FxTwitter（X）或 Pixiv，在本机比对图片。";
         var subject = string.IsNullOrWhiteSpace(fileName)
             ? $"选中的 {imageCount} 张图片"
             : $"“{fileName}”";
@@ -1564,6 +1566,19 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                             : (_isEnglishTagDisplay
                                 ? "Not set; add a value below or let AI research this open type."
                                 : "尚未设置；可在下方输入添加，或在更新 AI 标签时由模型研究");
+                if (type.Key == "source_url" && !isExpiredOpen && isAiOpen && selectedTexts.Count == 0)
+                {
+                    var pending = _library.UnverifiedTags.Where(u => u.ImageId == photo.Record.ImageId &&
+                        u.TypeId == type.TypeId && !u.IsNone).Select(u => u.ValueKey).ToList();
+                    if (pending.Count > 0)
+                    {
+                        sourceLabelOpen = _isEnglishTagDisplay ? "Pending review" : "待确认";
+                        sourceTooltipOpen = (_isEnglishTagDisplay
+                            ? "No matching media verified. Retry source research or enter a confirmed URL.\n"
+                            : "以下候选未通过同图核验，未设为原帖。可重新研究来源或手动填写正确链接。\n") +
+                            string.Join("\n", pending);
+                    }
+                }
                 var openTypeViewModel = new TagTypeViewModel(
                     type.TypeId, TypeDisplayName(type), openOptions, sourceLabelOpen,
                     isManual: isManualOpen && !isExpiredOpen,
@@ -3338,6 +3353,36 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
 
         NotifyBatchSelectionChanged();
+    }
+
+    public IEnumerable<string> GetPostLinks(Guid imageId)
+    {
+        if (_library.TagLibrary.FindType("source_url") is not { IsOpen: true } type) return [];
+        var links = _library.OpenTagAssignments.Where(a => a.ImageId == imageId && a.TypeId == type.TypeId &&
+            !a.IsNone && !TagLibraryRules.IsOpenAssignmentExpired(_library.TagLibrary, a)).Select(a => a.Value);
+        var pending = _library.UnverifiedTags.Where(u => u.ImageId == imageId && u.TypeId == type.TypeId)
+            .Select(u => u.ValueKey);
+        return links.Concat(pending).Distinct();
+    }
+
+    public void SelectSuspectSources()
+    {
+        if (!_isBatchMode || _library.TagLibrary.FindType("source_url") is not { IsOpen: true } type) return;
+        var ids = SourceReview.FindSuspects(_library, type);
+        var matches = _displayPhotos.Where(photo => ids.Contains(photo.Record.ImageId)).ToList();
+        if (matches.Count == 0)
+        {
+            ShowToast("当前视图没有待确认、重复或与文件名冲突的 AI 原帖。");
+            return;
+        }
+        ClearBatchSelection();
+        foreach (var photo in matches)
+        {
+            _batchSelectedIds.Add(photo.Record.ImageId);
+            photo.IsBatchSelected = true;
+        }
+        NotifyBatchSelectionChanged();
+        ShowToast($"已选 {matches.Count} 张可疑原帖图片，可用「深度研究来源」复核。");
     }
 
     public void SelectAllVisibleBatch()

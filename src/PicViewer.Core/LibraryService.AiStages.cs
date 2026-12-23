@@ -15,7 +15,8 @@ public sealed partial class LibraryService
     public async Task<AiTagStageApplyOutcome?> ApplyAiTagStageResultAsync(
         AiTagStageRecord stage,
         IReadOnlyList<TagSuggestion> suggestions,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<AiUnverifiedTag>? pendingSources = null)
     {
         await _scanGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -96,6 +97,9 @@ public sealed partial class LibraryService
                 })
                 .ToList();
             var clearUnverifiedTypeIds = appliedTypeIds.Where(id => !preservedTypes.Contains(id)).ToList();
+            if (pendingSources != null)
+                unverifiedMarks.AddRange(pendingSources.Where(p => p.ImageId == stage.ImageId &&
+                    appliedOpen.Any(a => a.TypeId == p.TypeId && a.IsNone)));
 
             AiTagResearchPlan? plan = null;
             AiTagStageRecordDraft? childStage = null;

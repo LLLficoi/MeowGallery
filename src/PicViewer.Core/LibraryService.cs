@@ -882,7 +882,8 @@ public sealed partial class LibraryService : IDisposable
     public async Task<TagApplyResult> ApplyAiTagRunResultAsync(
         Guid runId,
         IReadOnlyList<TagSuggestion> suggestions,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<AiUnverifiedTag>? pendingSources = null)
     {
         await _scanGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -892,8 +893,14 @@ public sealed partial class LibraryService : IDisposable
                 DateTimeOffset.UtcNow.UtcTicks, cancellationToken);
             var (applied, appliedOpen, aiSources, openAiSources, skippedManual, unknown, now) =
                 ResolveAiAssignments(suggestions, cancellationToken);
+            var pending = pendingSources?.Where(p => appliedOpen.Any(a => a.IsNone &&
+                a.ImageId == p.ImageId && a.TypeId == p.TypeId)).ToList() ?? [];
             await Task.Run(() => _store.ApplyAiTagRunResult(
-                runId, applied, skippedManual, unknown, now, appliedOpen, aiSources, openAiSources), cancellationToken).ConfigureAwait(false);
+                runId, applied, skippedManual, unknown, now, appliedOpen, aiSources, openAiSources, pending),
+                cancellationToken).ConfigureAwait(false);
+            var refreshed = appliedOpen.Select(a => (a.ImageId, a.TypeId)).ToHashSet();
+            _unverifiedTags = _unverifiedTags.Where(u => !refreshed.Contains((u.ImageId, u.TypeId)))
+                .Concat(pending).ToList();
             if (applied.Count > 0)
             {
                 ReplaceMemoryAssignments(applied);

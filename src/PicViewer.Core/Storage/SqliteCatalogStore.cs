@@ -2113,7 +2113,8 @@ public sealed partial class SqliteCatalogStore
         long nowUtcTicks,
         IReadOnlyList<ImageOpenTagAssignment>? openAssignments = null,
         IReadOnlyList<ImageTagAssignment>? aiSources = null,
-        IReadOnlyList<ImageOpenTagAssignment>? openAiSources = null)
+        IReadOnlyList<ImageOpenTagAssignment>? openAiSources = null,
+        IReadOnlyList<AiUnverifiedTag>? pendingSources = null)
     {
         openAssignments ??= Array.Empty<ImageOpenTagAssignment>();
         aiSources ??= Array.Empty<ImageTagAssignment>();
@@ -2259,6 +2260,8 @@ public sealed partial class SqliteCatalogStore
                 }
 
                 SetMeta(connection, "saved_at_utc_ticks", nowUtcTicks.ToString(CultureInfo.InvariantCulture));
+                ReplaceUnverified(connection, openAssignments.Select(a => (a.ImageId, a.TypeId)),
+                    pendingSources ?? []);
                 using (var runCommand = connection.Prepare("""
                     UPDATE ai_tag_runs
                     SET status = 'applied', completed_utc_ticks = ?, applied_count = ?,

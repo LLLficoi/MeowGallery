@@ -1734,7 +1734,9 @@ public sealed partial class AiTagQueueService
         }
 
         var writebackWatch = System.Diagnostics.Stopwatch.StartNew();
-        var outcome = await _library.ApplyAiTagStageResultAsync(stage, strict.Suggestions, cancellationToken)
+        var reviewed = SourceAttribution.ReviewInbox(document, _library.TagLibrary, strict.Suggestions);
+        var outcome = await _library.ApplyAiTagStageResultAsync(stage, reviewed.Tags, cancellationToken,
+                reviewed.Pending)
             .ConfigureAwait(false);
         writebackWatch.Stop();
         _library.Store.UpdateAiTagStageWriteback(stage.RunId, writebackWatch.ElapsedMilliseconds,

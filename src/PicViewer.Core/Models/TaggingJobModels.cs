@@ -155,6 +155,7 @@ public sealed class TaggingResultItem
 {
     public string ImageId { get; set; } = string.Empty;
     public List<TaggingResultEntry> Tags { get; set; } = new();
+    public List<SourceCheck>? SourceChecks { get; set; }
 }
 
 public sealed class TaggingResultEntry

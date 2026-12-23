@@ -6,7 +6,7 @@
 
 - 技术栈：C# / .NET 10 / WPF / SQLite（Windows `winsqlite3.dll`）/ x64。
 - 主项目：`src/PicViewer/PicViewer.csproj`（程序集名 `MeowGallery`）；核心库：`src/PicViewer.Core/`；测试：`tests/PicViewer.Core.Tests/`。
-- 当前基线：`SchemaVersion=15`（含相册集、待确认套图、AI 阶段记录、智能套图加速临时分组与人工 Override 背后的 AI 源信息保存/回退），内置标签库 `builtin-v6`（18 类型 / 209 值，12 个封闭类型和 6 个开放式类型），核心测试 33 组。
+- 当前基线：`SchemaVersion=15`（含相册集、待确认套图、AI 阶段记录、智能套图加速临时分组与人工 Override 背后的 AI 源信息保存/回退），内置标签库 `builtin-v6`（18 类型 / 209 值，12 个封闭类型和 6 个开放式类型），核心测试 34 组。
 
 ## 文档优先级
 
@@ -55,7 +55,7 @@ dotnet build src/PicViewer/PicViewer.csproj -c Release
 dotnet run --project tests/PicViewer.Core.Tests/PicViewer.Core.Tests.csproj -c Release
 ```
 
-- 核心测试当前 32 组全部通过；`docs/test-results.txt` 存最近一次原始输出。
+- 核心测试当前 34 组全部通过；`docs/test-results.txt` 存最近一次原始输出。
 - 行为变化必须同时更新对应 spec 的 Requirement/Scenario。
 - 发布包构建脚本为 `scripts/build-release.ps1`，其输出目录 `dist/` 不入库。
 

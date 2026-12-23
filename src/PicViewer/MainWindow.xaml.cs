@@ -507,6 +507,7 @@ public partial class MainWindow : Window
         {
             ("fill", "补全缺失标签"),
             ("visual", "重新识别画面"),
+            ("local-source", "本地溯源"),
             ("research", "深度研究来源"),
             ("retry", "重试失败阶段")
         };
@@ -516,6 +517,7 @@ public partial class MainWindow : Window
             extraItems[i].IsEnabled = _contextPhoto is not null;
             extraItems[i].Header = extraHeaders[i].Item2 + "…";
             extraItems[i].CommandParameter = extraHeaders[i].Item1;
+            extraItems[i].Tag = _contextPhoto;
         }
     }
 
@@ -556,6 +558,13 @@ public partial class MainWindow : Window
 
     private async void RefreshPhotoAiVisual_Click(object sender, RoutedEventArgs e)
         => await RunPhotoAiOperationAsync(AiTagOperations.VisualRefresh);
+
+    private void LocalSource_Click(object sender, RoutedEventArgs e)
+    {
+        var photo = (sender as FrameworkElement)?.Tag as PhotoItemViewModel ?? _contextPhoto;
+        if (photo == null) return;
+        new SourceCluesWindow(photo.Record, _vm.GetPostLinks(photo.Record.ImageId)) { Owner = this }.ShowDialog();
+    }
 
     private async void ResearchPhotoAiSources_Click(object sender, RoutedEventArgs e)
         => await RunPhotoAiOperationAsync(AiTagOperations.ResearchSources);
@@ -970,6 +979,9 @@ public partial class MainWindow : Window
     {
         _vm.ClearBatchSelection();
     }
+
+    private void SelectSuspectSources_Click(object sender, RoutedEventArgs e)
+        => _vm.SelectSuspectSources();
 
     private void SelectAllVisibleBatch_Click(object sender, RoutedEventArgs e)
     {

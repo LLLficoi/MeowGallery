@@ -828,33 +828,8 @@ public sealed partial class SqliteCatalogStore
                     opCommand.Step();
                 }
 
-                if (commit.ClearUnverifiedTypeIds.Count > 0)
-                {
-                    using var clear = connection.Prepare(
-                        "DELETE FROM ai_unverified_tags WHERE image_id = ? AND type_id = ?");
-                    foreach (var typeId in commit.ClearUnverifiedTypeIds.Distinct())
-                    {
-                        clear.BindAll(commit.ImageId.ToString("N"), typeId);
-                        clear.Step();
-                        clear.Reset();
-                    }
-                }
-
-                if (commit.UnverifiedMarks.Count > 0)
-                {
-                    using var mark = connection.Prepare("""
-                        INSERT OR REPLACE INTO ai_unverified_tags
-                            (image_id, type_id, value, is_none, confidence, marked_utc_ticks)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                        """);
-                    foreach (var item in commit.UnverifiedMarks)
-                    {
-                        mark.BindAll(item.ImageId.ToString("N"), item.TypeId, item.IsNone ? string.Empty : item.ValueKey,
-                            item.IsNone ? 1 : 0, item.Confidence, item.MarkedUtcTicks);
-                        mark.Step();
-                        mark.Reset();
-                    }
-                }
+                ReplaceUnverified(connection, commit.ClearUnverifiedTypeIds.Select(id => (commit.ImageId, id)),
+                    commit.UnverifiedMarks);
 
                 if (commit.CacheRecord is { } cache)
                 {
@@ -957,6 +932,33 @@ public sealed partial class SqliteCatalogStore
         catch (SqliteException ex)
         {
             throw new StoreCorruptedException(StoreRoot, $"清理画面结果缓存失败：{ex.Message}", ex);
+        }
+    }
+
+    private static void ReplaceUnverified(SqliteConnection connection,
+        IEnumerable<(Guid ImageId, int TypeId)> keys, IReadOnlyList<AiUnverifiedTag> marks)
+    {
+        using var clear = connection.Prepare(
+            "DELETE FROM ai_unverified_tags WHERE image_id = ? AND type_id = ?");
+        foreach (var (imageId, typeId) in keys.Distinct())
+        {
+            clear.BindAll(imageId.ToString("N"), typeId);
+            clear.Step();
+            clear.Reset();
+        }
+
+        if (marks.Count == 0) return;
+        using var mark = connection.Prepare("""
+            INSERT OR REPLACE INTO ai_unverified_tags
+                (image_id, type_id, value, is_none, confidence, marked_utc_ticks)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """);
+        foreach (var item in marks)
+        {
+            mark.BindAll(item.ImageId.ToString("N"), item.TypeId, item.IsNone ? string.Empty : item.ValueKey,
+                item.IsNone ? 1 : 0, item.Confidence, item.MarkedUtcTicks);
+            mark.Step();
+            mark.Reset();
         }
     }
 

@@ -194,11 +194,33 @@ public sealed class DshCliTagWorker : IAiTaggingWorker
                 throw new InvalidDataException("DSH CLI 返回结果的标签库版本与任务不匹配。");
             }
 
+            if (result.Items == null || result.Items.Any(i => i == null || i.Tags == null ||
+                i.Tags.Any(t => t == null || string.IsNullOrWhiteSpace(t.Value))))
+                throw new InvalidDataException("DSH CLI 返回的图片或标签结构无效。");
+            var verifier = SourcePostVerifier.Shared;
+            foreach (var item in result.Items)
+            {
+                if (!Guid.TryParse(item.ImageId, out var id) ||
+                    job.Images.FirstOrDefault(i => Guid.TryParse(i.ImageId, out var jobId) && jobId == id) is not { } image ||
+                    _queue.FindSourceImage(id) is not { } record)
+                    throw new InvalidDataException("DSH CLI 返回了未知图片。");
+                var types = job.Types.Where(t => !image.ExistingTags.Any(e => e.Source == "manual" &&
+                    t.Key.Equals(e.Type, StringComparison.OrdinalIgnoreCase))).ToArray();
+                await _queue.EnsureRunActiveForSubmissionAsync(run.RunId, _binding, cancellationToken)
+                    .ConfigureAwait(false);
+                var attribution = new SourceAttribution(record, types, verifier);
+                await attribution.PrepareAsync(cancellationToken).ConfigureAwait(false);
+                await attribution.CompleteAsync(item, cancellationToken).ConfigureAwait(false);
+            }
             var normalized = JsonSerializer.Serialize(result, TaggingJobCodec.JsonOptions);
             var delivered = await _queue.WriteInboxResultAsync(run.RunId, normalized, cancellationToken).ConfigureAwait(false);
             return delivered
                 ? new AiTagWorkerOutcome(run.RunId, true, null)
                 : new AiTagWorkerOutcome(run.RunId, false, "任务已被取消或取代，DSH CLI 结果未提交。");
+        }
+        catch (AiSubmissionStoppedException ex)
+        {
+            return new AiTagWorkerOutcome(run.RunId, false, ex.Message);
         }
         catch (OperationCanceledException)
         {
@@ -445,7 +467,7 @@ public sealed class DshCliTagWorker : IAiTaggingWorker
         builder.AppendLine("   - character: identify the depicted character(s), with common Chinese/English names when known (for example 绫波丽 / Rei Ayanami). For cosplay, still identify the cosplayed source character; for an original/unidentifiable person return none. List multiple characters separately.");
         builder.AppendLine("   - coser: only for a real-person cosplay whose cosplayer identity is reliably evidenced by a public watermark/account/costume-and-credit match; emit their public name or platform handle. Do not return a photographer, illustrator or generic model as a coser; put the cosplayed role in character, not coser. Use none when not confirmed.");
         builder.AppendLine("   - source_platform: prefer the canonical short names 微博, X, Pixiv based on a verified original-post link, visible platform UI/watermark or reliable search results; other platforms use a short common name. Multiple platforms may be emitted; never infer the platform from art style alone.");
-        builder.AppendLine("   - source_url: emit only a full, directly locatable original-post URL beginning with http:// or https:// that you actually verified via search results/page or a visible original-post link. When a handle, watermark, post ID or title is legible, search those clues together with the character/cosplay keywords, fetch likely result pages when useful, and accept a URL only when it plausibly and specifically matches this image's creator/work. Do not emit profile pages, search-result pages, image CDN URLs, aggregators or made-up URLs. Multiple verified original-post URLs may be emitted. If you cannot verify a URL, return none. source_url must always be a valid absolute http/https URL or none.");
+        builder.AppendLine("   - source_url: emit only a full, directly locatable original-post URL beginning with http:// or https:// that you actually verified via search results/page or a visible original-post link. When a handle, watermark, post ID or title is legible, search those clues together with the character/cosplay keywords, fetch likely result pages when useful, and accept a URL only when it shows the same composition, pose, background and crop as this image. A shared character or artist alone is never sufficient. Do not emit profile pages, search-result pages, image CDN URLs, aggregators or made-up URLs. Multiple verified original-post URLs may be emitted. If you cannot verify a URL, return none. source_url must always be a valid absolute http/https URL or none.");
         builder.AppendLine("   - At most 16 distinct positive values per open type per image. If research is inconclusive, return the none key for that type; still answer other types you can determine.");
         builder.AppendLine("4. existingTags entries with source=\"manual\" are human Overrides: omit that type for that image (and omit the image if all its types are manual).");
         builder.AppendLine("5. confidence must be a number from 0.0 to 1.0.");

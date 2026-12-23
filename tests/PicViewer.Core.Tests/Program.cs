@@ -52,6 +52,7 @@ internal static partial class Program
         var tests = new (string Name, Func<Task> Body)[]
         {
             ("排序：自然名称与修改日期（升/降序）", TestSorting),
+            ("原帖核验：文件名、请求裁剪、同图比对、候选隔离与历史筛查", TestSourceVerification),
             ("SQLite Catalog：Schema、快照/增量写、WAL、备份、锁与 Tag/FTS 基础", TestSqliteStore),
             ("配置区/数据区分离、bootstrap 指针与设置", TestPathsBootstrapAndSettings),
             ("Windows 属性系统：拍摄时间、GPS、设备、方向", TestMetadataReader),
@@ -3018,7 +3019,9 @@ internal static partial class Program
         Assert(activeIp.Count == 1 && activeIp[0].IsManual && activeIp[0].Value == "EVA", "研究结果不覆盖人工开放 ip");
         var activeCharacter = ActiveOpen(library, image.ImageId, characterType.TypeId).Single();
         Assert(activeCharacter.IsAi && activeCharacter.Value == "绫波丽 / Rei Ayanami", "研究开放角色写入 AI");
-        Assert(ActiveOpen(library, image.ImageId, urlType.TypeId).Single().IsAi, "研究原帖链接写入 AI");
+        Assert(ActiveOpen(library, image.ImageId, urlType.TypeId).Single().IsNone &&
+               library.UnverifiedTags.Any(t => t.ImageId == image.ImageId && t.TypeId == urlType.TypeId &&
+                   t.ValueKey == "https://m.weibo.cn/detail/123456789"), "无法核验的微博原帖仅保留为待确认候选");
         var manualContent = library.TagAssignments.Single(x => x.ImageId == image.ImageId && x.TypeId == contentType.TypeId);
         Assert(manualContent.IsManual && manualContent.ValueId == contentType.FindValue("photo")!.ValueId,
             "研究结果不覆盖人工封闭 content");
@@ -3125,8 +3128,9 @@ internal static partial class Program
         var afterLength = new SqliteCatalogStore(paths.StoreRoot).LoadAiTagRuns().Single(r => r.RunId == lengthRun.RunId);
         Equal(AiTagRunStatuses.Failed, afterLength.Status, "截断结果不写半份标签");
         Assert(ActiveOpen(library, image.ImageId, urlType.TypeId).Single().IsAi &&
-               ActiveOpen(library, image.ImageId, urlType.TypeId).Single().Value == "https://m.weibo.cn/detail/123456789",
-            "失败后既有 AI 标签保持不变");
+               ActiveOpen(library, image.ImageId, urlType.TypeId).Single().IsNone &&
+               library.UnverifiedTags.Any(t => t.ImageId == image.ImageId && t.ValueKey == "https://m.weibo.cn/detail/123456789"),
+            "失败后既有待确认状态保持不变");
 
         mode = "missing-version";
         var versionRun = (await queue.EnqueueAsync(new[] { image.ImageId }, AiTagRunReasons.SingleUpdate, binding)).Run!;
@@ -6104,8 +6108,9 @@ internal static partial class Program
                         u.ImageId == image.ImageId && u.TypeId == fixture.Library.TagLibrary.FindType("ip")!.TypeId),
                     "被研究无结果覆盖的存疑正值标记为未核实");
                 var urlAfter = ActiveOpenTags(fixture.Library, image.ImageId, "source_url").Single();
-                Assert(urlAfter.IsAi && urlAfter.Value == "https://example.test/post/123",
-                    "研究链接写入 AI 标签");
+                Assert(urlAfter.IsAi && urlAfter.IsNone &&
+                       queueOffline.GetUnverifiedTags(image.ImageId).Any(u => u.ValueKey == "https://example.test/post/123"),
+                    "重启恢复旧收件箱时，缺少同图证据的研究链接只进入待确认");
                 var opDone = fixture.Queue.GetOperations().Single(o => o.OperationId == operation.OperationId);
                 Equal(AiTagOperationStatuses.Applied, opDone.Status, "研究成功完成操作");
 
@@ -6263,8 +6268,10 @@ internal static partial class Program
                            sourceKeys.Contains("coser") && sourceKeys.Contains("source_platform") &&
                            sourceKeys.Contains("source_url"),
                         "来源研究仅覆盖 coser/来源平台/原帖链接");
-                    Assert(ActiveOpenTags(smartFixture.Library, image.ImageId, "source_url").Single().Value ==
-                           "https://new.example/post/2", "来源研究显式刷新可替换旧 AI 原帖链接");
+                    Assert(ActiveOpenTags(smartFixture.Library, image.ImageId, "source_url").Single().IsNone &&
+                           smartFixture.Library.UnverifiedTags.Any(t => t.ImageId == image.ImageId &&
+                               t.ValueKey == "https://new.example/post/2"),
+                        "显式研究移除旧 AI 链接，未核实的新候选只进入待确认记录");
                     Assert(ActiveOpenTags(smartFixture.Library, image.ImageId, "ip").Single().Value == "NewIP",
                         "来源研究不改动 IP/角色/封闭类型");
 
