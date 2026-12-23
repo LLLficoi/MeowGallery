@@ -262,7 +262,7 @@ public partial class AiSettingsWindow : Window
             RecheckCoserCheck.IsChecked == true,
             RecheckPlatformCheck.IsChecked == true,
             RecheckUrlCheck.IsChecked == true,
-            int.TryParse(ConcurrencyBox.Text.Trim(), out var concurrency) ? concurrency : 4,
+            int.TryParse(ConcurrencyBox.Text.Trim(), out var concurrency) ? concurrency : AiTaggingStrategyRules.DefaultMaxConcurrency,
             StrategyDisclosureText.Text,
             SetAccelerationCheck.IsChecked == true);
 
@@ -314,7 +314,7 @@ public partial class AiSettingsWindow : Window
             AiSmartRecheckSourcePlatform = draft.RecheckSourcePlatform,
             AiSmartRecheckSourceUrl = draft.RecheckSourceUrl,
             AiSmartSetAcceleration = draft.SetAcceleration,
-            AiMaxConcurrency = Math.Clamp(draft.MaxConcurrency <= 0 ? 4 : draft.MaxConcurrency, 1, 8)
+            AiMaxConcurrency = Math.Clamp(draft.MaxConcurrency <= 0 ? AiTaggingStrategyRules.DefaultMaxConcurrency : draft.MaxConcurrency, 1, 8)
         };
         preview.AiProfiles = _vm.GetAiProfilesForEditing().ToList();
         AiTaggingStrategyRules.NormalizeSettings(preview);
@@ -464,21 +464,30 @@ public partial class AiSettingsWindow : Window
 
     private void NewProfile_Click(object sender, RoutedEventArgs e) => BeginNewProfile();
 
-    private void ApplyDeepSeekPreset_Click(object sender, RoutedEventArgs e)
+    private static bool IsPresetDefaultName(string? name)
+    {
+        var trimmed = (name ?? string.Empty).Trim();
+        return trimmed.Length == 0 ||
+               trimmed == "新模型连接" ||
+               trimmed == "DeepSeek 联网研究" ||
+               trimmed == "OpenCode 画面识别";
+    }
+
+    private void ApplyPreset(AiConnectionProfile preset)
     {
         _loading = true;
         try
         {
-            if (string.IsNullOrWhiteSpace(ProfileNameBox.Text) || ProfileNameBox.Text == "新模型连接")
+            if (IsPresetDefaultName(ProfileNameBox.Text))
             {
-                ProfileNameBox.Text = "DeepSeek 联网研究";
+                ProfileNameBox.Text = preset.Name;
             }
 
-            AdapterCombo.SelectedValue = AiAdapters.DeepSeekResearch;
-            BaseUrlBox.Text = AiEndpoint.OfficialDeepSeekBaseUrl;
-            ModelBox.Text = "deepseek-flash";
-            TimeoutBox.Text = "600";
-            SelectReasoning("high");
+            AdapterCombo.SelectedValue = preset.Adapter;
+            BaseUrlBox.Text = preset.BaseUrl;
+            ModelBox.Text = preset.Model;
+            TimeoutBox.Text = preset.TimeoutSeconds.ToString();
+            SelectReasoning(preset.ReasoningEffort);
             UpdateEditorDerived();
         }
         finally
@@ -489,6 +498,12 @@ public partial class AiSettingsWindow : Window
         ClearTestResult();
         RefreshKeyStatus();
     }
+
+    private void ApplyDeepSeekPreset_Click(object sender, RoutedEventArgs e)
+        => ApplyPreset(AiConnectionProfile.CreateDeepSeekResearchPreset());
+
+    private void ApplyOpenCodePreset_Click(object sender, RoutedEventArgs e)
+        => ApplyPreset(AiConnectionProfile.CreateOpenCodePreset());
 
     private void SelectAdapterWithPreset()
     {

@@ -136,7 +136,7 @@ Research failure MUST leave committed visual tags usable. A retry MUST repeat on
 - **AND** no visual request is repeated and no empty request is sent
 
 ### Requirement: Bounded concurrent API processing
-The built-in scheduler MUST enforce an integer limit of 1 to 8, default 4. Research MUST respect the Research batch capacity requirement. Claiming MUST be exclusive and ready stages MUST progress without starvation. Encoding and HTTP MUST NOT hold the queue write lock. Inbox validation and atomic application MUST remain serialized. Replacement MUST wait for the previous host to stop and drain.
+The built-in scheduler MUST enforce an integer limit of 1 to 8, default 8. Research MUST respect the Research batch capacity requirement. Claiming MUST be exclusive and ready stages MUST progress without starvation. Encoding and HTTP MUST NOT hold the queue write lock. Inbox validation and atomic application MUST remain serialized. Replacement MUST wait for the previous host to stop and drain.
 
 #### Scenario: Saturated research
 - **WHEN** two research calls are blocked at global limit four and multiple visual jobs are ready

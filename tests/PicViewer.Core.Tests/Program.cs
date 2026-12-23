@@ -3173,6 +3173,24 @@ internal static partial class Program
             var freshReload = freshStore.Load();
             Equal(fresh.AiProfiles[0].Id, freshReload.AiProfiles[0].Id, "重启后连接 ID 保持稳定");
 
+            // Built-in OpenCode preset: compatible vision endpoint with DeepSeek V4.1 Flash 1214.
+            var openCodePreset = AiConnectionProfile.CreateOpenCodePreset();
+            var openCodeErrors = AiProfileRules.Validate(openCodePreset);
+            Assert(openCodeErrors.Count == 0,
+                "OpenCode 预设通过配置校验：" + string.Join(" ", openCodeErrors));
+            Equal(AiAdapters.ChatVision, openCodePreset.Adapter, "OpenCode 预设使用兼容画面识别适配器");
+            Equal(AiTagModes.Visual, openCodePreset.Mode, "OpenCode 预设使用画面识别模式");
+            Equal("https://opencode.ai/inference/go/openai/v1", openCodePreset.BaseUrl,
+                "OpenCode 预设使用 OpenCode Go 接口根地址");
+            Equal("deepseek-v4.1-flash", openCodePreset.Model,
+                "OpenCode 预设使用 DeepSeek V4.1 Flash 1214 模型 ID");
+            AiProfileRules.Normalize(openCodePreset);
+            Equal(AiTagModes.Visual, openCodePreset.Mode, "OpenCode 预设规范化后保持画面识别模式");
+            Equal(string.Empty, openCodePreset.ReasoningEffort,
+                "OpenCode 通用视觉预设不携带研究推理强度");
+            Assert(!AiEndpoint.IsOfficialDeepSeek(openCodePreset),
+                "OpenCode 预设不按官方 DeepSeek 处理环境变量后备");
+
             // Design-doc style settings without an explicit schema field are still recognized by profile keys.
             var snippetPaths = new AppPaths(Path.Combine(temp.Path, "snippet"));
             Directory.CreateDirectory(snippetPaths.ConfigRoot);
@@ -5145,6 +5163,7 @@ internal static partial class Program
         var allKeys = library.TagLibrary.Types.Select(t => t.Key).ToList();
         var visualKeys = library.TagLibrary.Types.Where(AiTagScope.IsVisualType).Select(t => t.Key).ToList();
 
+        Equal(8, new AppSettings().AiMaxConcurrency, "AI 并发上限默认 8");
         var researchProfileId = Guid.NewGuid().ToString("D");
         var legacyResearch = new AppSettings
         {

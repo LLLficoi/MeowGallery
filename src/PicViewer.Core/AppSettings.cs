@@ -50,8 +50,8 @@ public sealed class AppSettings
     public bool AiSmartRecheckSourceUrl { get; set; }
     /// <summary>Optional Smart batch set-based research reuse. Default off; explicit opt-in only.</summary>
     public bool AiSmartSetAcceleration { get; set; }
-    /// <summary>Built-in API global concurrency ceiling (1..8, default 4).</summary>
-    public int AiMaxConcurrency { get; set; } = 4;
+    /// <summary>Built-in API global concurrency ceiling (1..8, default 8).</summary>
+    public int AiMaxConcurrency { get; set; } = AiTaggingStrategyRules.DefaultMaxConcurrency;
 
     /// <summary>Optional override: DeepSeek Harness.exe / Electron executable or dsh launcher.</summary>
     public string AiDshExecutable { get; set; } = string.Empty;

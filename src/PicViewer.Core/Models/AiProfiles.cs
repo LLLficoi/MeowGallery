@@ -78,11 +78,27 @@ public sealed class AiConnectionProfile
             ReasoningEffort = "high"
         };
     }
+
+    public static AiConnectionProfile CreateOpenCodePreset()
+    {
+        return new AiConnectionProfile
+        {
+            Id = Guid.NewGuid().ToString("D"),
+            Name = "OpenCode 画面识别",
+            Adapter = AiAdapters.ChatVision,
+            BaseUrl = AiEndpoint.OpenCodeGoBaseUrl,
+            Model = "deepseek-v4.1-flash",
+            Mode = AiTagModes.Visual,
+            TimeoutSeconds = 120,
+            ReasoningEffort = string.Empty
+        };
+    }
 }
 
 public static class AiEndpoint
 {
     public const string OfficialDeepSeekBaseUrl = "https://api.deepseek.com";
+    public const string OpenCodeGoBaseUrl = "https://opencode.ai/inference/go/openai/v1";
 
     /// <summary>
     /// Validate and canonicalize an API root. Only HTTPS without user info, query or fragment

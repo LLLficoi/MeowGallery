@@ -648,7 +648,7 @@ public sealed partial class AiTagQueueService
                 }
             }
 
-            var globalLimit = policies.Count == 0 ? 4 : Math.Clamp(policies[0].GlobalLimit <= 0 ? 4 : policies[0].GlobalLimit, 1, 8);
+            var globalLimit = policies.Count == 0 ? AiTaggingStrategyRules.DefaultMaxConcurrency : Math.Clamp(policies[0].GlobalLimit <= 0 ? AiTaggingStrategyRules.DefaultMaxConcurrency : policies[0].GlobalLimit, 1, 8);
             var researchLimit = policies.Count == 0 ? 2 : Math.Clamp(policies[0].ResearchLimit <= 0 ? 2 : policies[0].ResearchLimit, 1, globalLimit);
             // Reserve capacity while visual work is eligible, then let research fill idle slots.
             if (pendingVisual) researchLimit = Math.Min(2, researchLimit);
@@ -1644,7 +1644,7 @@ public sealed partial class AiTagQueueService
             }
             else
             {
-                var visualParallel = Math.Max(1, Math.Clamp(concurrency <= 0 ? 4 : concurrency, 1, 8));
+                var visualParallel = Math.Max(1, Math.Clamp(concurrency <= 0 ? AiTaggingStrategyRules.DefaultMaxConcurrency : concurrency, 1, 8));
                 var researchParallel = remainingVisual > 0 ? Math.Min(2, visualParallel) : visualParallel;
                 var visualSeconds = remainingVisual > 0
                     ? visualAvg!.Value.TotalSeconds * remainingVisual / visualParallel

@@ -71,7 +71,7 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
         _maxRateLimitRetries = maxRateLimitRetries;
         _engineSelection = (settings.AiTaggingEngine ?? string.Empty).Trim();
         _harness = new TaggingHarness(library, httpClient, delay, maxRateLimitRetries);
-        _configuredConcurrency = Math.Clamp(settings.AiMaxConcurrency <= 0 ? 4 : settings.AiMaxConcurrency, 1, 8);
+        _configuredConcurrency = Math.Clamp(settings.AiMaxConcurrency <= 0 ? AiTaggingStrategyRules.DefaultMaxConcurrency : settings.AiMaxConcurrency, 1, 8);
 
         if (settings.AiMigrationPending)
         {

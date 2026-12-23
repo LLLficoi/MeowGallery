@@ -2472,7 +2472,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             var summary = queue.GetBatchSummary(
                 batchId: batchId,
                 pausedProfiles: pausedIds?.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
-                concurrency: Math.Clamp(_settings.AiMaxConcurrency <= 0 ? 4 : _settings.AiMaxConcurrency, 1, 8));
+                concurrency: Math.Clamp(_settings.AiMaxConcurrency <= 0 ? AiTaggingStrategyRules.DefaultMaxConcurrency : _settings.AiMaxConcurrency, 1, 8));
             var pausedCount = summary.PausedCount;
             string status;
             if (summary.ImageCount == 0)
@@ -2784,7 +2784,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             _settings.AiSmartRecheckCoser,
             _settings.AiSmartRecheckSourcePlatform,
             _settings.AiSmartRecheckSourceUrl,
-            Math.Clamp(_settings.AiMaxConcurrency <= 0 ? 4 : _settings.AiMaxConcurrency, 1, 8),
+            Math.Clamp(_settings.AiMaxConcurrency <= 0 ? AiTaggingStrategyRules.DefaultMaxConcurrency : _settings.AiMaxConcurrency, 1, 8),
             AiTaggingStrategyRules.BuildDisclosure(_settings),
             _settings.AiSmartSetAcceleration);
     }

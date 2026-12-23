@@ -11,10 +11,11 @@ public sealed record AiStageBindingSet(
 
 public static class AiTaggingStrategyRules
 {
+    public const int DefaultMaxConcurrency = 8;
     public static void NormalizeSettings(AppSettings settings)
     {
         settings.AiProfiles ??= new List<AiConnectionProfile>();
-        settings.AiMaxConcurrency = Math.Clamp(settings.AiMaxConcurrency <= 0 ? 4 : settings.AiMaxConcurrency, 1, 8);
+        settings.AiMaxConcurrency = Math.Clamp(settings.AiMaxConcurrency <= 0 ? AiTaggingStrategyRules.DefaultMaxConcurrency : settings.AiMaxConcurrency, 1, 8);
         var explicitStrategy = AiTaggingStrategies.Normalize(settings.AiTaggingStrategy);
         if (explicitStrategy.Length == 0)
         {
@@ -286,7 +287,7 @@ public static class AiTaggingStrategyRules
             }
         }
 
-        lines.Add($"内置 API 并发上限：{Math.Clamp(settings.AiMaxConcurrency <= 0 ? 4 : settings.AiMaxConcurrency, 1, 8)}（画面任务待处理时研究最多并行 2 张，其余时间可用满并发）。");
+        lines.Add($"内置 API 并发上限：{Math.Clamp(settings.AiMaxConcurrency <= 0 ? AiTaggingStrategyRules.DefaultMaxConcurrency : settings.AiMaxConcurrency, 1, 8)}（画面任务待处理时研究最多并行 2 张，其余时间可用满并发）。");
         return string.Join("\n", lines);
     }
 
