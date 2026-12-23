@@ -72,12 +72,13 @@ public sealed class AlbumCandidateSummaryViewModel : ObservableObject
         EvidenceText = evidenceText;
         OverlapText = overlapText;
         _memberCount = candidate.ImageIds.Length;
-        _coverStatus = candidate.HasAiCover ? "AI 建议封面" : "临时封面（未完成 AI 选封）";
+        _coverStatus = candidate.IsAddition ? "保留原封面和顺序" : candidate.HasAiCover ? "AI 建议封面" : "临时封面（未完成 AI 选封）";
     }
 
     public AlbumCandidate Candidate { get; }
     public PhotoItemViewModel CoverPhoto { get; }
     public Guid CandidateId => Candidate.CandidateId;
+    public string Title => Candidate.IsAddition ? "待追加图片" : "待确认套图";
     public int MemberCount => _memberCount;
     public string EvidenceText { get; }
     public string OverlapText { get; }

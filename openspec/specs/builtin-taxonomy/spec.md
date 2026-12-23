@@ -2,16 +2,16 @@
 
 ## Purpose
 
-定义随应用发布的内置标签库版本、词表与自动升级规则。当前版本为 `builtin-v5`。
+定义随应用发布的内置标签库版本、词表与自动升级规则。当前版本为 `builtin-v6`。
 
 ## Requirements
 
-### Requirement: Current built-in-v5 inventory
-The built-in default library MUST be version `builtin-v5`. It MUST contain exactly 17 types and 207 values: 12 closed types with 202 values and five open multi-select types, each containing only its `none` sentinel.
+### Requirement: Current built-in-v6 inventory
+The built-in default library MUST be version `builtin-v6`. It MUST contain exactly 18 types and 209 values including 12 closed types with 203 values and six open multi-select types, each containing only its `none` sentinel.
 
 | key | 中文 / English | mode | positive + none |
 |---|---|---|---:|
-| `content` | 内容 / Content | single | 10 + 1 |
+| `content` | 内容 / Content | single | 11 + 1 |
 | `closeup` | 人物特写 / Close-up | multi | 9 + 1 |
 | `foot_decor` | 足部装饰 / Footwear & hosiery | multi | 17 + 1 |
 | `rating` | 内容分级 / Rating | single | 3 + 1 |
@@ -28,20 +28,21 @@ The built-in default library MUST be version `builtin-v5`. It MUST contain exact
 | `coser` | Coser / Cosplayer | open multi | none only |
 | `source_platform` | 来源平台 / Source platform | open multi | none only |
 | `source_url` | 原帖链接 / Original link | open multi | none only |
+| `official_cg_url` | 官方 CG 套图链接 / Official CG set URL | open multi | none only |
 
-#### Scenario: Fresh library uses builtin-v5
+#### Scenario: Fresh library uses builtin-v6
 - **WHEN** a user creates a new library
-- **THEN** its tag library version is `builtin-v5`
-- **AND** it has 12 closed types (202 values) and five open types with only their none value
-- **AND** all five open types are multi-select
-- **AND** total type count is 17 and total value count is 207
+- **THEN** its tag library version is `builtin-v6`
+- **AND** it has 12 closed types (203 values) and six open types with only their none value
+- **AND** all six open types are multi-select
+- **AND** total type count is 18 and total value count is 209
 
 #### Scenario: Open types have no fixed vocabulary
 - **WHEN** the old built-in closed vocabularies are inspected
 - **THEN** no IP/character/coser/source values are pre-seeded outside the single none sentinel of each open type
 
 ### Requirement: Content and rating values
-The single-select `content` type MUST keep: `photo`, `illustration`, `anime_frame`, `game_cg`, `comic`, `sketch`, `render_3d`, `ui_screenshot`, `meme`, `text` plus `none=无法判断`. The single-select `rating` type MUST be 全年龄 `general` / 色图 `suggestive` / 黄图 `explicit` plus `none=无法判断`; its description MUST judge visible adult level without inferring character age and MUST NOT treat a cute/young-looking art style by itself as suggestive/explicit.
+The single-select `content` type MUST keep: `photo`, `illustration`, `anime_frame`, `game_cg`, `game_screenshot`, `comic`, `sketch`, `render_3d`, `ui_screenshot`, `meme`, `text` plus `none=无法判断`. The single-select `rating` type MUST be 全年龄 `general` / 色图 `suggestive` / 黄图 `explicit` plus `none=无法判断`; its description MUST judge visible adult level without inferring character age and MUST NOT treat a cute/young-looking art style by itself as suggestive/explicit.
 
 #### Scenario: Rating alternatives
 - **WHEN** the model evaluates an image's rating
@@ -74,8 +75,8 @@ The single-select `content` type MUST keep: `photo`, `illustration`, `anime_fram
 - **WHEN** an older library contains an accessories assignment to `thighhighs`
 - **THEN** that value is removed from accessories by the v4 upgrade and its old assignment is cascade-cleared
 
-### Requirement: builtin-v5 open research guidance
-The built-in open descriptions MUST instruct the model: identify IP names from reliable visible evidence and, when known, emit the official name and common abbreviation as separate values (e.g. `Neon Genesis Evangelion`, `EVA`); identify characters, and for cosplay emit the cosplayed character while optionally identifying the coser as a separate `coser` value; prefer `微博`, `X`, `Pixiv` for `source_platform`; write only direct original-post URLs for `source_url`; search the web when necessary and return none rather than guess or fabricate. `source_url` validation MUST require an absolute http/https URL.
+### Requirement: builtin-v6 open research guidance
+The built-in open descriptions MUST instruct the model: identify IP names from reliable visible evidence and, when known, emit the official name and common abbreviation as separate values (e.g. `Neon Genesis Evangelion`, `EVA`); identify characters, and for cosplay emit the cosplayed character while optionally identifying the coser as a separate `coser` value; prefer `微博`, `X`, `Pixiv` for `source_platform`; write only direct original-post URLs for `source_url`; search the web when necessary and return none rather than guess or fabricate. Both URL fields MUST require absolute HTTP(S) URLs. `official_cg_url` MUST identify the specific official set release and be absent or none if a set cannot be established.
 
 #### Scenario: Unknown IP
 - **WHEN** an image contains no recognizable IP evidence
@@ -86,14 +87,18 @@ The built-in open descriptions MUST instruct the model: identify IP names from r
 - **THEN** `ip` may carry `Neon Genesis Evangelion` and `EVA` as two values for the same image
 
 ### Requirement: Pristine automatic upgrades
-When a library's version and complete definitions exactly match a shipped pristine version (`builtin-v1`, `builtin-v2`, `builtin-v3` or `builtin-v4`), initialization MUST automatically apply `builtin-v5`. Any custom/edited library MUST NOT be auto-overwritten. Types whose definitions did not change MUST keep their definition hashes and active labels; changed/removed definitions follow tag expiry/cascade rules.
-`tag-library/builtin-v5.json` MUST be a definition-only export of the current seed (`isOpen` included for open types), without images/assignments/runs. `tag-library/builtin-v4.json` may remain as a historical snapshot.
+When a library's version and complete definitions exactly match a shipped pristine version (`builtin-v1`, `builtin-v2`, `builtin-v3`, `builtin-v4` or `builtin-v5`), initialization MUST automatically apply `builtin-v6`. Any custom/edited library MUST NOT be auto-overwritten. Types whose definitions did not change MUST keep their definition hashes and active labels; changed/removed definitions follow tag expiry/cascade rules.
+`tag-library/builtin-v6.json` MUST be a definition-only export of the current seed (`isOpen` included for open types), without images/assignments/runs. `tag-library/builtin-v4.json` may remain as a historical snapshot.
 
 #### Scenario: Upgrade a pristine builtin-v4 library
 - **WHEN** the app opens a library with `builtin-v4` exactly matching the shipped v4 seed
-- **THEN** it becomes `builtin-v5`
+- **THEN** it becomes `builtin-v6`
 - **AND** all 12 old types, 202 values and their active closed assignments remain valid without re-AI
-- **AND** the five new open types exist with none only and no old open assignments
+- **AND** the six new open types exist with none only and no old open assignments
+
+#### Scenario: Upgrade a pristine builtin-v5 library
+- **WHEN** the library matches the shipped v5 definitions
+- **THEN** it gains `game_screenshot` and `official_cg_url` without expiring existing content or source assignments
 
 #### Scenario: Customized library is left alone
 - **WHEN** a library has a legacy version but any definition was edited

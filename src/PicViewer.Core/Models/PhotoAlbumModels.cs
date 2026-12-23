@@ -46,6 +46,14 @@ public sealed record AlbumCandidate(
     long CreatedUtcTicks)
 {
     public bool HasAiCover { get; init; }
+    public Guid? TargetAlbumId { get; init; }
+    public long? TargetRevision { get; init; }
+    public bool IsAddition => TargetAlbumId.HasValue;
+    public int MinimumMembers => IsAddition ? 1 : AlbumRules.MinimumMembers;
+
+    // A review can span several persisted model responses. Keep their identities so
+    // confirmation and dismissal can consume all of them in the same transaction.
+    internal Guid[] SourceIds { get; init; } = [CandidateId];
     public string[] SnapshotEvidence() => (string[])Evidence.Clone();
 }
 
@@ -211,6 +219,15 @@ public static class AlbumRules
 
 public static class AlbumEvidenceCodes
 {
+    public const string PortraitShoot = "portrait_shoot";
+    public const string IllustrationVariant = "illustration_variant";
+    public const string SameGame = "same_game_screenshots";
+    public const string OfficialCg = "official_cg_set";
+    public const string SameComic = "same_comic_work";
+
+    internal static bool IsGroupKind(string code) => code is PortraitShoot or IllustrationVariant
+        or SameGame or OfficialCg or SameComic;
+
     public const string SameSetDesign = "same_set_design";
     public const string MatchingProps = "matching_props";
     public const string SaveSequence = "save_sequence";
@@ -224,6 +241,7 @@ public static class AlbumEvidenceCodes
 
     private static readonly HashSet<string> Known = new(StringComparer.Ordinal)
     {
+        PortraitShoot, IllustrationVariant, SameGame, OfficialCg, SameComic,
         SameSetDesign,
         MatchingProps,
         SaveSequence,

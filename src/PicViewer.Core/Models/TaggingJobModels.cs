@@ -348,8 +348,7 @@ public static class TaggingJobCodec
                         errors.Add($"开放式标签值无效：{entry.Type}/{raw}（图片 {item.ImageId}）：{error}");
                         continue;
                     }
-                    else if (string.Equals(type.Key, "source_url", StringComparison.OrdinalIgnoreCase) &&
-                             !OpenTagRules.IsHttpUrl(normalized))
+                    else if (!OpenTagRules.IsValidSource(type.Key, normalized))
                     {
                         errors.Add($"原帖链接必须是有效的 http/https URL：{raw}（图片 {item.ImageId}）");
                         continue;

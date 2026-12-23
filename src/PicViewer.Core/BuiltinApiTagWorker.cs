@@ -334,7 +334,7 @@ public sealed class BuiltinApiTagWorker : IAiTaggingWorker, IDisposable
                 throttle.CooldownUntil,
                 Paused: false,
                 GlobalLimit: _configuredConcurrency,
-                ResearchLimit: Math.Min(2, _configuredConcurrency),
+                ResearchLimit: _configuredConcurrency,
                 VisualRefreshOnly: _deepStrategy && runtime.Binding.Mode == AiTagModes.Visual));
         }
 

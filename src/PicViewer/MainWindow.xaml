@@ -483,7 +483,7 @@
                         <Button Grid.Column="0" Style="{StaticResource SubtleButtonStyle}" Content="‹ 返回相册集"
                                 Click="CloseAlbum_Click" Height="28" Padding="10,2" FontSize="11.5"
                                 AutomationProperties.Name="返回相册集并保留待确认建议" />
-                        <TextBlock Grid.Column="1" Text="待确认建议：可剔除误入图片、调整顺序或改封，确认后才会创建相册集"
+                        <TextBlock Grid.Column="1" Text="{Binding CandidateReviewHint}"
                                    FontSize="11.5" Foreground="{StaticResource InkSoftBrush}" VerticalAlignment="Center"
                                    Margin="12,0,8,0" TextTrimming="CharacterEllipsis" />
                         <Button Grid.Column="2" Style="{StaticResource SecondaryButtonStyle}" Content="忽略此建议"
@@ -694,7 +694,7 @@
                                                                 <controls:RoundedImage Source="{Binding CoverPhoto.Thumbnail}" Radius="6" />
                                                             </Border>
                                                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                                                <TextBlock Text="待确认套图" FontSize="13" FontWeight="SemiBold"
+                                                                <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
                                                                            Foreground="{StaticResource InkBrush}" />
                                                                 <TextBlock Text="{Binding CoverStatus}" FontSize="10.5"
                                                                            Foreground="{StaticResource AccentInkBrush}" Margin="0,3,0,0" />
@@ -937,7 +937,7 @@
                             Click="DiscoverSelected_Click" Height="30" Padding="10,4" FontSize="11.5"
                             Margin="6,0,0,0" IsEnabled="{Binding CanRecognizeSelection}"
                             Visibility="{Binding IsGalleryContent, Converter={StaticResource BoolToVisibility}}"
-                            ToolTip="仅对本批勾选照片识别套图（需至少两张）"
+                            ToolTip="优先匹配已有相册集，支持单张新图。未匹配的勾选图片再识别新套图。"
                             AutomationProperties.Name="识别所选照片套图" />
                     <Button Style="{StaticResource SecondaryButtonStyle}" Content="从本集移除"
                             Click="RemoveBatchFromAlbum_Click" Height="30" Padding="10,4" FontSize="11.5"
@@ -1493,7 +1493,7 @@
                             <TextBlock Text="调整候选成员" Style="{StaticResource SectionLabelStyle}" Margin="1,16,0,7" />
                             <WrapPanel>
                                 <Button Style="{StaticResource SecondaryButtonStyle}" Content="设为封面"
-                                        Click="SetCandidateCover_Click" Height="30" Padding="10,2" FontSize="11"
+                                        Click="SetCandidateCover_Click" Visibility="{Binding CanChooseCandidateCover, Converter={StaticResource BoolToVisibility}}" Height="30" Padding="10,2" FontSize="11"
                                         Margin="0,0,6,6" IsEnabled="{Binding CanSetSelectedCandidateCover}"
                                         AutomationProperties.Name="将选中候选成员设为封面" />
                                 <Button Style="{StaticResource SubtleButtonStyle}" Content="上移"
@@ -1510,9 +1510,9 @@
                                         AutomationProperties.Name="从候选套图中剔除选中成员" />
                             </WrapPanel>
                             <Border Height="1" Background="{StaticResource HairlineBrush}" Margin="0,10,0,12" />
-                            <Button Style="{StaticResource PrimaryButtonStyle}" Content="确认创建相册集"
+                            <Button Style="{StaticResource PrimaryButtonStyle}" Content="{Binding CandidateConfirmText}"
                                     Click="ConfirmCandidate_Click" Height="38"
-                                    AutomationProperties.Name="确认候选并创建相册集" />
+                                    AutomationProperties.Name="{Binding CandidateConfirmText}" />
                             <Button Style="{StaticResource SecondaryButtonStyle}" Content="忽略此建议"
                                     Click="IgnoreCandidate_Click" Height="36" Margin="0,8,0,0"
                                     AutomationProperties.Name="忽略当前候选套图" />

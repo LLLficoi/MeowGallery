@@ -80,7 +80,8 @@ public sealed record TagApplyResult(
 
 public static class BuiltInTagLibrary
 {
-    public const string Version = "builtin-v5";
+    public const string Version = "builtin-v6";
+    public const string LegacyV5Version = "builtin-v5";
     public const string LegacyV4Version = "builtin-v4";
     public const string LegacyV3Version = "builtin-v3";
     public const string LegacyV2Version = "builtin-v2";
@@ -418,8 +419,19 @@ public static class BuiltInTagLibrary
         "Original post link", true, true)
     };
 
-    public static IReadOnlyList<SeedType> Definitions { get; } =
+    public static IReadOnlyList<SeedType> LegacyV5Definitions { get; } =
         LegacyV4Definitions.Concat(OpenDefinitions).ToArray();
+
+    // Keep the content description stable so adding a sibling does not expire v5 assignments.
+    public static IReadOnlyList<SeedType> Definitions { get; } = LegacyV5Definitions
+        .Select(type => type.Key == "content" ? type with
+        {
+            Values = [.. type.Values[..^1], new SeedValue("game_screenshot", "游戏截图", NameEn: "Game screenshot"), type.Values[^1]]
+        } : type)
+        .Append(new SeedType("official_cg_url", "官方 CG 套图链接",
+            [new SeedValue("none", "无", IsNone: true, NameEn: "None")],
+            "仅限游戏 CG。联网核实游戏官方发布者、当前图片与同组 CG 的对应关系，填写能直接定位这套图的官方发布页完整 HTTP(S) 链接。官网首页、账号主页、转载、玩家截图或无法证明同套时填 none。", "Official CG set URL", true, true))
+        .ToArray();
 
     /// <summary>
     /// Shipped builtin-v1 definitions, retained only to recognize a pristine old built-in library
@@ -445,6 +457,12 @@ public static class BuiltInTagLibrary
     };
 
     public static TagLibrary CreateLibrary() => CreateLibrary(Definitions, Version);
+
+    public static TagLibrary CreateLegacyV5Library() => CreateLibrary(LegacyV5Definitions, LegacyV5Version);
+
+    public static bool IsPristineLegacyV5(TagLibrary library)
+        => string.Equals(library.Version, LegacyV5Version, StringComparison.OrdinalIgnoreCase) &&
+           TagLibraryRules.DefinitionsEqual(library, CreateLegacyV5Library().Types);
 
     public static TagLibrary CreateLegacyV4Library() => CreateLibrary(LegacyV4Definitions, LegacyV4Version);
 

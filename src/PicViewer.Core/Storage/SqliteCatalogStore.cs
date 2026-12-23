@@ -23,7 +23,7 @@ public sealed record ImageExclusion(Guid SourceId, string RelativePath, long Exc
 /// </summary>
 public sealed partial class SqliteCatalogStore
 {
-    public const int SchemaVersion = 12;
+    public const int SchemaVersion = 13;
     public const string AppVersion = "1.1.0";
 
     public string StoreRoot { get; }
@@ -209,6 +209,8 @@ public sealed partial class SqliteCatalogStore
         CREATE TABLE IF NOT EXISTS album_candidates (
             candidate_id TEXT PRIMARY KEY,
             scan_batch TEXT NOT NULL,
+            target_album_id TEXT,
+            target_revision INTEGER,
             suggested_cover_image_id TEXT REFERENCES images(image_id) ON DELETE SET NULL,
             has_ai_cover INTEGER NOT NULL DEFAULT 0 CHECK(has_ai_cover IN (0, 1)),
             confidence REAL,
@@ -1950,6 +1952,13 @@ public sealed partial class SqliteCatalogStore
             if (userVersion < 12)
             {
                 connection.Execute(AiStageSchemaSql);
+            }
+
+            if (userVersion < 13 && connection.ExecuteScalarInt64(
+                    "SELECT COUNT(*) FROM pragma_table_info('album_candidates') WHERE name = 'target_album_id'") == 0)
+            {
+                connection.ExecuteNonQuery("ALTER TABLE album_candidates ADD COLUMN target_album_id TEXT");
+                connection.ExecuteNonQuery("ALTER TABLE album_candidates ADD COLUMN target_revision INTEGER");
             }
 
             connection.ExecuteNonQuery("UPDATE meta SET value = ? WHERE key = 'schema_version'",

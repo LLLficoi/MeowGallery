@@ -84,6 +84,15 @@ public static class OpenTagRules
     public static string NormalizeKey(string? value)
         => string.IsNullOrWhiteSpace(value) ? string.Empty : value.Trim();
 
+    public static bool IsValidSource(string key, string value)
+        => key.ToLowerInvariant() switch
+        {
+            "source_url" => IsHttpUrl(value),
+            "official_cg_url" => IsHttpUrl(value) && Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+                                 uri.UserInfo.Length == 0 && uri.AbsolutePath.Trim('/').Length > 0,
+            _ => true
+        };
+
     public static bool IsHttpUrl(string? value)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Any(char.IsWhiteSpace))

@@ -269,11 +269,11 @@ public static class AiTaggingStrategyRules
             var options = new List<string>();
             if (settings.AiSmartRecheckCoser) options.Add("Coser");
             if (settings.AiSmartRecheckSourcePlatform) options.Add("来源平台");
-            if (settings.AiSmartRecheckSourceUrl) options.Add("原帖链接");
+            if (settings.AiSmartRecheckSourceUrl) options.Add("原帖及官方 CG 套图链接");
             lines.Add("来源补查：" + (options.Count == 0 ? "全部关闭" : string.Join("、", options)) + "。");
         }
 
-        lines.Add($"内置 API 并发上限：{Math.Clamp(settings.AiMaxConcurrency <= 0 ? 4 : settings.AiMaxConcurrency, 1, 8)}（研究最多 2 张并行）。");
+        lines.Add($"内置 API 并发上限：{Math.Clamp(settings.AiMaxConcurrency <= 0 ? 4 : settings.AiMaxConcurrency, 1, 8)}（画面任务待处理时，研究最多并行 2 张）。");
         return string.Join("\n", lines);
     }
 }

@@ -7,13 +7,13 @@
 ## Requirements
 
 ### Requirement: SQLite index and schema evolution
-The system MUST persist library, tag and AI-queue state in SQLite (`library.sqlite`, WAL mode) using Windows `winsqlite3.dll` with no additional NuGet database dependency. The current schema version is 10. Upgrading an older healthy schema MUST run automatically in one transaction and preserve existing data and identities; schema v10 adds `tag_types.is_open` and `image_open_tags`.
+The system MUST persist library, tag and AI-queue state in SQLite (`library.sqlite`, WAL mode) using Windows `winsqlite3.dll` with no additional NuGet database dependency. The current schema version is 13. Upgrading an older healthy schema MUST run automatically in one transaction and preserve existing data and identities; schema v13 adds nullable `target_album_id` and `target_revision` to `album_candidates` for incremental review.
 
 #### Scenario: Open a healthy old schema
 - **WHEN** the app opens a v7 library database
-- **THEN** schema upgrades run to v10 in one transaction
+- **THEN** schema upgrades run to v13 in one transaction
 - **AND** existing images, sources, assignments and their tags remain available
-- **AND** `PRAGMA user_version` is 10
+- **AND** `PRAGMA user_version` is 13
 
 ### Requirement: Core schema content
 Schema v10 MUST include typed tag tables (`tag_types` with `multi_select` and `is_open`, `tag_values`), per-image multi-row closed assignments with primary key `(image_id, type_id, value_id)` and `definition_hash`, per-image open assignments in `image_open_tags` keyed by `(image_id, type_id, value)` with `is_none`, `assigned_by`, assigned ticks, confidence and type-level `definition_hash`, AI run ledger (`ai_tag_runs`, `ai_tag_run_images`), and persistent `exclusions`. WAL/SHM files, locks and backups are runtime data and MUST NOT be committed.
@@ -70,3 +70,10 @@ Thumbnails SHALL be decoded lazily, cached on disk under the active store, bound
 - **THEN** thumbnails are decoded on demand and written to the store cache
 - **AND** repeated requests for the same visible image do not trigger duplicate concurrent decodes
 - **AND** leaving the viewport allows large bitmaps to leave memory via the LRU bound
+
+### Requirement: Durable album additions
+The store MUST preserve new-set suggestions during the schema upgrade and persist append targets and expected revisions. Confirmation MUST atomically consume all contributing suggestions and append the approved new IDs in order while retaining the target identity, name, order and cover.
+
+#### Scenario: Stale target or failed write
+- **WHEN** the target changed or disappeared, or the transaction fails
+- **THEN** confirmation MUST NOT modify any album or create an alternative album

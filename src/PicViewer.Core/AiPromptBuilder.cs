@@ -22,6 +22,11 @@ public static class AiPromptBuilder
     private static void AppendTypeDefinitions(StringBuilder builder, IReadOnlyList<TaggingJobType> types)
     {
         builder.AppendLine("TAG TYPE DEFINITIONS (authoritative; define exactly the requested scope):");
+        if (types.Any(t => t.Key == "content" && t.Values.Any(v => v.Key == "game_screenshot")))
+        {
+            builder.AppendLine("- content: game_screenshot = actual gameplay captures including in-game menus and HUD. Distinguish static game artwork (game_cg), fan illustrations (illustration) and non-game UI (ui_screenshot).");
+        }
+
         foreach (var type in types)
         {
             builder.AppendLine(
@@ -143,8 +148,13 @@ public static class AiPromptBuilder
             builder.AppendLine("- source_url: only directly locatable original-post URLs beginning with http:// or https:// verified to point to this original image/post; never return profile pages, search pages, image CDN URLs, repost aggregators or fabricated URLs; each value is one URL; otherwise none.");
         }
 
+        if (requestedKeys.Contains("official_cg_url"))
+        {
+            builder.AppendLine("- official_cg_url: only for static game CG. Read and verify a publisher-controlled release page explicitly grouping this image with other CG as one set. Use the same canonical release URL for the whole set. For unrelated content, unverified sources, a general gallery or an individual image without set evidence, return none.");
+        }
+
         var hasCustomOpen = requestedTypes.Any(t => t.OpenEnded &&
-            t.Key is not ("ip" or "character" or "coser" or "source_platform" or "source_url"));
+            t.Key is not ("ip" or "character" or "coser" or "source_platform" or "source_url" or "official_cg_url"));
         if (hasCustomOpen)
         {
             builder.AppendLine("- Custom open types: follow the type description as the authoritative brief and return normalized free-form values or the none key. Never output fixed positive keys for an open type.");

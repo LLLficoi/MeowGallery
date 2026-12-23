@@ -21,7 +21,7 @@ public static class AiTagScope
 
     private static readonly HashSet<string> SourceOpenKeys = new(StringComparer.OrdinalIgnoreCase)
     {
-        "coser", "source_platform", "source_url"
+        "coser", "source_platform", "source_url", "official_cg_url"
     };
 
     public static bool IsTypeEligible(TagTypeDefinition type, string mode)
@@ -56,6 +56,37 @@ public static class AiTagScope
             .Where(a => a.IsManual && !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, a))
             .Select(a => (a.ImageId, a.TypeId)));
         return keys;
+    }
+
+    // Fill-missing can span an entire library. Resolve the two assignment tables
+    // once per batch instead of scanning both again for every selected image.
+    internal static HashSet<(Guid ImageId, int TypeId)> GetExcludedTypes(
+        LibraryService library, string operationKind, HashSet<Guid> selected,
+        HashSet<(Guid ImageId, int TypeId)>? manualKeys = null)
+    {
+        var excluded = manualKeys is null ? GetManualKeys(library) : new HashSet<(Guid, int)>(manualKeys);
+        if (operationKind != AiTagOperations.FillMissing) return excluded;
+
+        var content = library.TagLibrary.FindType("content");
+        var cg = content?.FindValue("game_cg");
+        var release = library.TagLibrary.FindType("official_cg_url");
+        foreach (var row in library.TagAssignments)
+        {
+            if (!selected.Contains(row.ImageId) || TagLibraryRules.IsAssignmentExpired(library.TagLibrary, row))
+                continue;
+            if (row.IsAi) excluded.Add((row.ImageId, row.TypeId));
+            // A new CG-only field must not cause a paid upload for an otherwise complete v5 photo.
+            if (release != null && row.TypeId == content?.TypeId && row.ValueId != cg?.ValueId)
+                excluded.Add((row.ImageId, release.TypeId));
+        }
+
+        foreach (var row in library.OpenTagAssignments)
+        {
+            if (selected.Contains(row.ImageId) && row.IsAi && !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, row))
+                excluded.Add((row.ImageId, row.TypeId));
+        }
+
+        return excluded;
     }
 
     public static HashSet<int> GetActiveAiTypeIds(LibraryService library, Guid imageId)
@@ -137,14 +168,16 @@ public static class AiTagScope
         Guid imageId,
         string operationKind,
         HashSet<(Guid ImageId, int TypeId)> manualKeys)
+        => ComputeTargets(library, imageId, operationKind, GetExcludedTypes(library, operationKind, [imageId], manualKeys));
+
+    private static List<string> ComputeTargets(LibraryService library, Guid imageId, string operationKind,
+        HashSet<(Guid ImageId, int TypeId)> excluded)
     {
-        var fill = operationKind == AiTagOperations.FillMissing;
-        var activeAiTypes = fill ? GetActiveAiTypeIds(library, imageId) : new HashSet<int>();
         var result = new List<string>();
         foreach (var type in library.TagLibrary.Types
                      .OrderBy(t => t.DisplayOrder).ThenBy(t => t.TypeId))
         {
-            if (manualKeys.Contains((imageId, type.TypeId)))
+            if (excluded.Contains((imageId, type.TypeId)))
             {
                 continue;
             }
@@ -159,23 +192,32 @@ public static class AiTagScope
                 continue;
             }
 
-            if (fill && activeAiTypes.Contains(type.TypeId))
-            {
-                continue;
-            }
-
             result.Add(type.Key);
         }
 
         return result;
     }
 
+    private static bool HasGameCgTag(LibraryService library, Guid imageId)
+    {
+        var type = library.TagLibrary.FindType("content");
+        return type?.FindValue("game_cg") is { } cg &&
+               library.TagAssignments.Any(a => a.ImageId == imageId && a.TypeId == type.TypeId &&
+                   a.ValueId == cg.ValueId && !TagLibraryRules.IsAssignmentExpired(library.TagLibrary, a));
+    }
+
     public static AiTagOperationPlan BuildOperationPlan(
+        LibraryService library, Guid imageId, string strategy, string operationKind, out string? error)
+        => BuildOperationPlan(library, imageId, strategy, operationKind, out error,
+            GetExcludedTypes(library, operationKind, [imageId]));
+
+    internal static AiTagOperationPlan BuildOperationPlan(
         LibraryService library,
         Guid imageId,
         string strategy,
         string operationKind,
-        out string? error)
+        out string? error,
+        HashSet<(Guid ImageId, int TypeId)> excluded)
     {
         error = null;
         if (!AiTagOperations.IsKnown(operationKind))
@@ -185,8 +227,7 @@ public static class AiTagScope
                 Array.Empty<string>());
         }
 
-        var manualKeys = GetManualKeys(library);
-        var max = ComputeOperationMaxTypes(library, imageId, operationKind, manualKeys);
+        var max = ComputeTargets(library, imageId, operationKind, excluded);
         var maxSet = max.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         if (operationKind == AiTagOperations.VisualRefresh)
@@ -349,11 +390,21 @@ public static class AiTagScope
             }
         }
 
+        // Fill-missing and manual content overrides can leave content outside the visual request.
+        bool IsGameCg()
+        {
+            if (visualByType.TryGetValue("content", out var content))
+                return content.Any(t => t.ValueKey == "game_cg");
+
+            return HasGameCgTag(library, imageId);
+        }
+
         var sourceOptions = new List<(bool Enabled, string Key)>
         {
             (operation.SmartRecheckCoser, "coser"),
             (operation.SmartRecheckSourcePlatform, "source_platform"),
-            (operation.SmartRecheckSourceUrl, "source_url")
+            (operation.SmartRecheckSourceUrl, "source_url"),
+            (operation.SmartRecheckSourceUrl && IsGameCg(), "official_cg_url")
         };
         foreach (var (enabled, key) in sourceOptions)
         {

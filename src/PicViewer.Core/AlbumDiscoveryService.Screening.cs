@@ -12,7 +12,7 @@ public sealed partial class AlbumDiscoveryService
 {
     private static readonly Regex TrailingDigitsRegex = new(@"^(.*?)(\d+)$", RegexOptions.Compiled);
 
-    private static LocalFeature ExtractFeature(ImageRecord record)
+    private static LocalFeature ExtractFeature(ImageRecord record, AlbumSignals signals)
     {
         try
         {
@@ -24,7 +24,7 @@ public sealed partial class AlbumDiscoveryService
             var height = bgra.PixelHeight;
             if (width <= 0 || height <= 0)
             {
-                return new LocalFeature { Readable = false };
+                return new LocalFeature { Signals = signals, Readable = false };
             }
 
             var stride = width * 4;
@@ -113,7 +113,11 @@ public sealed partial class AlbumDiscoveryService
 
             return new LocalFeature
             {
+                Signals = signals,
                 Readable = true,
+                Aspect = (double)width / height,
+                Edges = signals.Kind is null or AlbumEvidenceCodes.IllustrationVariant
+                    ? CompositionEdges(pixels, width, height) : [],
                 GridColors = grid,
                 DHash = hash,
                 AverageR = (grid[0] + grid[3] + grid[6] + grid[9] + grid[12] + grid[15] +
@@ -129,7 +133,7 @@ public sealed partial class AlbumDiscoveryService
         }
         catch (Exception)
         {
-            return new LocalFeature { Readable = false };
+            return new LocalFeature { Signals = signals, Readable = false };
         }
     }
 
@@ -144,7 +148,7 @@ public sealed partial class AlbumDiscoveryService
         var links = new Dictionary<Guid, Dictionary<Guid, NeighborLink>>();
         void AddLink(Guid a, Guid b, string channel, double weight)
         {
-            if (a == b)
+            if (a == b || !CanCompare(features[a], features[b]))
             {
                 return;
             }
@@ -181,6 +185,36 @@ public sealed partial class AlbumDiscoveryService
             if (reverse.Channels.Add(channel))
             {
                 reverse.Score += weight;
+            }
+        }
+
+        // Nominate the same exact title or release across directories, regardless of colour,
+        // filename, scene or save time. Bound even a very large title to a sliding window.
+        var works = new Dictionary<(string Kind, string Key), List<Guid>>();
+        foreach (var id in readableIds)
+        {
+            var signals = features[id].Signals;
+            var kind = signals.Kind;
+            if (kind is not (AlbumEvidenceCodes.SameGame or AlbumEvidenceCodes.SameComic or AlbumEvidenceCodes.OfficialCg))
+                continue;
+
+            var official = kind == AlbumEvidenceCodes.OfficialCg;
+            foreach (var value in official ? signals.Releases : signals.Titles)
+            {
+                var key = (kind, official ? value : value.ToUpperInvariant());
+                if (!works.TryGetValue(key, out var bucket)) works[key] = bucket = [];
+                bucket.Add(id);
+            }
+        }
+
+        foreach (var ((kind, _), bucket) in works)
+        {
+            bucket.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(recordsById[a].FilePath, recordsById[b].FilePath));
+            for (var i = 0; i < bucket.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                for (var j = i + 1; j < Math.Min(bucket.Count, i + AlbumDiscoveryBudget.MaxImagesPerPage); j++)
+                    AddLink(bucket[i], bucket[j], kind == AlbumEvidenceCodes.OfficialCg ? "release" : "work", 5);
             }
         }
 
@@ -429,7 +463,7 @@ public sealed partial class AlbumDiscoveryService
             cancellationToken.ThrowIfCancellationRequested();
             var feature = features[id];
             var colorKey = $"{(int)(feature.AverageR / 32):0}{(int)(feature.AverageG / 32):0}{(int)(feature.AverageB / 32):0}";
-            var hashKey = ((feature.DHash >> 52) & 0xFFF).ToString("X3");
+
             if (!colorBuckets.TryGetValue(colorKey, out var colorList))
             {
                 colorList = new List<Guid>();
@@ -437,13 +471,16 @@ public sealed partial class AlbumDiscoveryService
             }
 
             colorList.Add(id);
-            if (!hashBuckets.TryGetValue(hashKey, out var hashList))
+            // A local edit can change the first hash band and a restyle can change
+            // the entire palette. Search independent bands for illustration variants.
+            var bands = feature.Signals.Kind is null or AlbumEvidenceCodes.IllustrationVariant ? 4 : 1;
+            for (var band = 0; band < bands; band++)
             {
-                hashList = new List<Guid>();
-                hashBuckets[hashKey] = hashList;
+                var bits = (feature.DHash >> (52 - band * 16)) & 0xFFF;
+                var hashKey = $"{band}:{bits:X3}";
+                if (!hashBuckets.TryGetValue(hashKey, out var hashList)) hashBuckets[hashKey] = hashList = [];
+                hashList.Add(id);
             }
-
-            hashList.Add(id);
         }
 
         var visualCandidates = new Dictionary<Guid, List<(Guid Other, double Distance)>>();
@@ -461,12 +498,16 @@ public sealed partial class AlbumDiscoveryService
             });
             for (var i = 0; i < bucket.Count; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var limit = Math.Min(bucket.Count, i + (hashBucket ? 24 : 32));
                 for (var j = i + 1; j < limit; j++)
                 {
                     var a = bucket[i];
                     var b = bucket[j];
-                    var distance = VisualDistance(features[a], features[b]);
+                    if (!CanCompare(features[a], features[b])) continue;
+                    var illustration = features[a].Signals.Kind == AlbumEvidenceCodes.IllustrationVariant ||
+                                       features[b].Signals.Kind == AlbumEvidenceCodes.IllustrationVariant;
+                    var distance = illustration ? 0 : VisualDistance(features[a], features[b]);
                     if (distance > 0.36)
                     {
                         continue;
@@ -538,7 +579,6 @@ public sealed partial class AlbumDiscoveryService
         CancellationToken cancellationToken)
     {
         var recordsById = records.ToDictionary(r => r.ImageId);
-        var readableSet = readableIds.ToHashSet();
         var ordered = readableIds.ToList();
         ordered.Sort((a, b) =>
         {
@@ -548,96 +588,67 @@ public sealed partial class AlbumDiscoveryService
             return cmp != 0 ? cmp : a.CompareTo(b);
         });
 
-        var pages = new List<PlannedPage>();
-        if (ordered.Count < 2)
-        {
-            return pages;
-        }
-
+        // For small selections compare even unrelated filenames, but never bypass
+        // the content and composition gates just because everything fits on a sheet.
         if (ordered.Count <= AlbumDiscoveryBudget.MaxImagesPerPage)
         {
-            pages.Add(new PlannedPage(ordered));
-            return pages;
+            var eligible = ordered.Where(id => ordered.Any(other => id != other &&
+                CanCompare(features[id], features[other]))).ToList();
+            return eligible.Count >= 2 ? [new PlannedPage(eligible)] : [];
         }
 
-        var comparedPairs = new HashSet<string>(StringComparer.Ordinal);
-        var maxPages = budget.MaxGroupPages;
-        var progress = true;
-        while (progress && pages.Count < maxPages)
+        // Cover new images first. Expand through the strongest neighbours on the current
+        // sheet and keep up to two prior references for explicit cross-page verification.
+        var pages = new List<PlannedPage>();
+        var covered = new HashSet<Guid>();
+        foreach (var anchor in ordered)
         {
-            progress = false;
-            foreach (var anchor in ordered)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (pages.Count >= budget.MaxGroupPages) break;
+            if (covered.Contains(anchor) || !links.TryGetValue(anchor, out var adjacent)) continue;
+
+            var members = new List<Guid> { anchor };
+            members.AddRange(adjacent.Where(p => covered.Contains(p.Key))
+                .OrderByDescending(p => p.Value.Score).ThenBy(p => p.Key).Take(2).Select(p => p.Key));
+            var frontier = new Dictionary<Guid, double>();
+            for (var index = 0; members.Count < AlbumDiscoveryBudget.MaxImagesPerPage;)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (pages.Count >= maxPages)
+                while (index < members.Count)
                 {
-                    break;
-                }
-
-                if (!links.TryGetValue(anchor, out var anchorLinks) || anchorLinks.Count == 0)
-                {
-                    continue;
-                }
-
-                var neighbors = anchorLinks
-                    .Where(pair => readableSet.Contains(pair.Key) && pair.Key != anchor)
-                    .OrderByDescending(pair => pair.Value.Channels.Count)
-                    .ThenByDescending(pair => pair.Value.Score)
-                    .ThenBy(pair => pair.Key)
-                    .Take(budget.MaxNeighborsPerImage)
-                    .ToList();
-                var fresh = neighbors
-                    .Where(pair => !comparedPairs.Contains(PairKey(anchor, pair.Key)))
-                    .ToList();
-                if (fresh.Count == 0)
-                {
-                    continue;
-                }
-
-                var members = new List<Guid> { anchor };
-                foreach (var neighbor in fresh)
-                {
-                    if (members.Count >= AlbumDiscoveryBudget.MaxImagesPerPage)
+                    foreach (var (id, link) in links[members[index++]].OrderByDescending(p => p.Value.Score)
+                                 .ThenBy(p => p.Key).Take(budget.MaxNeighborsPerImage))
                     {
-                        break;
-                    }
-
-                    if (!members.Contains(neighbor.Key))
-                    {
-                        members.Add(neighbor.Key);
+                        if (covered.Contains(id) || members.Contains(id)) continue;
+                        frontier[id] = frontier.GetValueOrDefault(id) + link.Score;
                     }
                 }
 
-                foreach (var member in members)
-                {
-                    foreach (var other in members)
-                    {
-                        if (member != other)
-                        {
-                            comparedPairs.Add(PairKey(member, other));
-                        }
-                    }
-                }
-
-                pages.Add(new PlannedPage(members));
-                progress = true;
+                if (frontier.Count == 0) break;
+                var next = frontier.MaxBy(p => p.Value).Key;
+                members.Add(next);
+                frontier.Remove(next);
             }
+
+            if (members.Count < 2) continue;
+            covered.UnionWith(members);
+            pages.Add(new PlannedPage(members));
         }
 
         return pages;
     }
 
-    private static string PairKey(Guid a, Guid b)
-        => string.CompareOrdinal(a.ToString("N"), b.ToString("N")) <= 0
-            ? a.ToString("N") + "|" + b.ToString("N")
-            : b.ToString("N") + "|" + a.ToString("N");
-
     private static List<string> BuildRelativeCues(
-        IReadOnlyList<Guid> imageIds,
-        Dictionary<Guid, Dictionary<Guid, NeighborLink>> links,
-        DiscoverySnapshot snapshot)
+        IReadOnlyList<Guid> imageIds, AlbumDiscoveryPreparation preparation)
     {
+        var links = preparation.Links;
         var cues = new List<(double Score, string Cue)>();
+        // Only relative membership is sent. Never send the underlying title or URL.
+        var releases = imageIds.SelectMany((id, index) => preparation.Features[id].Signals.Releases
+            .Select(url => (url, slot: index + 1))).GroupBy(item => item.url, StringComparer.Ordinal);
+        foreach (var release in releases.Where(group => group.Count() > 1))
+            cues.Add((100, "slots " + string.Join(", ", release.Select(item => item.slot)) +
+                " share one verified official CG set release"));
+
         for (var i = 0; i < imageIds.Count; i++)
         {
             for (var j = i + 1; j < imageIds.Count; j++)
@@ -649,6 +660,9 @@ public sealed partial class AlbumDiscoveryService
                 }
 
                 var slots = $"slots {i + 1} and {j + 1}";
+                if (link.Channels.Contains("work"))
+                    cues.Add((link.Score, slots + " have a matching work title clue"));
+
                 if (link.Channels.Contains("capture"))
                 {
                     cues.Add((link.Score, slots + " have nearby capture times"));

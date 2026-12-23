@@ -72,12 +72,15 @@ public sealed partial class AlbumDiscoveryService : IDisposable
             }
         }
 
-        if (scopeRecords.Count < 2)
-        {
-            throw new InvalidOperationException(skipped > 0 && scopeCount >= 2
-                ? "所选图片中可用的不足两张，无法识别套图。"
-                : "套图识别至少需要两张不同的图片。");
-        }
+        var albums = _library.Albums.ToArray();
+        if (scopeRecords.Count == 0 || (scopeRecords.Count < 2 && albums.Length == 0))
+            throw new InvalidOperationException("新建套图至少需要两张可用图片，已有相册集时可识别单张新图。");
+
+        var scopeIds = scopeRecords.Select(r => r.ImageId).ToHashSet();
+        var assigned = albums.SelectMany(a => a.ImageIds).ToHashSet();
+        var references = albums.SelectMany(ReferenceIds).ToHashSet();
+        foreach (var id in references.Except(scopeIds))
+            if (allById.TryGetValue(id, out var sample)) scopeRecords.Add(sample);
 
         var storeId = _library.StoreId;
         var revision = _library.StoreRevision;
@@ -88,6 +91,7 @@ public sealed partial class AlbumDiscoveryService : IDisposable
             records.ToDictionary(r => r.ImageId, r => r),
             records.ToDictionary(r => r.ImageId, AlbumRules.SignatureOf));
 
+        var signals = ReadSignals(snapshot.Records.Keys);
         var features = new Dictionary<Guid, LocalFeature>();
         var readableCount = 0;
         var processed = 0;
@@ -102,7 +106,13 @@ public sealed partial class AlbumDiscoveryService : IDisposable
         await Parallel.ForEachAsync(records, parallel, (record, token) =>
         {
             token.ThrowIfCancellationRequested();
-            var feature = ExtractFeature(record);
+            var signal = signals[record.ImageId];
+            // Skip decoding unsupported media and CG lacking a verified release.
+            var feature = signal.Kind == AlbumSignals.Excluded ||
+                          (signal.Kind == AlbumEvidenceCodes.OfficialCg && signal.Releases.Count == 0)
+                || (assigned.Contains(record.ImageId) && !references.Contains(record.ImageId))
+                ? new LocalFeature { Signals = signal }
+                : ExtractFeature(record, signal);
             lock (features)
             {
                 features[record.ImageId] = feature;
@@ -124,24 +134,27 @@ public sealed partial class AlbumDiscoveryService : IDisposable
         }).ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
-        var unreadable = features.Values.Count(f => !f.Readable);
         var readableIds = records.Where(r => features[r.ImageId].Readable).Select(r => r.ImageId).ToList();
+        var free = readableIds.Where(id => scopeIds.Contains(id) && !assigned.Contains(id)).ToList();
+        readableCount = free.Count;
+        var filteredOrUnreadable = scopeIds.Count - free.Count;
         var links = BuildLinks(records, features, readableIds, budget, cancellationToken);
-        var unmatched = readableIds.Count(id => !links.TryGetValue(id, out var map) || map.Count == 0);
-        var pages = PlanPages(records, features, readableIds, links, budget, cancellationToken);
+        var pages = PlanIncrementalPages(records, features, free, albums, links, budget, cancellationToken);
+        var unmatched = free.Count - pages.SelectMany(p => p.ImageIds.Skip(p.ReferenceCount)).Distinct().Count();
         progress?.Report(new AlbumDiscoveryProgress(
-            "本机初筛完成", total, total, readableCount, skipped + unreadable, unmatched, 0, 0, 0,
+            "本机初筛完成", total, total, readableCount, skipped + filteredOrUnreadable, unmatched, 0, 0, 0,
             budget.TotalRequestBudget, false));
 
         return new AlbumDiscoveryPreparation(
             scanBatchId,
             snapshot,
+            scopeIds,
             features,
             links,
             pages,
             scopeCount,
             readableCount,
-            skipped + unreadable,
+            skipped + filteredOrUnreadable,
             unmatched,
             budget);
     }
@@ -190,6 +203,7 @@ public sealed partial class AlbumDiscoveryService : IDisposable
             var createdIds = new List<Guid>();
             var proposed = new List<ProposedGroup>();
             var suppressedSets = new List<HashSet<Guid>>();
+            var longCandidates = new List<(string Kind, HashSet<Guid> Members)>();
             var groupPages = preparation.Pages.Count;
             var pageIndex = 0;
 
@@ -200,7 +214,15 @@ public sealed partial class AlbumDiscoveryService : IDisposable
 
             foreach (var existingCandidate in _library.AlbumCandidates)
             {
-                suppressedSets.Add(existingCandidate.ImageIds.ToHashSet());
+                var members = existingCandidate.ImageIds.ToHashSet();
+                suppressedSets.Add(members);
+                // A repeated full scan of a previously verified multi-page candidate
+                // should not save each fragment again. Keep manual album overlaps,
+                // earlier rule versions and explicit smaller selections reviewable.
+                if (members.Count > AlbumDiscoveryBudget.MaxImagesPerPage &&
+                    existingCandidate.Evidence.FirstOrDefault(AlbumEvidenceCodes.IsGroupKind) is { } kind &&
+                    members.All(snapshot.Records.ContainsKey))
+                    longCandidates.Add((kind, members));
             }
 
             var token = cancellationToken;
@@ -208,29 +230,36 @@ public sealed partial class AlbumDiscoveryService : IDisposable
                 "准备上传套图比较页…", 0, groupPages, preparation.ReadableCount, preparation.SkippedCount,
                 preparation.UnmatchedCount, 0, 0, 0, totalBudget, false));
 
+            var matched = _library.AlbumCandidates.Where(c => c.IsAddition &&
+                    _library.FindAlbum(c.TargetAlbumId!.Value)?.Revision == c.TargetRevision)
+                .SelectMany(c => c.ImageIds).ToHashSet();
             foreach (var page in preparation.Pages)
             {
+                pageIndex++;
+                var pageIds = page.ImageIds.Where((id, index) => index < page.ReferenceCount || !matched.Contains(id)).ToList();
                 if (cancellationToken.IsCancellationRequested)
                 {
                     return BuildResult(preparation, true, null, createdIds, counter.Sent, failedPages, duplicateSkipped);
                 }
 
+                if (pageIds.Count < 2 || pageIds.Count == page.ReferenceCount) continue;
                 if (counter.Sent >= totalBudget)
                 {
                     break;
                 }
 
-                if (!SnapshotIsCurrent(snapshot, page.ImageIds))
+                if (!SnapshotIsCurrent(snapshot, pageIds) || !PageMembershipIsCurrent(page, pageIds))
                 {
-                    return BuildResult(preparation, false, "范围图片已被修改、移除或图库发生切换，任务已停止。",
+                    return BuildResult(preparation, false, "图片、相册集或图库已变化，请重新识别。",
                         createdIds, counter.Sent, failedPages, duplicateSkipped);
                 }
 
-                pageIndex++;
                 var requestId = $"page-{pageIndex}-{Guid.NewGuid():N}";
-                var slots = page.ImageIds.Select((id, index) => new AlbumPageSlot(index + 1,
+                var slots = pageIds.Select((id, index) => new AlbumPageSlot(index + 1,
                     ResolveCurrentRecord(snapshot, id) ?? snapshot.Records[id])).ToList();
-                var cues = BuildRelativeCues(page.ImageIds, preparation.Links, snapshot);
+                var cues = BuildRelativeCues(pageIds, preparation);
+                if (page.Target != null)
+                    cues.Insert(0, $"The first {page.ReferenceCount} slots are reference members of an existing set. Return only groups linking new images to reference members under the same content rules. Never group by proximity alone.");
                 var pageRequest = new AlbumGroupingPageRequest(requestId, slots, cues);
                 AlbumGroupingPageResult pageResult;
                 try
@@ -238,8 +267,11 @@ public sealed partial class AlbumDiscoveryService : IDisposable
                     counter.Sent++;
                     pageResult = await _harness.ComparePageAsync(
                         profile, apiKey, pageRequest, token,
-                        attemptToken => ValidateBeforeAttempt(snapshot, page.ImageIds, profile, apiKey, attemptToken))
+                        attemptToken => ValidateBeforeAttempt(snapshot, pageIds, profile, apiKey, attemptToken, page))
                         .ConfigureAwait(false);
+                    if (!SnapshotIsCurrent(snapshot, pageIds) || !PageMembershipIsCurrent(page, pageIds))
+                        return BuildResult(preparation, false, "图片或相册集已变化，已丢弃本页结果。",
+                            createdIds, counter.Sent, failedPages, duplicateSkipped);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -269,21 +301,40 @@ public sealed partial class AlbumDiscoveryService : IDisposable
                     }
 
                     var memberIds = resultGroup.Members
-                        .Select(slotNumber => page.ImageIds[slotNumber - 1])
+                        .Select(slotNumber => pageIds[slotNumber - 1])
                         .Distinct()
                         .ToList();
-                    if (memberIds.Count < 2)
+                    var kind = resultGroup.Evidence.Single(AlbumEvidenceCodes.IsGroupKind);
+                    if (!SupportsGroup(memberIds, kind, preparation.Features))
                     {
                         continue;
                     }
 
-                    var coverId = page.ImageIds[resultGroup.Cover - 1];
+                    if (page.Target is { } target)
+                    {
+                        var additions = memberIds.Except(pageIds.Take(page.ReferenceCount)).ToList();
+                        if (additions.Count == memberIds.Count || additions.Count == 0) continue;
+                        var added = await SaveAdditionAsync(preparation, target, additions, resultGroup, token)
+                            .ConfigureAwait(false);
+                        if (added.HasValue)
+                        {
+                            matched.UnionWith(additions);
+                            createdIds.Add(added.Value);
+                        }
+                        continue;
+                    }
+
+                    if (longCandidates.Any(c => c.Kind == kind && c.Members.IsSupersetOf(memberIds)))
+                    {
+                        duplicateSkipped++;
+                        continue;
+                    }
+
+                    var coverId = pageIds[resultGroup.Cover - 1];
                     var matchingGroups = proposed
                         .Where(g => !g.Ignored && g.Members.Any(memberIds.Contains))
                         .ToList();
-                    var exact = proposed.FirstOrDefault(g =>
-                        !g.Ignored && AlbumRules.SameIdSet(g.Members, memberIds));
-                    if (exact is not null)
+                    if (matchingGroups.Any(g => !g.Evidence.Contains(kind) || g.Members.IsSupersetOf(memberIds)))
                     {
                         continue;
                     }
@@ -367,10 +418,10 @@ public sealed partial class AlbumDiscoveryService : IDisposable
                 }
 
                 ReportProgress(progress, "正在比较候选套图…", pageIndex, groupPages,
-                    preparation, failedPages, proposed.Count(g => !g.Ignored), counter.Sent, totalBudget);
+                    preparation, failedPages, createdIds.Count(id => _library.FindAlbumCandidate(id) != null), counter.Sent, totalBudget);
             }
 
-            var finalIds = createdIds.Distinct().ToList();
+            var finalIds = createdIds.Distinct().Where(id => _library.FindAlbumCandidate(id) != null).ToList();
             var overlapping = CountOverlapping(finalIds);
             var error = groupPages > 0 && failedPages == groupPages
                 ? $"全部 {failedPages} 个比较页均失败，请检查网络和模型响应后重试。"
@@ -408,6 +459,10 @@ public sealed partial class AlbumDiscoveryService : IDisposable
         List<HashSet<Guid>> suppressedSets,
         List<Guid> createdIds)
     {
+        var kind = resultGroup.Evidence.Single(AlbumEvidenceCodes.IsGroupKind);
+        if (!SupportsGroup(existing.Members.Union(pageMembers).ToList(), kind, preparation.Features))
+            return VerificationOutcome.NotMerged;
+
         existing.MergeAttempts++;
         if (existing.MergeAttempts > preparation.Budget.MaxVerificationRequests)
         {
@@ -470,9 +525,9 @@ public sealed partial class AlbumDiscoveryService : IDisposable
         {
             "slots 1 and 2 are already confirmed members of one set; only extend to other slots when the visible set details corroborate them"
         };
-        cues.AddRange(BuildRelativeCues(verifyIds, preparation.Links, preparation.Snapshot).Take(6));
+        cues.AddRange(BuildRelativeCues(verifyIds, preparation).Take(6));
         var request = new AlbumGroupingPageRequest(requestId, slots, cues,
-            "Verify whether any additional slots belong to the same photo shoot as reference slots 1 and 2. Return a group containing slots 1 and 2 only when supported by visible evidence; otherwise return no group for them.");
+            "Verify whether any additional slots belong to the same set under the same group-kind rule as reference slots 1 and 2. Return a group containing slots 1 and 2 only when supported by visible evidence; otherwise return no group for them.");
         AlbumGroupingPageResult verifyResult;
         try
         {
@@ -499,7 +554,7 @@ public sealed partial class AlbumDiscoveryService : IDisposable
         }
 
         var confirmed = verifyResult.Groups
-            .Where(g => g.Members.Contains(1) && g.Members.Contains(2) && g.Members.Length >= 3)
+            .Where(g => g.Evidence.Contains(kind) && g.Members.Contains(1) && g.Members.Contains(2) && g.Members.Length >= 3)
             .SelectMany(g => g.Members.Where(n => n > 2).Select(n => verifyIds[n - 1]))
             .Where(newUnique.Contains)
             .Distinct()
@@ -523,14 +578,18 @@ public sealed partial class AlbumDiscoveryService : IDisposable
             .ToArray();
         merged.Confidence = Math.Max(merged.Confidence, resultGroup.Confidence);
 
-        // Re-select cover over the full merged group. Failure keeps the previous cover.
+        // Each page already chose a representative. Only compare winners when
+        // the new winner survived verification, otherwise reconsider all members.
+        var finalists = existing.HasAiCover && merged.Members.Contains(pageCover)
+            ? new[] { existing.CoverId, pageCover }.Distinct().ToList()
+            : merged.Members.ToList();
         if (counter.Sent < totalBudget)
         {
             Guid? chosen;
             try
             {
                 chosen = await TrySelectCoverAsync(
-                        preparation.Snapshot, merged.Members.ToList(), profile, apiKey, token,
+                        preparation.Snapshot, finalists, profile, apiKey, token,
                         counter, totalBudget, preparation.Budget.MaxCoverSelectionRequests)
                     .ConfigureAwait(false);
             }
@@ -594,7 +653,8 @@ public sealed partial class AlbumDiscoveryService : IDisposable
         AlbumDiscoveryPreparation preparation,
         ProposedGroup group,
         CancellationToken token,
-        Guid? replaceCandidateId = null)
+        Guid? replaceCandidateId = null,
+        PhotoAlbum? target = null)
     {
         if (group.CandidateId is { } existingId)
         {
@@ -602,7 +662,7 @@ public sealed partial class AlbumDiscoveryService : IDisposable
         }
 
         var members = group.Members.ToList();
-        if (members.Count < 2 || members.Any(id => !preparation.Snapshot.Records.ContainsKey(id)))
+        if (members.Count < (target == null ? 2 : 1) || members.Any(id => !preparation.Snapshot.Records.ContainsKey(id)))
         {
             return null;
         }
@@ -615,25 +675,39 @@ public sealed partial class AlbumDiscoveryService : IDisposable
         var ordered = AlbumRules.SortCandidateMembers(members.Select(id => preparation.Snapshot.Records[id]).ToList());
         var cover = ordered.Contains(group.CoverId) ? group.CoverId : ordered[0];
         var hasAiCover = group.HasAiCover && ordered.Contains(group.CoverId);
-        var evidence = group.Evidence.Length > 0
-            ? group.Evidence
-            : new[] { AlbumEvidenceCodes.ShotContinuity };
-
-        foreach (var album in _library.Albums)
-        {
-            if (AlbumRules.SameIdSet(album.ImageIds, ordered))
-            {
-                return null;
-            }
-        }
-
+        var evidence = group.Evidence;
+        var kind = evidence.Single(AlbumEvidenceCodes.IsGroupKind);
+        if (_library.GetOverlappingAlbums(members).Count != 0) return null;
+        var combined = members.ToHashSet();
         foreach (var candidate in _library.AlbumCandidates)
         {
-            if (AlbumRules.SameIdSet(candidate.ImageIds, ordered))
-            {
-                return null;
-            }
+            var sameTarget = target != null && candidate.TargetAlbumId == target.AlbumId &&
+                             candidate.TargetRevision == target.Revision;
+            if (!sameTarget && !combined.Overlaps(candidate.ImageIds)) continue;
+            if (candidate.ImageIds.Length >= members.Count && candidate.ImageIds.ToHashSet().IsSupersetOf(members) &&
+                (target == null || sameTarget)) return null;
+            if ((!sameTarget && candidate.IsAddition) ||
+                candidate.Evidence.Any(code => AlbumEvidenceCodes.IsGroupKind(code) && code != kind)) return null;
+            combined.UnionWith(candidate.ImageIds);
         }
+
+        if (target != null) combined.UnionWith(target.ImageIds);
+        // Previously reviewed members may be outside this selection. Check them
+        // locally only. They never become slots on any outgoing page.
+        var current = ReadSignals(combined);
+        var checks = new Dictionary<Guid, LocalFeature>();
+        foreach (var id in combined)
+        {
+            token.ThrowIfCancellationRequested();
+            if (preparation.Features.TryGetValue(id, out var feature) && feature.Readable)
+                checks[id] = feature;
+            else if (kind != AlbumEvidenceCodes.IllustrationVariant)
+                checks[id] = new LocalFeature { Signals = current[id] };
+            else if (_library.FindIndexedImage(id) is { } record)
+                checks[id] = ExtractFeature(record, current[id]);
+            else return null;
+        }
+        if (!SupportsGroup(combined.ToList(), kind, checks, current)) return null;
 
         var candidateModel = new AlbumCandidate(
             Guid.NewGuid(),
@@ -646,7 +720,9 @@ public sealed partial class AlbumDiscoveryService : IDisposable
                 id, position, preparation.Snapshot.Signatures[id])).ToList(),
             DateTimeOffset.UtcNow.UtcTicks)
         {
-            HasAiCover = hasAiCover
+            HasAiCover = hasAiCover,
+            TargetAlbumId = target?.AlbumId,
+            TargetRevision = target?.Revision
         };
         try
         {
@@ -817,10 +893,10 @@ public sealed partial class AlbumDiscoveryService : IDisposable
     }
 
     private async Task ValidateBeforeAttempt(DiscoverySnapshot snapshot, IEnumerable<Guid> ids,
-        AiConnectionProfile profile, string apiKey, CancellationToken token)
+        AiConnectionProfile profile, string apiKey, CancellationToken token, PlannedPage? page = null)
     {
         token.ThrowIfCancellationRequested();
-        if (!SnapshotIsCurrent(snapshot, ids))
+        if (!SnapshotIsCurrent(snapshot, ids) || (page != null && !PageMembershipIsCurrent(page, ids)))
         {
             throw new OperationCanceledException("范围图片或图库数据区已变化，任务停止发送。", token);
         }
@@ -859,7 +935,7 @@ public sealed partial class AlbumDiscoveryService : IDisposable
         int duplicateSkipped,
         int? overlapping = null)
     {
-        var finalIds = createdIds.Distinct().ToList();
+        var finalIds = createdIds.Distinct().Where(id => _library.FindAlbumCandidate(id) != null).ToList();
         return new AlbumDiscoveryResult(
             preparation.ScanBatchId,
             preparation.ScopeCount,
@@ -888,7 +964,7 @@ public sealed partial class AlbumDiscoveryService : IDisposable
         var count = 0;
         foreach (var candidate in candidates)
         {
-            if (albums.Any(a => a.ImageIds.Any(candidate.ImageIds.Contains)))
+            if (candidate.IsAddition || albums.Any(a => a.ImageIds.Any(candidate.ImageIds.Contains)))
             {
                 count++;
             }
@@ -914,7 +990,7 @@ public sealed partial class AlbumDiscoveryService : IDisposable
     }
 
     private static bool IsSuppressed(List<HashSet<Guid>> suppressed, IReadOnlyCollection<Guid> ids)
-        => suppressed.Any(set => set.Count == ids.Count && ids.All(set.Contains));
+        => suppressed.Any(set => set.SetEquals(ids));
 
     public void Dispose()
     {
@@ -931,6 +1007,7 @@ public sealed class AlbumDiscoveryPreparation
     internal AlbumDiscoveryPreparation(
         string scanBatchId,
         DiscoverySnapshot snapshot,
+        HashSet<Guid> scopeIds,
         Dictionary<Guid, LocalFeature> features,
         Dictionary<Guid, Dictionary<Guid, NeighborLink>> links,
         List<PlannedPage> pages,
@@ -942,6 +1019,7 @@ public sealed class AlbumDiscoveryPreparation
     {
         ScanBatchId = scanBatchId;
         Snapshot = snapshot;
+        ScopeImageIds = scopeIds.Order().ToArray();
         Features = features;
         Links = links;
         Pages = pages;
@@ -963,10 +1041,12 @@ public sealed class AlbumDiscoveryPreparation
     public int MaxRateLimitRetriesPerRequest => AlbumDiscoveryBudget.MaxRateLimitRetriesPerRequest;
     public int RequestBudget => Budget.TotalRequestBudget;
     public AlbumDiscoveryBudget Budget { get; }
-    public IReadOnlyList<Guid> ScopeImageIds => Snapshot.Records.Keys.OrderBy(id => id).ToArray();
+    public IReadOnlyList<Guid> ScopeImageIds { get; }
+    public int ReferenceImageCount => Pages.SelectMany(p => p.ImageIds.Take(p.ReferenceCount)).Distinct().Count();
+    public int AlbumComparisonPages => Pages.Count(p => p.Target != null);
     public IReadOnlyList<AlbumDiscoveryPagePreview> PagePreviews => Pages
         .Select((p, index) => new AlbumDiscoveryPagePreview(index + 1, p.ImageIds.Count,
-            "本地初筛建议页"))
+            p.Target == null ? "新套图比较" : "已有相册集匹配"))
         .ToArray();
 
     internal DiscoverySnapshot Snapshot { get; }
@@ -998,6 +1078,9 @@ internal sealed class LocalFeature
 {
     public bool Readable { get; init; }
     public double[] GridColors { get; init; } = Array.Empty<double>();
+    public required AlbumSignals Signals { get; init; }
+    public double Aspect { get; init; }
+    public float[] Edges { get; init; } = [];
     public ulong DHash { get; init; }
     public double AverageR { get; init; }
     public double AverageG { get; init; }
@@ -1012,6 +1095,8 @@ internal sealed class PlannedPage
     }
 
     public List<Guid> ImageIds { get; }
+    public PhotoAlbum? Target { get; init; }
+    public int ReferenceCount { get; init; }
 }
 
 internal sealed class ProposedGroup

@@ -118,16 +118,10 @@ public sealed partial class AiTagQueueService
         try
         {
             var distinct = request.ImageIds.Distinct().ToList();
-            var existingIds = _library.Images.Select(i => i.ImageId).ToHashSet();
-            var existingCandidates = distinct.Where(existingIds.Contains).ToList();
+            var excluded = AiTagScope.GetExcludedTypes(_library, request.OperationKind, distinct.ToHashSet());
             var skipped = new List<Guid>();
             var plans = new List<(ImageRecord Record, AiTagOperationPlan Plan, string FirstStage,
                 List<string> FirstScope, bool FirstIsFollowUp)>();
-
-            foreach (var imageId in existingCandidates.Where(id => !existingIds.Contains(id)))
-            {
-                skipped.Add(imageId);
-            }
 
             var visualProfile = settings.GetVisualAiProfile();
             var researchProfile = settings.GetResearchAiProfile();
@@ -138,18 +132,23 @@ public sealed partial class AiTagQueueService
                 ? null
                 : AiTaggingStrategyRules.DestinationFingerprint(researchProfile);
 
-            foreach (var imageId in existingCandidates)
+            foreach (var imageId in distinct)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (_library.FindIndexedImage(imageId) is not { } record)
+                {
+                    skipped.Add(imageId);
+                    continue;
+                }
+
                 var plan = AiTagScope.BuildOperationPlan(_library, imageId, strategy, request.OperationKind,
-                    out var planError);
+                    out var planError, excluded);
                 if (planError is not null)
                 {
                     return new AiTagScopedEnqueueResult(batchId, Array.Empty<AiTagOperation>(),
                         Array.Empty<Guid>(), Array.Empty<Guid>(), Array.Empty<Guid>(), planError);
                 }
 
-                var record = _library.Images.First(i => i.ImageId == imageId);
                 var firstStage = plan.FirstStage;
                 var firstScope = plan.FirstStageScope.ToList();
                 var firstIsFollowUp = false;
@@ -521,11 +520,22 @@ public sealed partial class AiTagQueueService
             var stageByRun = allStageRecords.ToDictionary(s => s.RunId);
             Dictionary<Guid, AiTagOperation>? operationByOperationId = null;
             var pendingVisual = queuedRuns.Any(r =>
+                stageByRun.TryGetValue(r.RunId, out var s) && s.Stage == AiTagStages.Visual &&
                 !File.Exists(GetInboxPath(r.RunId)) &&
-                stageByRun.TryGetValue(r.RunId, out var s) && s.Stage == AiTagStages.Visual);
+                policies.Any(p => !p.Paused && (p.CooldownUntil is null || p.CooldownUntil <= now) &&
+                    (!p.VisualRefreshOnly || s.OperationKind == AiTagOperations.VisualRefresh) &&
+                    FindOperation(s) is { } op && p.Binding.Matches(s, op)));
+
+            AiTagOperation? FindOperation(AiTagStageRecord stage)
+            {
+                operationByOperationId ??= _library.Store.LoadAiTagOperations(queuedOnly: true)
+                    .ToDictionary(o => o.OperationId);
+                return operationByOperationId.GetValueOrDefault(stage.OperationId);
+            }
+
             var pendingResearch = queuedRuns.Any(r =>
-                !File.Exists(GetInboxPath(r.RunId)) &&
-                stageByRun.TryGetValue(r.RunId, out var s) && s.Stage == AiTagStages.Research);
+                stageByRun.TryGetValue(r.RunId, out var s) && s.Stage == AiTagStages.Research &&
+                !File.Exists(GetInboxPath(r.RunId)));
             string? preferredStage = null;
             if (pendingVisual && pendingResearch)
             {
@@ -588,8 +598,9 @@ public sealed partial class AiTagQueueService
             }
 
             var globalLimit = policies.Count == 0 ? 4 : Math.Clamp(policies[0].GlobalLimit <= 0 ? 4 : policies[0].GlobalLimit, 1, 8);
-            var researchLimit = policies.Count == 0 ? 2 : Math.Clamp(policies[0].ResearchLimit <= 0 ? 2 : policies[0].ResearchLimit, 1, 2);
-            researchLimit = Math.Min(researchLimit, globalLimit);
+            var researchLimit = policies.Count == 0 ? 2 : Math.Clamp(policies[0].ResearchLimit <= 0 ? 2 : policies[0].ResearchLimit, 1, globalLimit);
+            // Reserve capacity while visual work is eligible, then let research fill idle slots.
+            if (pendingVisual) researchLimit = Math.Min(2, researchLimit);
             if (ActiveCount() >= globalLimit)
             {
                 return null;
@@ -647,9 +658,7 @@ public sealed partial class AiTagQueueService
                     return claimedLegacy;
                 }
 
-                operationByOperationId ??= _library.Store.LoadAiTagOperations(queuedOnly: true)
-                    .ToDictionary(o => o.OperationId);
-                if (!operationByOperationId.TryGetValue(stage.OperationId, out var operation))
+                if (FindOperation(stage) is not { } operation)
                 {
                     FailStageForInvalidStateLockedAsync(stage, "AI 标签操作不存在。",
                         AiTagOperationStatuses.Cancelled, CancellationToken.None).GetAwaiter().GetResult();
@@ -693,7 +702,7 @@ public sealed partial class AiTagQueueService
                     continue;
                 }
 
-                var record = _library.Images.FirstOrDefault(i => i.ImageId == stage.ImageId);
+                var record = _library.FindIndexedImage(stage.ImageId);
                 if (record is null || !AiImageVersion.Matches(record, stage.ImageVersion) ||
                     !AiImageVersion.MatchesDisk(record))
                 {

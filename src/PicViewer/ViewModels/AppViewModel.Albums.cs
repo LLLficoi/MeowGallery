@@ -111,7 +111,7 @@ public sealed partial class AppViewModel
 
         if (_reviewingCandidateId is { } candidateId)
         {
-            var candidate = _library.FindAlbumCandidate(candidateId);
+            var candidate = _library.FindReviewCandidate(candidateId);
             if (candidate is null)
             {
                 ClearCandidateReviewState();
@@ -119,8 +119,8 @@ public sealed partial class AppViewModel
             else
             {
                 _reviewingCandidate = candidate;
-                _candidateDraftMembers.RemoveAll(id => !_library.Images.Any(i => i.ImageId == id));
-                if (_candidateDraftMembers.Count < AlbumRules.MinimumMembers)
+                _candidateDraftMembers.RemoveAll(id => !candidate.ImageIds.Contains(id));
+                if (_candidateDraftMembers.Count < candidate.MinimumMembers)
                 {
                     ClearCandidateReviewState();
                 }
@@ -200,7 +200,7 @@ public sealed partial class AppViewModel
                      .OrderByDescending(r => r.CreatedUtcTicks)
                      .ThenBy(r => r.CandidateId))
         {
-            var candidate = _library.FindAlbumCandidate(review.CandidateId);
+            var candidate = _library.FindReviewCandidate(review.CandidateId);
             if (candidate is null)
             {
                 continue;
@@ -215,14 +215,11 @@ public sealed partial class AppViewModel
             var evidenceText = review.Evidence.Length == 0
                 ? "未给出具体依据"
                 : string.Join(" · ", review.Evidence.Select(FormatEvidence));
-            var overlapNames = review.OverlappingAlbumIds
-                .Where(albumsById.ContainsKey)
-                .Select(id => $"「{albumsById[id].Name}」")
-                .ToList();
-            var overlapText = overlapNames.Count == 0
-                ? string.Empty
-                : "与 " + string.Join("、", overlapNames.Take(3)) +
-                  (overlapNames.Count > 3 ? $" 等 {overlapNames.Count} 个相册集重叠" : " 重叠");
+            var overlapText = candidate.TargetAlbumId is { } id
+                ? albumsById.TryGetValue(id, out var album) && album.Revision == candidate.TargetRevision
+                    ? $"加入「{album.Name}」 · 原有 {album.ImageIds.Length} 张"
+                    : "目标相册集已变化，请重新识别"
+                : string.Empty;
             _pendingCandidateCards.Add(new AlbumCandidateSummaryViewModel(candidate, coverPhoto, evidenceText, overlapText));
         }
     }
@@ -230,6 +227,11 @@ public sealed partial class AppViewModel
     private static string FormatEvidence(string code)
         => code switch
         {
+            AlbumEvidenceCodes.PortraitShoot => "同场人像 / Cos 拍摄",
+            AlbumEvidenceCodes.IllustrationVariant => "同构图插画差分",
+            AlbumEvidenceCodes.SameGame => "同一游戏截图",
+            AlbumEvidenceCodes.OfficialCg => "同一官方 CG 套图发布页",
+            AlbumEvidenceCodes.SameComic => "同一漫画作品",
             AlbumEvidenceCodes.SameSetDesign => "同套服装/纹样",
             AlbumEvidenceCodes.MatchingProps => "道具一致",
             AlbumEvidenceCodes.SaveSequence => "连续保存线索",
@@ -434,7 +436,7 @@ public sealed partial class AppViewModel
 
     public void SelectPendingCandidate(Guid candidateId)
     {
-        var candidate = _library.FindAlbumCandidate(candidateId);
+        var candidate = _library.FindReviewCandidate(candidateId);
         if (candidate is null)
         {
             ShowToast("待确认套图已不存在。");
@@ -493,6 +495,9 @@ public sealed partial class AppViewModel
     private void NotifyCandidateState()
     {
         OnPropertyChanged(nameof(CandidateReviewTitle));
+        OnPropertyChanged(nameof(CandidateReviewHint));
+        OnPropertyChanged(nameof(CandidateConfirmText));
+        OnPropertyChanged(nameof(CanChooseCandidateCover));
         OnPropertyChanged(nameof(CandidateReviewCountText));
         OnPropertyChanged(nameof(CandidateReviewConfidenceText));
         OnPropertyChanged(nameof(CandidateReviewEvidenceText));
@@ -511,9 +516,9 @@ public sealed partial class AppViewModel
     public void RemoveSelectedCandidateMember()
     {
         if (!IsCandidateReviewOpen || _selectedPhoto is null ||
-            _candidateDraftMembers.Count <= AlbumRules.MinimumMembers)
+            _candidateDraftMembers.Count <= (_reviewingCandidate?.MinimumMembers ?? 2))
         {
-            ShowToast("候选套图至少保留两张图片；如需放弃请忽略该建议。");
+            ShowToast(ReviewingAddition ? "只剩一张新图，可直接忽略此建议。" : "候选套图至少保留两张图片。");
             return;
         }
 
@@ -558,7 +563,7 @@ public sealed partial class AppViewModel
 
     public void SetSelectedCandidateMemberAsCover()
     {
-        if (!IsCandidateReviewOpen || _selectedPhoto is null ||
+        if (!IsCandidateReviewOpen || ReviewingAddition || _selectedPhoto is null ||
             !_candidateDraftMembers.Contains(_selectedPhoto.Record.ImageId))
         {
             return;
@@ -577,12 +582,13 @@ public sealed partial class AppViewModel
             return;
         }
 
-        if (_candidateDraftMembers.Count < AlbumRules.MinimumMembers)
+        if (_candidateDraftMembers.Count < _reviewingCandidate.MinimumMembers)
         {
             ShowToast("至少保留两张图片才能创建相册集。");
             return;
         }
 
+        var addition = ReviewingAddition;
         var candidateId = _reviewingCandidate.CandidateId;
         try
         {
@@ -592,12 +598,12 @@ public sealed partial class AppViewModel
                 _candidateDraftCover,
                 _candidateDraftCoverSource,
                 name: null,
-                _lifetimeCts.Token);
+                _lifetimeCts.Token, _reviewingCandidate);
             if (result.Status == AlbumMutationStatus.Success && result.Album is not null)
             {
                 ClearCandidateReviewState();
                 var created = result.Album;
-                ShowToast($"已确认创建相册集「{created.Name}」");
+                ShowToast(addition ? $"已追加到「{created.Name}」" : $"已确认创建相册集「{created.Name}」");
                 RefreshAlbumViews(selectFirstIfNeeded: true);
                 SelectAlbumCard(_albumCards.FirstOrDefault(c => c.AlbumId == created.AlbumId));
                 RebuildProjection();
@@ -632,7 +638,7 @@ public sealed partial class AppViewModel
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
                                       or ArgumentException or LibraryStorageException or Core.Sqlite.SqliteException)
         {
-            ShowToast($"确认创建失败：{ex.Message}");
+            ShowToast($"确认失败：{ex.Message}");
         }
     }
 
@@ -1229,7 +1235,7 @@ public sealed partial class AppViewModel
             return null;
         }
 
-        if (selectedIds is not null && selectedIds.Distinct().Count() < AlbumRules.MinimumMembers)
+        if (selectedIds is not null && selectedIds.Distinct().Count() < (_library.Albums.Count > 0 ? 1 : 2))
         {
             ShowToast("识别所选套图至少需要勾选两张不同的图片。");
             return null;
@@ -1266,7 +1272,7 @@ public sealed partial class AppViewModel
             if (preparation.PlannedGroupPages == 0)
             {
                 FinishDiscoveryRun(cts);
-                ShowToast($"本机初筛未找到可比较的图片组合，可读 {preparation.ReadableCount} 张，跳过 {preparation.SkippedCount} 张，未上传。");
+                ShowToast($"本机初筛未找到套图组合，可用 {preparation.ReadableCount} 张，已过滤或无法读取 {preparation.SkippedCount} 张，未上传。");
                 return null;
             }
 
@@ -1301,7 +1307,11 @@ public sealed partial class AppViewModel
         var scopeKind = preparation.ScopeCount == _records.Count ? "全部已导入图片（忽略当前筛选）" : "所选的固定图片范围";
         return $"将执行「识别套图」（本机初筛已完成，尚未上传）。\n\n" +
                $"范围：{preparation.ScopeCount} 张 · {scopeKind}\n" +
-               $"可用：{preparation.ReadableCount} 张 · 跳过：{preparation.SkippedCount} 张 · 未成套：{preparation.UnmatchedCount} 张\n" +
+               $"可用：{preparation.ReadableCount} 张 · 已过滤或无法读取：{preparation.SkippedCount} 张 · 未成套：{preparation.UnmatchedCount} 张\n" +
+               "仅建议同场人像 / Cos、同构图插画、同游戏截图、同作品漫画及有共同官方套图链接的游戏 CG。\n" +
+               (preparation.ReferenceImageCount > 0
+                   ? $"优先匹配已有相册集。将使用其中 {preparation.ReferenceImageCount} 张参考图（可能未勾选）上传比较，匹配后只审阅新增图片。\n"
+                   : string.Empty) +
                $"编号拼图：首轮 {preparation.PlannedGroupPages} 页（每页最多 9 张，3×3 编号联系表）\n" +
                $"请求预算：最多 {preparation.RequestBudget} 次正常请求（分组/复核/选封共用）；每请求最多另有 {preparation.MaxRateLimitRetriesPerRequest} 次 429 限流重试\n" +
                $"目的主机：{host}\n模型：{model}（{adapter}）\n\n" +
@@ -1395,7 +1405,7 @@ public sealed partial class AppViewModel
             else
             {
                 var overlapText = result.OverlappingCandidates > 0
-                    ? $" · {result.OverlappingCandidates} 个与已有相册集部分重叠（需人工判断）"
+                    ? $" · {result.OverlappingCandidates} 个追加到已有相册集的建议"
                     : string.Empty;
                 var status = result.FailedPages > 0 ? $"套图识别部分完成，{result.FailedPages} 页失败" : "套图识别完成";
                 ShowToast($"{status}：范围 {result.ScopeCount} 张，新增 {result.CreatedCandidates} 个待确认建议，" +

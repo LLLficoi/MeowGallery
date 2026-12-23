@@ -465,7 +465,7 @@ public sealed partial class LibraryService
         try
         {
             _albums = (await Task.Run(_store.LoadAlbums, cancellationToken).ConfigureAwait(false)).ToImmutableList();
-            _albumCandidates = (await Task.Run(_store.LoadAlbumCandidates, cancellationToken).ConfigureAwait(false)).ToImmutableList();
+            _albumCandidates = ConsolidateReviews(await Task.Run(_store.LoadAlbumCandidates, cancellationToken).ConfigureAwait(false));
         }
         finally
         {
@@ -476,13 +476,11 @@ public sealed partial class LibraryService
     public IReadOnlyList<AlbumCandidateReview> GetAlbumCandidateReviews()
     {
         var result = new List<AlbumCandidateReview>();
-        var albums = _albums;
-        foreach (var candidate in _albumCandidates)
+        foreach (var row in _albumCandidates)
         {
-            var overlaps = albums
-                .Where(a => a.ImageIds.Any(candidate.ImageIds.Contains))
-                .Select(a => a.AlbumId)
-                .ToList();
+            var candidate = FindReviewCandidate(row.CandidateId);
+            if (candidate is null) continue;
+            Guid[] overlaps = candidate.TargetAlbumId is { } target ? [target] : [];
             result.Add(new AlbumCandidateReview(
                 candidate.CandidateId,
                 candidate.ScanBatchId,
@@ -504,29 +502,45 @@ public sealed partial class LibraryService
         Guid? reviewedCoverImageId = null,
         CoverSource? reviewedCoverSource = null,
         string? name = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        AlbumCandidate? reviewedSnapshot = null)
     {
         await _scanGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var candidate = FindAlbumCandidate(candidateId);
+            var candidate = FindReviewCandidate(candidateId);
             if (candidate is null)
             {
                 return new AlbumCandidateConfirmResult(
                     AlbumMutationStatus.NotFound, null, null, null, "待确认套图已不存在，可能已确认或忽略。");
             }
 
+            if (reviewedSnapshot != null &&
+                (reviewedSnapshot.CandidateId != candidateId || reviewedSnapshot.TargetAlbumId != candidate.TargetAlbumId ||
+                 reviewedSnapshot.TargetRevision != candidate.TargetRevision ||
+                 !reviewedSnapshot.SourceIds.ToHashSet().SetEquals(candidate.SourceIds)))
+                return new AlbumCandidateConfirmResult(AlbumMutationStatus.StaleRevision, null, null, null,
+                    "建议或目标相册集已变化，请重新审阅。");
+
+            var target = candidate.TargetAlbumId is { } targetId ? FindAlbum(targetId) : null;
+            if (candidate.IsAddition && (target is null || target.Revision != candidate.TargetRevision))
+            {
+                await RemoveCandidateCoreAsync(candidateId, cancellationToken).ConfigureAwait(false);
+                return new AlbumCandidateConfirmResult(AlbumMutationStatus.StaleRevision, null, null, null,
+                    "原相册集已修改或解散，追加建议已失效。请重新识别。");
+            }
+
             var candidateIds = candidate.ImageIds.ToHashSet();
             var finalIds = reviewedImageIds is null
                 ? candidate.ImageIds.ToArray()
                 : reviewedImageIds.ToArray();
-            if (finalIds.Length < AlbumRules.MinimumMembers ||
+            if (finalIds.Length < candidate.MinimumMembers ||
                 finalIds.Distinct().Count() != finalIds.Length ||
                 finalIds.Any(id => !candidateIds.Contains(id)))
             {
                 return new AlbumCandidateConfirmResult(
                     AlbumMutationStatus.Invalid, null, null, candidate,
-                    "确认成员必须来自候选且至少保留两张不同图片。");
+                    $"确认成员必须来自候选且至少保留 {candidate.MinimumMembers} 张不同图片。");
             }
 
             var memberSignatures = candidate.Members.ToDictionary(m => m.ImageId, m => m.FileSignature);
@@ -555,7 +569,12 @@ public sealed partial class LibraryService
             var cover = finalIds.Contains(parsedCover) ? parsedCover : finalIds[0];
             var source = reviewedCoverSource ?? ResolveCoverSource(candidate, cover, reviewedCoverImageId.HasValue);
 
-            var duplicate = FindAlbumWithSameSet(finalIds, excludeAlbumId: null);
+            if (GetOverlappingAlbums(finalIds).Count != 0)
+                return new AlbumCandidateConfirmResult(AlbumMutationStatus.StaleRevision, null, null, null,
+                    "候选成员已加入其他相册集，请重新审阅。");
+
+            var updatedIds = target == null ? finalIds : target.ImageIds.Concat(finalIds).ToArray();
+            var duplicate = FindAlbumWithSameSet(updatedIds, target?.AlbumId);
             if (duplicate is not null)
             {
                 await RemoveCandidateCoreAsync(candidateId, cancellationToken).ConfigureAwait(false);
@@ -565,23 +584,18 @@ public sealed partial class LibraryService
             }
 
             var now = DateTimeOffset.UtcNow;
-            var normalizedName = string.IsNullOrWhiteSpace(name)
-                ? AlbumRules.BuildDefaultName(now)
-                : AlbumRules.NormalizeName(name);
-            var album = new PhotoAlbum(
-                Guid.NewGuid(),
-                normalizedName,
-                finalIds,
-                cover,
-                source,
-                1);
+            var album = target is not null
+                ? target with { ImageIds = updatedIds }
+                : new PhotoAlbum(Guid.NewGuid(),
+                    string.IsNullOrWhiteSpace(name) ? AlbumRules.BuildDefaultName(now) : AlbumRules.NormalizeName(name),
+                    finalIds, cover, source, 1);
             AlbumRules.Validate(album, _recordsById);
 
             PhotoAlbum saved;
             try
             {
                 saved = await Task.Run(
-                    () => _store.ConfirmAlbumCandidate(candidateId, album, now.UtcTicks),
+                    () => _store.ConfirmAlbumCandidate(candidate, album, now.UtcTicks),
                     cancellationToken).ConfigureAwait(false);
             }
             catch (KeyNotFoundException ex)
@@ -592,7 +606,7 @@ public sealed partial class LibraryService
             }
 
             _albumCandidates = _albumCandidates.RemoveAll(c => c.CandidateId == candidateId);
-            _albums = _albums.Insert(0, saved);
+            _albums = target == null ? _albums.Insert(0, saved) : _albums.Replace(target, saved);
             return new AlbumCandidateConfirmResult(AlbumMutationStatus.Success, saved, null, null);
         }
         finally
@@ -640,8 +654,18 @@ public sealed partial class LibraryService
             var validated = new List<AlbumCandidate>();
             foreach (var candidate in candidates)
             {
+                if (candidate.Evidence.Any(AlbumEvidenceCodes.IsGroupKind) &&
+                    GetOverlappingAlbums(candidate.ImageIds).Count != 0) continue;
+                if (candidate.IsAddition)
+                {
+                    if (FindAlbum(candidate.TargetAlbumId!.Value) is not { } target ||
+                        target.Revision != candidate.TargetRevision ||
+                        GetOverlappingAlbums(candidate.ImageIds).Count != 0) continue;
+                }
+                else if (candidate.TargetRevision.HasValue) throw new ArgumentException("追加建议缺少目标相册。");
+
                 if (candidate.CandidateId == Guid.Empty ||
-                    candidate.ImageIds.Length < AlbumRules.MinimumMembers ||
+                    candidate.ImageIds.Length < candidate.MinimumMembers ||
                     candidate.ImageIds.Distinct().Count() != candidate.ImageIds.Length)
                 {
                     throw new ArgumentException("候选套图成员或 ID 无效。", nameof(candidates));
@@ -679,7 +703,8 @@ public sealed partial class LibraryService
                         candidate.Members.First(m => m.ImageId == id).FileSignature))
                     .ToList();
                 if (FindAlbumWithSameSet(candidate.ImageIds, excludeAlbumId: null) is not null ||
-                    _albumCandidates.Any(c => AlbumRules.SameIdSet(c.ImageIds, candidate.ImageIds)) ||
+                    _albumCandidates.Any(c => c.TargetAlbumId == candidate.TargetAlbumId &&
+                        AlbumRules.SameIdSet(c.ImageIds, candidate.ImageIds)) ||
                     validated.Any(c => AlbumRules.SameIdSet(c.ImageIds, candidate.ImageIds)))
                 {
                     continue;
@@ -688,6 +713,7 @@ public sealed partial class LibraryService
                 validated.Add(candidate with
                 {
                     Evidence = evidence,
+                    SourceIds = [candidate.CandidateId],
                     Members = normalizedMembers
                 });
             }
@@ -697,16 +723,18 @@ public sealed partial class LibraryService
                 return Array.Empty<AlbumCandidate>();
             }
 
+            var replacedIds = replaceCandidateId is { } old ? FindAlbumCandidate(old)!.SourceIds : null;
             var saved = await Task.Run(
                     () => _store.InsertAlbumCandidates(validated, DateTimeOffset.UtcNow.UtcTicks,
-                        replaceCandidateId, cancellationToken),
+                        replacedIds, cancellationToken),
                     cancellationToken)
                 .ConfigureAwait(false);
             var retained = replaceCandidateId is { } replaced
                 ? _albumCandidates.RemoveAll(c => c.CandidateId == replaced)
                 : _albumCandidates;
-            _albumCandidates = retained.InsertRange(0, saved);
-            return saved;
+            _albumCandidates = ConsolidateReviews(retained.InsertRange(0, saved));
+            var inserted = saved.Select(c => c.CandidateId).ToHashSet();
+            return _albumCandidates.Where(c => inserted.Contains(c.CandidateId)).ToList();
         }
         finally
         {
@@ -716,13 +744,13 @@ public sealed partial class LibraryService
 
     private async Task<bool> RemoveCandidateCoreAsync(Guid candidateId, CancellationToken cancellationToken)
     {
-        if (_albumCandidates.All(c => c.CandidateId != candidateId))
+        if (FindAlbumCandidate(candidateId) is not { } current)
         {
             return false;
         }
 
         var deleted = await Task.Run(
-                () => _store.DeleteAlbumCandidate(candidateId, DateTimeOffset.UtcNow.UtcTicks),
+                () => _store.DeleteAlbumCandidate(current.SourceIds, DateTimeOffset.UtcNow.UtcTicks),
                 cancellationToken)
             .ConfigureAwait(false);
         _albumCandidates = _albumCandidates.RemoveAll(c => c.CandidateId == candidateId);

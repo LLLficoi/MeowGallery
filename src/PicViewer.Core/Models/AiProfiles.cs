@@ -191,7 +191,7 @@ public static class AiEndpoint
 
 public static class AiProfileRules
 {
-    public const string PromptVersion = "builtin-v2";
+    public const string PromptVersion = "builtin-v3";
 
     public static IReadOnlyList<string> Validate(AiConnectionProfile? profile)
     {

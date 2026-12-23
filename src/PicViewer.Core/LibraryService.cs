@@ -145,15 +145,14 @@ public sealed partial class LibraryService : IDisposable
             _openTagAssignments = (await Task.Run(_store.LoadOpenTagAssignments, cancellationToken).ConfigureAwait(false)).ToList();
             _unverifiedTags = (await Task.Run(() => _store.LoadAiUnverifiedTags(), cancellationToken).ConfigureAwait(false)).ToList();
             _albums = (await Task.Run(_store.LoadAlbums, cancellationToken).ConfigureAwait(false)).ToImmutableList();
-            _albumCandidates = (await Task.Run(_store.LoadAlbumCandidates, cancellationToken).ConfigureAwait(false)).ToImmutableList();
+            _albumCandidates = ConsolidateReviews(await Task.Run(_store.LoadAlbumCandidates, cancellationToken).ConfigureAwait(false));
             if (BuiltInTagLibrary.IsPristineLegacyV1(_tagLibrary) ||
                 BuiltInTagLibrary.IsPristineLegacyV2(_tagLibrary) ||
                 BuiltInTagLibrary.IsPristineLegacyV3(_tagLibrary) ||
-                BuiltInTagLibrary.IsPristineLegacyV4(_tagLibrary))
+                BuiltInTagLibrary.IsPristineLegacyV4(_tagLibrary) ||
+                BuiltInTagLibrary.IsPristineLegacyV5(_tagLibrary))
             {
-                // A pristine shipped built-in library upgrades automatically to builtin-v5
-                // (adds open-ended research types on top of v4). Customized
-                // libraries are left untouched; old labels expire/clear under the normal rules.
+                // Upgrade shipped definitions only. Customized libraries keep their own schema.
                 await ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLibrary(), BuiltInTagLibrary.Version, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -691,6 +690,12 @@ public sealed partial class LibraryService : IDisposable
                 throw new ArgumentException(error, nameof(values));
             }
 
+            if (type.Key.Equals("official_cg_url", StringComparison.OrdinalIgnoreCase) &&
+                !OpenTagRules.IsValidSource(type.Key, value))
+            {
+                throw new ArgumentException("请填写官方 CG 套图发布页的完整链接。", nameof(values));
+            }
+
             if (OpenTagRules.IsNoneKey(type, value))
             {
                 throw new ArgumentException("该值是无属性保留 key，不能作为正向开放标签。", nameof(values));
@@ -940,8 +945,7 @@ public sealed partial class LibraryService : IDisposable
                 }
                 else if (OpenTagRules.TryNormalizeValue(suggestion.ValueKey, out var normalized, out _))
                 {
-                    if (string.Equals(type.Key, "source_url", StringComparison.OrdinalIgnoreCase) &&
-                        !OpenTagRules.IsHttpUrl(normalized))
+                    if (!OpenTagRules.IsValidSource(type.Key, normalized))
                     {
                         unknown++;
                         continue;
@@ -1543,7 +1547,7 @@ public sealed partial class LibraryService : IDisposable
         }
 
         _albums = _store.LoadAlbums().ToImmutableList();
-        _albumCandidates = _store.LoadAlbumCandidates().ToImmutableList();
+        _albumCandidates = ConsolidateReviews(_store.LoadAlbumCandidates());
         RebuildLookup();
         started.Stop();
 

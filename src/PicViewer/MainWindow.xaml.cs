@@ -1053,7 +1053,7 @@ public partial class MainWindow : Window
     private async void DiscoverSelected_Click(object sender, RoutedEventArgs e)
     {
         var ids = _vm.GetBatchSelectedImageIdsSnapshot();
-        if (ids.Count < AlbumRules.MinimumMembers)
+        if (!_vm.CanRecognizeSelection)
         {
             _vm.ShowToast("识别所选套图至少需要勾选两张不同的图片。");
             return;

@@ -248,7 +248,7 @@ public sealed partial class SqliteCatalogStore
     public IReadOnlyList<AlbumCandidate> InsertAlbumCandidates(
         IReadOnlyList<AlbumCandidate> candidates,
         long nowUtcTicks,
-        Guid? replaceCandidateId = null,
+        IReadOnlyList<Guid>? replaceCandidateIds = null,
         CancellationToken cancellationToken = default)
     {
         if (candidates.Count == 0)
@@ -268,14 +268,8 @@ public sealed partial class SqliteCatalogStore
             connection.BeginImmediate();
             try
             {
-                if (replaceCandidateId is { } previous)
-                {
-                    DeleteCandidatesInTransaction(connection, [previous]);
-                    if (connection.ExecuteScalarInt64("SELECT changes()") != 1)
-                    {
-                        throw new InvalidOperationException("原候选已被确认或忽略，无法替换。");
-                    }
-                }
+                if (replaceCandidateIds is not null)
+                    ConsumeCandidates(connection, replaceCandidateIds);
 
                 WriteCandidatesInTransaction(connection, candidates, nowUtcTicks);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -306,7 +300,20 @@ public sealed partial class SqliteCatalogStore
         }
     }
 
-    public bool DeleteAlbumCandidate(Guid candidateId, long nowUtcTicks)
+    private static void ConsumeCandidates(SqliteConnection connection, IReadOnlyList<Guid> ids)
+    {
+        using var delete = connection.Prepare("DELETE FROM album_candidates WHERE candidate_id = ?");
+        foreach (var id in ids)
+        {
+            delete.Bind(1, id.ToString("N"));
+            delete.Step();
+            if (connection.ExecuteScalarInt64("SELECT changes()") != 1)
+                throw new KeyNotFoundException("待确认套图已变化，请刷新后重试。");
+            delete.Reset();
+        }
+    }
+
+    public bool DeleteAlbumCandidate(IReadOnlyList<Guid> candidateIds, long nowUtcTicks)
     {
         if (Revision > 0)
         {
@@ -320,14 +327,7 @@ public sealed partial class SqliteCatalogStore
             connection.BeginImmediate();
             try
             {
-                using var delete = connection.Prepare("DELETE FROM album_candidates WHERE candidate_id = ?");
-                delete.Bind(1, candidateId.ToString("N"));
-                delete.Step();
-                if (connection.ExecuteScalarInt64("SELECT changes()") == 0)
-                {
-                    connection.Rollback();
-                    return false;
-                }
+                ConsumeCandidates(connection, candidateIds);
 
                 SetMeta(connection, "saved_at_utc_ticks", nowUtcTicks.ToString(CultureInfo.InvariantCulture));
                 SetMeta(connection, "revision", newRevision.ToString(CultureInfo.InvariantCulture));
@@ -357,11 +357,11 @@ public sealed partial class SqliteCatalogStore
     }
 
     /// <summary>
-    /// Atomically consume one pending candidate and create its album. The caller has already
+    /// Atomically consume the review and create or extend one album. The caller has already
     /// validated membership, signatures and duplicates under the library write lock.
     /// </summary>
     public PhotoAlbum ConfirmAlbumCandidate(
-        Guid candidateId,
+        AlbumCandidate candidate,
         PhotoAlbum album,
         long nowUtcTicks)
     {
@@ -377,33 +377,39 @@ public sealed partial class SqliteCatalogStore
             connection.BeginImmediate();
             try
             {
-                using (var check = connection.Prepare(
-                           "SELECT COUNT(*) FROM album_candidates WHERE candidate_id = ?"))
+                ConsumeCandidates(connection, candidate.SourceIds);
+                if (candidate.TargetAlbumId is { } targetId)
                 {
-                    check.Bind(1, candidateId.ToString("N"));
-                    if (!check.Step() || check.GetInt64(0) == 0)
+                    if (album.AlbumId != targetId || album.Revision != candidate.TargetRevision)
+                        throw new AlbumRevisionConflictException("追加目标已变化。");
+
+                    connection.ExecuteNonQuery("""
+                        UPDATE photo_albums SET updated_utc_ticks = ?, revision = revision + 1
+                        WHERE album_id = ? AND revision = ?
+                        """, nowUtcTicks, targetId.ToString("N"), album.Revision);
+                    if (connection.ExecuteScalarInt64("SELECT changes()") != 1)
+                        throw new AlbumRevisionConflictException("原相册集已变化，未追加图片。");
+
+                    var start = connection.ExecuteScalarInt64(
+                        "SELECT COUNT(*) FROM photo_album_members WHERE album_id = ?", targetId.ToString("N"));
+                    using var insert = connection.Prepare(
+                        "INSERT INTO photo_album_members(album_id, position, image_id) VALUES (?, ?, ?)");
+                    for (var i = checked((int)start); i < album.ImageIds.Length; i++)
                     {
-                        connection.Rollback();
-                        throw new KeyNotFoundException("待确认套图已不存在。");
+                        insert.BindAll(targetId.ToString("N"), i, album.ImageIds[i].ToString("N"));
+                        insert.Step();
+                        insert.Reset();
                     }
                 }
-
-                using (var command = connection.Prepare("""
-                    INSERT INTO photo_albums
-                        (album_id, name, created_utc_ticks, updated_utc_ticks, revision, cover_image_id, cover_source)
-                    VALUES (?, ?, ?, ?, 1, ?, ?)
-                    """))
+                else
                 {
-                    command.BindAll(album.AlbumId.ToString("N"), album.Name, nowUtcTicks, nowUtcTicks,
+                    connection.ExecuteNonQuery("""
+                        INSERT INTO photo_albums
+                            (album_id, name, created_utc_ticks, updated_utc_ticks, revision, cover_image_id, cover_source)
+                        VALUES (?, ?, ?, ?, 1, ?, ?)
+                        """, album.AlbumId.ToString("N"), album.Name, nowUtcTicks, nowUtcTicks,
                         album.CoverImageId.ToString("N"), CoverSourceToString(album.CoverSource));
-                    command.Step();
-                }
-
-                WriteAlbumMembers(connection, album.AlbumId, album.ImageIds);
-                using (var delete = connection.Prepare("DELETE FROM album_candidates WHERE candidate_id = ?"))
-                {
-                    delete.Bind(1, candidateId.ToString("N"));
-                    delete.Step();
+                    WriteAlbumMembers(connection, album.AlbumId, album.ImageIds);
                 }
 
                 SetMeta(connection, "saved_at_utc_ticks", nowUtcTicks.ToString(CultureInfo.InvariantCulture));
@@ -427,8 +433,8 @@ public sealed partial class SqliteCatalogStore
             SavedAtUtcTicks = nowUtcTicks;
             return album with
             {
-                Revision = 1,
-                CreatedUtcTicks = nowUtcTicks,
+                Revision = candidate.IsAddition ? album.Revision + 1 : 1,
+                CreatedUtcTicks = candidate.IsAddition ? album.CreatedUtcTicks : nowUtcTicks,
                 UpdatedUtcTicks = nowUtcTicks
             };
         }
@@ -658,8 +664,8 @@ public sealed partial class SqliteCatalogStore
     {
         using var insertCandidate = connection.Prepare("""
             INSERT INTO album_candidates
-                (candidate_id, scan_batch, suggested_cover_image_id, has_ai_cover, confidence, evidence, created_utc_ticks)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+                (candidate_id, scan_batch, suggested_cover_image_id, has_ai_cover, confidence, evidence, created_utc_ticks, target_album_id, target_revision)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """);
         using var insertMember = connection.Prepare("""
             INSERT INTO album_candidate_members(candidate_id, position, image_id, file_signature)
@@ -674,7 +680,8 @@ public sealed partial class SqliteCatalogStore
                 candidate.HasAiCover ? 1 : 0,
                 double.IsFinite(candidate.Confidence) ? candidate.Confidence : 0d,
                 string.Join(",", candidate.Evidence),
-                candidate.CreatedUtcTicks > 0 ? candidate.CreatedUtcTicks : fallbackTicks);
+                candidate.CreatedUtcTicks > 0 ? candidate.CreatedUtcTicks : fallbackTicks,
+                candidate.TargetAlbumId?.ToString("N"), candidate.TargetRevision);
             insertCandidate.Step();
             insertCandidate.Reset();
 
@@ -786,16 +793,23 @@ public sealed partial class SqliteCatalogStore
 
         var candidates = new List<AlbumCandidate>();
         using var candidatesCommand = connection.Prepare("""
-            SELECT candidate_id, scan_batch, suggested_cover_image_id, has_ai_cover, confidence, evidence, created_utc_ticks
+            SELECT candidate_id, scan_batch, suggested_cover_image_id, has_ai_cover, confidence, evidence, created_utc_ticks, target_album_id, target_revision
             FROM album_candidates
             ORDER BY created_utc_ticks DESC, candidate_id
             """);
         while (candidatesCommand.Step())
         {
+            var targetText = candidatesCommand.GetString(7);
+            var targetRevision = candidatesCommand.GetNullableInt64(8);
+            Guid? target = Guid.TryParse(targetText, out var parsed) ? parsed : null;
+            if ((targetText != null && target is null) || target.HasValue != targetRevision.HasValue ||
+                targetRevision is <= 0 || target == Guid.Empty)
+                throw new InvalidDataException("待确认追加建议的相册集或版本无效。");
+
             if (!Guid.TryParse(candidatesCommand.GetString(0), out var candidateId) ||
                 !Guid.TryParse(candidatesCommand.GetString(2), out var coverId) ||
                 !members.TryGetValue(candidateId, out var list) ||
-                list.Count < AlbumRules.MinimumMembers ||
+                list.Count < (target.HasValue ? 1 : AlbumRules.MinimumMembers) ||
                 list.Select(m => m.ImageId).Distinct().Count() != list.Count ||
                 !list.Any(m => m.ImageId == coverId))
             {
@@ -830,6 +844,8 @@ public sealed partial class SqliteCatalogStore
                 ordered,
                 candidatesCommand.GetInt64(6))
             {
+                TargetAlbumId = target,
+                TargetRevision = targetRevision,
                 HasAiCover = candidatesCommand.GetInt64(3) != 0
             });
         }

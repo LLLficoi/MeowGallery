@@ -155,7 +155,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             "强制重新识别选中的 {0} 张图片的画面标签（封闭类型与 IP/角色，不补查来源）。"),
         new BatchActionViewModel(
             "research-ai-sources", "深度研究来源", "\uE721", false,
-            "仅对选中的 {0} 张图片联网研究 Coser、来源平台与原帖链接。"),
+            "仅对选中的 {0} 张图片联网研究 Coser、来源平台、原帖和官方 CG 套图链接。"),
         new BatchActionViewModel(
             "retry-ai-failed", "重试失败阶段", "\uE72B", false,
             "仅重试选中的 {0} 张图片中失败的 AI 阶段，不重复已成功阶段。"),
@@ -271,7 +271,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         {
             AiTagOperations.FillMissing => "只填写缺失或过期的标签；有效 AI“无”与人工值保持不变。",
             AiTagOperations.VisualRefresh => "只重新识别封闭类型与公开的 IP/角色，不补查来源。",
-            AiTagOperations.ResearchSources => "只联网研究 Coser、来源平台与原帖链接，不重跑画面识别。",
+            AiTagOperations.ResearchSources => "只联网研究 Coser、来源平台、原帖和官方 CG 套图链接，不重跑画面识别。",
             _ => "按当前策略刷新可写标签；人工值保持不变。"
         };
         var subject = string.IsNullOrWhiteSpace(fileName)
@@ -429,7 +429,8 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public bool HasBatchSelection => _batchSelectedIds.Count > 0;
     public bool CanCreateAlbumFromSelection => _batchSelectedIds.Count >= 2;
     public bool CanAddSelectionToAlbum => _batchSelectedIds.Count >= 1 && _library.Albums.Count > 0;
-    public bool CanRecognizeSelection => _batchSelectedIds.Count >= 2;
+    public bool CanRecognizeSelection => _batchSelectedIds.Count >= 2 ||
+        (_batchSelectedIds.Count == 1 && _library.Albums.Count > 0);
     public string BatchSelectionCountText => $"已选 {_batchSelectedIds.Count} 张";
 
     public IReadOnlyList<AlbumCardViewModel> AlbumCards => _albumCards;
@@ -505,7 +506,13 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
     public string PendingCandidatesButtonText => $"待确认 {_pendingCandidateCards.Count}";
     public bool HasPendingCandidates => _pendingCandidateCards.Count > 0;
     public bool IsCandidateReviewOpenInspector => IsCandidateReviewOpen;
-    public string CandidateReviewTitle => _reviewingCandidate is null ? string.Empty : "待确认套图";
+    private bool ReviewingAddition => _reviewingCandidate?.IsAddition == true;
+    public bool CanChooseCandidateCover => !ReviewingAddition;
+    public string CandidateConfirmText => ReviewingAddition ? "确认加入相册集" : "确认创建相册集";
+    public string CandidateReviewHint => ReviewingAddition
+        ? "只显示待加入的新图，可剔除或调整顺序。忽略不会改变原相册集。"
+        : "可剔除误入图片、调整顺序或改封，确认后才会创建相册集。";
+    public string CandidateReviewTitle => ReviewingAddition ? "待追加图片" : "待确认套图";
     public string CandidateReviewCountText => _candidateDraftMembers.Count == 0 ? string.Empty : $"{_candidateDraftMembers.Count} 张";
     public string CandidateReviewConfidenceText => _reviewingCandidate is null
         ? string.Empty
@@ -524,6 +531,14 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                 return string.Empty;
             }
 
+            if (_reviewingCandidate.TargetAlbumId is { } id)
+            {
+                var album = _library.FindAlbum(id);
+                return album?.Revision == _reviewingCandidate.TargetRevision && album != null
+                    ? $"加入「{album.Name}」 · 原有 {album.ImageIds.Length} 张"
+                    : "原相册集已变更，请忽略此建议并重新识别。";
+            }
+
             var overlaps = _library.GetOverlappingAlbums(_reviewingCandidate.ImageIds);
             return overlaps.Count == 0
                 ? "与现有相册集无重叠"
@@ -531,17 +546,17 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
                   (overlaps.Count > 4 ? $" 等 {overlaps.Count} 个" : string.Empty);
         }
     }
-    public string CandidateReviewCoverLabel => _candidateDraftCoverSource switch
+    public string CandidateReviewCoverLabel => ReviewingAddition ? "保留原相册集的顺序和封面" : _candidateDraftCoverSource switch
     {
         CoverSource.Manual => "人工选择的封面",
         CoverSource.AI => "AI 建议封面",
         _ => "临时封面（未完成 AI 选封）"
     };
     public bool CanSetSelectedCandidateCover =>
-        IsCandidateReviewOpen && _selectedPhoto is { } selectedCandidatePhoto &&
+        IsCandidateReviewOpen && !ReviewingAddition && _selectedPhoto is { } selectedCandidatePhoto &&
         _candidateDraftMembers.Contains(selectedCandidatePhoto.Record.ImageId);
     public bool CanRemoveSelectedCandidateMember =>
-        IsCandidateReviewOpen && _candidateDraftMembers.Count > AlbumRules.MinimumMembers && HasSelection;
+        IsCandidateReviewOpen && _candidateDraftMembers.Count > (_reviewingCandidate?.MinimumMembers ?? 2) && HasSelection;
     public bool CanMoveSelectedCandidateMemberUp =>
         IsCandidateReviewOpen && SelectedCandidateMemberIndex > 0;
     public bool CanMoveSelectedCandidateMemberDown =>
@@ -3554,7 +3569,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             {
                 if (_reviewingCandidateId is not null)
                 {
-                    return "待确认套图";
+                    return CandidateReviewTitle;
                 }
 
                 if (OpenAlbum is { } openAlbum)
@@ -3579,7 +3594,7 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             {
                 if (_reviewingCandidateId is not null)
                 {
-                    return $"{_candidateDraftMembers.Count} 张候选成员 · 人工调整后确认建集或忽略";
+                    return ReviewingAddition ? CandidateReviewOverlapText : $"{_candidateDraftMembers.Count} 张候选成员 · 人工调整后确认建集或忽略";
                 }
 
                 if (OpenAlbum is { } openAlbum)
