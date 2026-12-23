@@ -66,8 +66,8 @@ internal static partial class Program
             ("AI 队列/文件桥：新图片增量、桥接任务/结果、Override、取代/取消/失败与批量删除", TestAiQueueAndBatch),
             ("自定义标签库：配置校验/JSON 往返、按键保留分配、移除级联/版本、描述进 AI 任务", TestCustomTagLibrary),
             ("多标签：多选类型/Schema v9 多行分配/人工切换/AI 多值回写/按值过期/过滤与任务校验", TestMultiSelectTags),
-            ("开放标签：builtin-v6/自由文本/none/Override/AI 校验/队列事务/过期与 JSON", TestOpenEndedTags),
-            ("开放标签迁移：schema9→10 与 pristine builtin-v4→v6 保留封闭标签", TestOpenTagMigrationAndV4Upgrade),
+            ("开放标签：builtin-v7/自由文本/none/Override/AI 校验/队列事务/过期与 JSON", TestOpenEndedTags),
+            ("开放标签迁移：schema9→10 与 pristine builtin-v4→v7 保留封闭标签", TestOpenTagMigrationAndV4Upgrade),
             ("内置 AI 研究 worker：端口/工具/思考请求、JPEG 脱元数据、范围校验、凭据暂停与恢复、429/截断", TestDeepSeekApiWorker),
             ("便携 AI 设置与凭据迁移：默认内置/连接隔离/端点绑定/明文迁移/冲突/DSH 副本提示", TestAiProfilesAndCredentialMigration),
             ("本机 API 快速配置：首次保存、暂停持久化、凭据与配置回滚、损坏状态保护", TestLocalAiProfileChanges),
@@ -316,7 +316,7 @@ internal static partial class Program
         Equal(0, upgradeReopened.LoadExclusions().Count, "v1 schema 升级后排除表为空");
         var upgradedV1Tags = upgradeReopened.LoadTagLibrary();
         Equal(BuiltInTagLibrary.Version, upgradedV1Tags.Version, "v1 schema 升级后标签库种子已写入");
-        Equal(18, upgradedV1Tags.Types.Count, "v1 schema 升级后默认标签库有 18 类（builtin-v6）");
+        Equal(18, upgradedV1Tags.Types.Count, "v1 schema 升级后默认标签库有 18 类（builtin-v7）");
         Assert(upgradedV1Tags.Types.All(t => t.Values.Count(v => v.IsNone) == 1), "每个默认标签类型恰有一个“无”");
         foreach (var versionCheck in Directory.GetFiles(upgradeRoot, "library.sqlite"))
         {
@@ -1903,7 +1903,7 @@ internal static partial class Program
         var v3Library = new LibraryService(v2UpgradePaths, new WindowsPropertyMetadataReader());
         await v3Library.InitializeAsync();
         Equal(BuiltInTagLibrary.Version, v3Library.TagLibrary.Version, "重新初始化自动把完备的 builtin-v2 升级为 builtin-v4");
-        Equal(18, v3Library.TagLibrary.Types.Count, "v2→v6 后共 18 个类型");
+        Equal(18, v3Library.TagLibrary.Types.Count, "v2→v7 后共 18 个类型");
         var v3Content = v3Library.TagLibrary.FindType("content")!;
         var v3Rating = v3Library.TagLibrary.FindType("rating")!;
         var v3Closeup = v3Library.TagLibrary.FindType("closeup")!;
@@ -1951,7 +1951,7 @@ internal static partial class Program
         var v4Library = new LibraryService(v3UpgradePaths, new WindowsPropertyMetadataReader());
         await v4Library.InitializeAsync();
         Equal(BuiltInTagLibrary.Version, v4Library.TagLibrary.Version, "重新初始化自动把完备的 builtin-v3 升级为 builtin-v4");
-        Equal(18, v4Library.TagLibrary.Types.Count, "v3→v6 后共 18 个类型");
+        Equal(18, v4Library.TagLibrary.Types.Count, "v3→v7 后共 18 个类型");
         var v4Content = v4Library.TagLibrary.FindType("content")!;
         var v4Closeup = v4Library.TagLibrary.FindType("closeup")!;
         var v4Accessories = v4Library.TagLibrary.FindType("accessories")!;
@@ -2514,7 +2514,7 @@ internal static partial class Program
     }
 
     // -----------------------------------------------------------------
-    // 5b. Open-ended research tags (builtin-v6)
+    // 5b. Open-ended research tags (builtin-v7)
     // -----------------------------------------------------------------
     private static async Task TestOpenEndedTags()
     {
@@ -2530,11 +2530,11 @@ internal static partial class Program
         var library = new LibraryService(dataPaths, new WindowsPropertyMetadataReader());
         await library.InitializeAsync();
         await library.AddSourcesAndScanAsync(new[] { gallery });
-        Equal(BuiltInTagLibrary.Version, library.TagLibrary.Version, "默认标签库版本为 builtin-v6");
-        Equal(18, library.TagLibrary.Types.Count, "builtin-v6 共 18 个类型");
-        Equal(209, library.TagLibrary.Types.Sum(t => t.Values.Count), "builtin-v6 共 209 个值（203 封闭 + 6 开放 none）");
-        Equal(6, library.TagLibrary.Types.Count(t => t.IsOpen), "builtin-v6 共 6 个开放类型");
-        Equal(12, library.TagLibrary.Types.Count(t => !t.IsOpen), "builtin-v6 共 12 个封闭类型");
+        Equal(BuiltInTagLibrary.Version, library.TagLibrary.Version, "默认标签库版本为 builtin-v7");
+        Equal(18, library.TagLibrary.Types.Count, "builtin-v7 共 18 个类型");
+        Equal(209, library.TagLibrary.Types.Sum(t => t.Values.Count), "builtin-v7 共 209 个值（203 封闭 + 6 开放 none）");
+        Equal(6, library.TagLibrary.Types.Count(t => t.IsOpen), "builtin-v7 共 6 个开放类型");
+        Equal(12, library.TagLibrary.Types.Count(t => !t.IsOpen), "builtin-v7 共 12 个封闭类型");
         foreach (var key in new[] { "ip", "character", "coser", "source_platform", "source_url", "official_cg_url" })
         {
             var openType = library.TagLibrary.FindType(key) ?? throw new TestFailureException("缺少开放类型 " + key);
@@ -2567,7 +2567,7 @@ internal static partial class Program
         var serialized = TagLibraryCodec.Serialize(library.TagLibrary);
         Assert(serialized.Contains("\"isOpen\": true", StringComparison.Ordinal), "标签库 JSON 导出包含 isOpen");
         var decodedErrors = new List<string>();
-        Assert(TagLibraryCodec.TryDeserialize(serialized, out var decodedLib, out decodedErrors), "builtin-v6 JSON 可解析：" + string.Join(" ", decodedErrors));
+        Assert(TagLibraryCodec.TryDeserialize(serialized, out var decodedLib, out decodedErrors), "builtin-v7 JSON 可解析：" + string.Join(" ", decodedErrors));
         Equal(18, decodedLib!.Types.Count, "JSON 往返保留 18 个类型");
         Assert(decodedLib.FindType("ip")!.IsOpen && decodedLib.FindType("ip")!.Values.Single().IsNone, "JSON 往返保留开放类型与唯一 none");
 
@@ -2578,6 +2578,10 @@ internal static partial class Program
         var coser = library.TagLibrary.FindType("coser")!;
         var platform = library.TagLibrary.FindType("source_platform")!;
         var sourceUrl = library.TagLibrary.FindType("source_url")!;
+        Assert(platform.Description.Contains("Bilibili", StringComparison.Ordinal) &&
+               platform.Description.Contains("小红书", StringComparison.Ordinal) &&
+               platform.Description.Contains("优先查找 Bilibili 和小红书", StringComparison.Ordinal),
+            "来源平台配置优先查找 Bilibili 和小红书");
 
         List<ImageOpenTagAssignment> Active(Guid imageId, int typeId) => library.OpenTagAssignments
             .Where(x => x.ImageId == imageId && x.TypeId == typeId && !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, x))
@@ -2747,6 +2751,19 @@ internal static partial class Program
         Assert(bIp.IsAi && !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, bIp), "队列开放 ip 为有效 AI");
         Equal("https://www.pixiv.net/artworks/987654321", Active(b.ImageId, sourceUrl.TypeId).Single().Value, "队列原子写入开放原帖链接");
         library.Shutdown();
+
+        var v6Paths = new AppPaths(Path.Combine(temp.Path, "v6-data"));
+        var v6Library = new LibraryService(v6Paths, new WindowsPropertyMetadataReader());
+        await v6Library.InitializeAsync();
+        await v6Library.ApplyTagLibraryAsync(BuiltInTagLibrary.CreateLegacyV6Library(), BuiltInTagLibrary.LegacyV6Version);
+        Assert(BuiltInTagLibrary.IsPristineLegacyV6(v6Library.TagLibrary), "可还原并识别 pristine builtin-v6");
+        v6Library.Shutdown();
+        var upgradedV6 = new LibraryService(v6Paths, new WindowsPropertyMetadataReader());
+        await upgradedV6.InitializeAsync();
+        Equal(BuiltInTagLibrary.Version, upgradedV6.TagLibrary.Version, "pristine builtin-v6 自动升级为 builtin-v7");
+        Assert(upgradedV6.TagLibrary.FindType("source_platform")!.Description.Contains("优先查找 Bilibili 和小红书", StringComparison.Ordinal),
+            "自动升级后来源平台优先 Bilibili 和小红书");
+        upgradedV6.Shutdown();
     }
 
     private static async Task TestOpenTagMigrationAndV4Upgrade()
@@ -2793,14 +2810,14 @@ internal static partial class Program
 
         var upgraded = new LibraryService(dataPaths, new WindowsPropertyMetadataReader());
         await upgraded.InitializeAsync();
-        Equal(BuiltInTagLibrary.Version, upgraded.TagLibrary.Version, "v4→v6 自动升级后版本为 builtin-v6");
-        Equal(18, upgraded.TagLibrary.Types.Count, "v4→v6 后 18 个类型");
-        Equal(209, upgraded.TagLibrary.Types.Sum(t => t.Values.Count), "v4→v6 后 209 个值");
-        Equal(6, upgraded.TagLibrary.Types.Count(t => t.IsOpen), "v4→v6 新增 6 个开放类型");
+        Equal(BuiltInTagLibrary.Version, upgraded.TagLibrary.Version, "v4→v7 自动升级后版本为 builtin-v7");
+        Equal(18, upgraded.TagLibrary.Types.Count, "v4→v7 后 18 个类型");
+        Equal(209, upgraded.TagLibrary.Types.Sum(t => t.Values.Count), "v4→v7 后 209 个值");
+        Equal(6, upgraded.TagLibrary.Types.Count(t => t.IsOpen), "v4→v7 新增 6 个开放类型");
         Assert(new[] { "ip", "character", "coser", "source_platform", "source_url", "official_cg_url" }.All(k => upgraded.TagLibrary.FindType(k) is { IsOpen: true }),
-            "v4→v6 新增全部开放类型");
+            "v4→v7 新增全部开放类型");
         var preserved = upgraded.TagAssignments.Where(x => x.ImageId == a.ImageId && !TagLibraryRules.IsAssignmentExpired(upgraded.TagLibrary, x)).ToList();
-        Equal(3, preserved.Count, "schema9→10 + v4→v6 保留 3 条封闭有效分配");
+        Equal(3, preserved.Count, "schema9→10 + v4→v7 保留 3 条封闭有效分配");
         Assert(preserved.All(x => x.IsManual), "封闭手动 Override 在升级后仍为 manual");
         Assert(upgraded.TagAssignments.All(x => !TagLibraryRules.IsAssignmentExpired(upgraded.TagLibrary, x)), "v4 封闭定义哈希全部保持有效");
         Equal(0, upgraded.OpenTagAssignments.Count, "升级不伪造开放标签");
@@ -3005,7 +3022,7 @@ internal static partial class Program
             using var bitmapStream = new MemoryStream(imageBytes);
             var frame = BitmapDecoder.Create(bitmapStream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames[0];
             Assert(Math.Max(frame.PixelWidth, frame.PixelHeight) <= 1600, "上传派生图最长边有界 <=1600");
-            foreach (var term in new[] { "deepseek_web_search", "deepseek_read_url", "source_url", "raw JSON", "requested scope", "character" })
+            foreach (var term in new[] { "deepseek_web_search", "deepseek_read_url", "source_url", "raw JSON", "requested scope", "character", "Bilibili", "小红书", "prioritize" })
             {
                 Assert(textPrompt.Contains(term, StringComparison.OrdinalIgnoreCase), "研究 prompt 包含：" + term);
             }

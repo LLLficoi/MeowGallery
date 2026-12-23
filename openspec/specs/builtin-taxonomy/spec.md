@@ -2,12 +2,12 @@
 
 ## Purpose
 
-定义随应用发布的内置标签库版本、词表与自动升级规则。当前版本为 `builtin-v6`。
+定义随应用发布的内置标签库版本、词表与自动升级规则。当前版本为 `builtin-v7`。
 
 ## Requirements
 
-### Requirement: Current built-in-v6 inventory
-The built-in default library MUST be version `builtin-v6`. It MUST contain exactly 18 types and 209 values including 12 closed types with 203 values and six open multi-select types, each containing only its `none` sentinel.
+### Requirement: Current built-in-v7 inventory
+The built-in default library MUST be version `builtin-v7`. It MUST contain exactly 18 types and 209 values including 12 closed types with 203 values and six open multi-select types, each containing only its `none` sentinel.
 
 | key | 中文 / English | mode | positive + none |
 |---|---|---|---:|
@@ -30,9 +30,9 @@ The built-in default library MUST be version `builtin-v6`. It MUST contain exact
 | `source_url` | 原帖链接 / Original link | open multi | none only |
 | `official_cg_url` | 官方 CG 套图链接 / Official CG set URL | open multi | none only |
 
-#### Scenario: Fresh library uses builtin-v6
+#### Scenario: Fresh library uses builtin-v7
 - **WHEN** a user creates a new library
-- **THEN** its tag library version is `builtin-v6`
+- **THEN** its tag library version is `builtin-v7`
 - **AND** it has 12 closed types (203 values) and six open types with only their none value
 - **AND** all six open types are multi-select
 - **AND** total type count is 18 and total value count is 209
@@ -75,8 +75,8 @@ The single-select `content` type MUST keep: `photo`, `illustration`, `anime_fram
 - **WHEN** an older library contains an accessories assignment to `thighhighs`
 - **THEN** that value is removed from accessories by the v4 upgrade and its old assignment is cascade-cleared
 
-### Requirement: builtin-v6 open research guidance
-The built-in open descriptions MUST instruct the model: identify IP names from reliable visible evidence and, when known, emit the official name and common abbreviation as separate values (e.g. `Neon Genesis Evangelion`, `EVA`); identify characters, and for cosplay emit the cosplayed character while optionally identifying the coser as a separate `coser` value; prefer `微博`, `X`, `Pixiv` for `source_platform`; write only direct original-post URLs for `source_url`; search the web when necessary and return none rather than guess or fabricate. Both URL fields MUST require absolute HTTP(S) URLs. `official_cg_url` MUST identify the specific official set release and be absent or none if a set cannot be established.
+### Requirement: builtin-v7 open research guidance
+The built-in open descriptions MUST instruct the model: identify IP names from reliable visible evidence and, when known, emit the official name and common abbreviation as separate values (e.g. `Neon Genesis Evangelion`, `EVA`); identify characters, and for cosplay emit the cosplayed character while optionally identifying the coser as a separate `coser` value; prefer canonical short names `Bilibili`, `小红书`, `微博`, `X`, `Pixiv` for `source_platform` while prioritizing searching `Bilibili` and `小红书`; write only direct original-post URLs for `source_url`; search the web when necessary and return none rather than guess or fabricate. Both URL fields MUST require absolute HTTP(S) URLs. `official_cg_url` MUST identify the specific official set release and be absent or none if a set cannot be established.
 
 #### Scenario: Unknown IP
 - **WHEN** an image contains no recognizable IP evidence
@@ -87,18 +87,24 @@ The built-in open descriptions MUST instruct the model: identify IP names from r
 - **THEN** `ip` may carry `Neon Genesis Evangelion` and `EVA` as two values for the same image
 
 ### Requirement: Pristine automatic upgrades
-When a library's version and complete definitions exactly match a shipped pristine version (`builtin-v1`, `builtin-v2`, `builtin-v3`, `builtin-v4` or `builtin-v5`), initialization MUST automatically apply `builtin-v6`. Any custom/edited library MUST NOT be auto-overwritten. Types whose definitions did not change MUST keep their definition hashes and active labels; changed/removed definitions follow tag expiry/cascade rules.
-`tag-library/builtin-v6.json` MUST be a definition-only export of the current seed (`isOpen` included for open types), without images/assignments/runs. `tag-library/builtin-v4.json` may remain as a historical snapshot.
+When a library's version and complete definitions exactly match a shipped pristine version (`builtin-v1`, `builtin-v2`, `builtin-v3`, `builtin-v4`, `builtin-v5` or `builtin-v6`), initialization MUST automatically apply `builtin-v7`. Any custom/edited library MUST NOT be auto-overwritten. Types whose definitions did not change MUST keep their definition hashes and active labels; changed/removed definitions follow tag expiry/cascade rules.
+`tag-library/builtin-v7.json` MUST be a definition-only export of the current seed (`isOpen` included for open types), without images/assignments/runs. `tag-library/builtin-v6.json` may remain as a historical snapshot.
 
 #### Scenario: Upgrade a pristine builtin-v4 library
 - **WHEN** the app opens a library with `builtin-v4` exactly matching the shipped v4 seed
-- **THEN** it becomes `builtin-v6`
+- **THEN** it becomes `builtin-v7`
 - **AND** all 12 old types, 202 values and their active closed assignments remain valid without re-AI
 - **AND** the six new open types exist with none only and no old open assignments
 
 #### Scenario: Upgrade a pristine builtin-v5 library
 - **WHEN** the library matches the shipped v5 definitions
-- **THEN** it gains `game_screenshot` and `official_cg_url` without expiring existing content or source assignments
+- **THEN** it gains `game_screenshot`, `official_cg_url` and builtin-v7 provenance guidance
+- **AND** existing content and unchanged source assignments remain valid while changed `source_platform` definitions follow expiry rules
+
+#### Scenario: Upgrade a pristine builtin-v6 library
+- **WHEN** the library matches the shipped v6 definitions
+- **THEN** it becomes `builtin-v7` with `source_platform` guidance prioritizing `Bilibili` and `小红书`
+- **AND** unchanged types keep their active labels while changed `source_platform` definitions follow existing expiry rules
 
 #### Scenario: Customized library is left alone
 - **WHEN** a library has a legacy version but any definition was edited

@@ -52,12 +52,17 @@ Result decoding MUST validate schemaVersion=1, runId matches the job, libraryVer
 - **AND** a manual open `ip` value for that image prevents the replacement entirely
 
 ### Requirement: Open research prompt
-For every image the built-in DSH worker MUST first read the exact image with `read_image`, then evaluate closed types from the existing library and open types from visual evidence plus, when necessary, read-only web search/fetch. Open-type prompt rules MUST cover: official IP names plus common abbreviations as separate values when known; visible characters and for cosplay the cosplayed character; a separate coser identity only when reliably attributable to the cosplayer; source platforms preferring 微博/X/Pixiv; and only directly locatable original-post URLs for `source_url`. If evidence is insufficient the model MUST return only the type's none value and MUST NOT invent identities or URLs. The worker MUST continue to use the existing private DSH_HOME credentials patch, timeout, read-only permission, queue, per-run 4-image chunks and sequential processing.
+For every image the built-in DSH worker MUST first read the exact image with `read_image`, then evaluate closed types from the existing library and open types from visual evidence plus, when necessary, read-only web search/fetch. Open-type prompt rules MUST cover: official IP names plus common abbreviations as separate values when known; visible characters and for cosplay the cosplayed character; a separate coser identity only when reliably attributable to the cosplayer; source platforms preferring canonical `Bilibili`, `小红书`, `微博`, `X`, `Pixiv`, with Bilibili and 小红书 searched first for provenance; and only directly locatable original-post URLs for `source_url`. If evidence is insufficient the model MUST return only the type's none value and MUST NOT invent identities or URLs. The worker MUST continue to use the existing private DSH_HOME credentials patch, timeout, read-only permission, queue, per-run 4-image chunks and sequential processing.
 
 #### Scenario: Web search unavailable or inconclusive
 - **WHEN** the model cannot verify an image's IP or original source from visual evidence or web results
 - **THEN** it returns only the none value for that open type
 - **AND** it still returns confident results for other types
+
+#### Scenario: Prioritize Bilibili and Xiaohongshu for provenance
+- **WHEN** the requested scope includes `source_platform` or `source_url`
+- **THEN** the worker prompt instructs the model to search Bilibili and 小红书 before other platforms while still accepting other platforms with reliable evidence
+- **AND** unverified links remain subject to the existing source verification rules
 
 ### Requirement: Built-in DSH CLI worker and queue
 The app MUST maintain a durable file bridge under `StoreRoot/ai-bridge/` (`outbox`, `inbox`, `processed`, `failed`, `superseded`, `dsh-cli`) and an SQLite run ledger. The built-in worker MUST call local DSH CLI in one-shot headless mode, using an app-private DSH_HOME and copied credentials, read-only permission, and parse only the final JSON stdout. The worker MUST process queued runs sequentially, with each UI batch enqueue chunking at most 4 images per DSH job. Availability/status MUST be shown to the user. A run that fails/timeout/invalid result MUST be marked failed with an archived error while other queued runs continue; cancelled/superseded runs MUST not apply stale results.
@@ -133,11 +138,15 @@ The worker MUST require `choices[0].finish_reason == "stop"` and a string final 
 - **AND** switching back to DSH CLI restores the prior behavior
 
 ### Requirement: DeepSeek research prompt
-The direct worker prompt MUST tell the model to actively use `deepseek_web_search` with image/deep search to identify IP/character/coser/source instead of stopping after one text query, use `deepseek_read_url` on promising candidate pages, emit official IP names and common abbreviations as separate values, identify cosplayed characters and only separately attributable cosers, prefer 微博/X/Pixiv for source_platform, restrict source_url to verified directly-locatable original posts, return none when inconclusive without fabricating, and finish with only one raw JSON object in the existing result schema.
+The direct worker prompt MUST tell the model to actively use `deepseek_web_search` with image/deep search to identify IP/character/coser/source instead of stopping after one text query, use `deepseek_read_url` on promising candidate pages, emit official IP names and common abbreviations as separate values, identify cosplayed characters and only separately attributable cosers, prefer canonical `Bilibili`, `小红书`, `微博`, `X`, `Pixiv` for source_platform while prioritizing Bilibili and 小红书 searches for provenance, restrict source_url to verified directly-locatable original posts, return none when inconclusive without fabricating, and finish with only one raw JSON object in the existing result schema.
 
 #### Scenario: Inconclusive identity
 - **WHEN** deep image search and candidate pages do not confirm an IP or original URL
 - **THEN** the model returns the open type's none key instead of guessing or fabricating a link
+
+#### Scenario: Source search priority
+- **WHEN** the requested scope includes source fields
+- **THEN** the direct research prompt prioritizes searching Bilibili and 小红书 for the original post before 微博, X, Pixiv and other platforms
 
 ### Requirement: Research batch capacity
 When no eligible visual work remains, research SHALL use the configured API capacity (1–8) subject to connection backoff. With visual work pending, research SHALL use at most two slots subject to the same ceilings. The app MUST keep the chosen strategy and per-image scope.
