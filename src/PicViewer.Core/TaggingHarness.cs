@@ -90,7 +90,7 @@ public sealed class TaggingHarness : IDisposable
         if (!targetTypeKeys.ToHashSet(StringComparer.OrdinalIgnoreCase)
                 .SetEquals(requestedTypes.Select(t => t.Key)))
             throw new AiRequestException(AiErrorCategory.Configuration, "任务缺少请求的标签类型。");
-        var attribution = new SourceAttribution(record, requestedTypes, _verifier);
+        var attribution = new SourceAttribution(record, requestedTypes, _verifier, _library, job, beforeAttempt);
         var sourceTypes = requestedTypes.Where(t => t.OpenEnded && t.Key is "source_url" or "source_platform").ToList();
         var search = profile.Mode == AiTagModes.Research && sourceTypes.Count > 0 ? new SourcePlatformSearch() : null;
         if (search != null && sourceTypes.Count == requestedTypes.Count)

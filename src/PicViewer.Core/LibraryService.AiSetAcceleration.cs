@@ -77,10 +77,7 @@ public sealed partial class LibraryService
             AlbumEvidenceCodes.IllustrationVariant)
             keys.Add("ip");
 
-        if (group.Evidence.Contains(AlbumEvidenceCodes.SharedSource, StringComparer.OrdinalIgnoreCase))
-        {
-            keys.Add("source_platform");
-        }
+        // Platform tags are projected only from the recipient's own verified posts.
 
         return keys.ToList();
     }

@@ -34,6 +34,9 @@ public partial class AiSettingsWindow : Window
     private bool _isNew;
     private string _currentId = string.Empty;
 
+    private void SourceTools_Click(object sender, RoutedEventArgs e)
+        => new SourceToolsWindow(_vm.SourceTools) { Owner = this }.ShowDialog();
+
     public AiSettingsWindow(AppViewModel viewModel)
     {
         InitializeComponent();

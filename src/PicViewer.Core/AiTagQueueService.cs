@@ -32,6 +32,7 @@ public sealed partial class AiTagQueueService : IDisposable
         _library = library;
     }
 
+    internal LibraryService SourceLibrary => _library;
     internal ImageRecord? FindSourceImage(Guid imageId) => _library.Images.FirstOrDefault(i => i.ImageId == imageId);
 
     public string BridgeRoot => Path.Combine(_paths.StoreRoot, "ai-bridge");
@@ -823,9 +824,8 @@ public sealed partial class AiTagQueueService : IDisposable
                             throw new InvalidDataException("内置 API 结果为空（InvalidResult），未应用任何标签。");
                         }
 
-                        var reviewed = SourceAttribution.ReviewInbox(document, _library.TagLibrary, strict.Suggestions);
-                        await _library.ApplyAiTagRunResultAsync(run.RunId, reviewed.Tags, cancellationToken,
-                                reviewed.Pending)
+                        await _library.ApplyAiTagRunResultAsync(run.RunId, strict.Suggestions, cancellationToken,
+                                sourceDocument: document)
                             .ConfigureAwait(false);
                         ArchiveRunFiles(run.RunId, ProcessedDirectory);
                         appliedThisPoll++;
@@ -849,10 +849,8 @@ public sealed partial class AiTagQueueService : IDisposable
                         throw new InvalidDataException(string.Join("\n", errors));
                     }
 
-                    List<AiUnverifiedTag>? pending = null;
-                    if (execution?.Engine == AiEngines.DshCli)
-                        (suggestions, pending) = SourceAttribution.ReviewInbox(document, _library.TagLibrary, suggestions);
-                    await _library.ApplyAiTagRunResultAsync(run.RunId, suggestions, cancellationToken, pending)
+                    await _library.ApplyAiTagRunResultAsync(run.RunId, suggestions, cancellationToken,
+                            sourceDocument: execution?.Engine == AiEngines.DshCli ? document : null)
                         .ConfigureAwait(false);
                     ArchiveRunFiles(run.RunId, ProcessedDirectory);
                     appliedThisPoll++;

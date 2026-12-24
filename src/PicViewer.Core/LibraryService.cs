@@ -688,7 +688,8 @@ public sealed partial class LibraryService : IDisposable
         int typeId,
         IReadOnlyCollection<string> values,
         string assignedBy,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SourceHistory? review = null)
     {
         if (!_recordsById.ContainsKey(imageId))
         {
@@ -747,7 +748,7 @@ public sealed partial class LibraryService : IDisposable
             }
             : normalizedValues.Select(value =>
                 new ImageOpenTagAssignment(imageId, typeId, value, false, assignedBy, now, null, hash)).ToList();
-        await Task.Run(() => _store.SaveOpenTagAssignments(rows, now), cancellationToken).ConfigureAwait(false);
+        await Task.Run(() => _store.SaveOpenTagAssignments(rows, now, review), cancellationToken).ConfigureAwait(false);
         ReplaceMemoryOpenAssignments(rows);
         return rows;
     }
@@ -904,7 +905,8 @@ public sealed partial class LibraryService : IDisposable
         Guid runId,
         IReadOnlyList<TagSuggestion> suggestions,
         CancellationToken cancellationToken = default,
-        IReadOnlyList<AiUnverifiedTag>? pendingSources = null)
+        IReadOnlyList<AiUnverifiedTag>? pendingSources = null,
+        TaggingResultDocument? sourceDocument = null)
     {
         await _scanGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -912,12 +914,15 @@ public sealed partial class LibraryService : IDisposable
             RemoveExpiredAssignmentsForImages(
                 _store.LoadAiTagRunImageIds(runId),
                 DateTimeOffset.UtcNow.UtcTicks, cancellationToken);
+            List<SourceHistory>? history = null;
+            if (sourceDocument != null)
+                (suggestions, pendingSources, history) = ReviewSources(runId, sourceDocument, suggestions);
             var (applied, appliedOpen, aiSources, openAiSources, skippedManual, unknown, now) =
                 ResolveAiAssignments(suggestions, cancellationToken);
-            var pending = pendingSources?.Where(p => appliedOpen.Any(a => a.IsNone &&
+            var pending = pendingSources?.Where(p => appliedOpen.Any(a =>
                 a.ImageId == p.ImageId && a.TypeId == p.TypeId)).ToList() ?? [];
             await Task.Run(() => _store.ApplyAiTagRunResult(
-                runId, applied, skippedManual, unknown, now, appliedOpen, aiSources, openAiSources, pending),
+                runId, applied, skippedManual, unknown, now, appliedOpen, aiSources, openAiSources, pending, history),
                 cancellationToken).ConfigureAwait(false);
             var refreshed = appliedOpen.Select(a => (a.ImageId, a.TypeId)).ToHashSet();
             _unverifiedTags = _unverifiedTags.Where(u => !refreshed.Contains((u.ImageId, u.TypeId)))

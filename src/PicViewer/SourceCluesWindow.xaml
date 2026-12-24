@@ -1,7 +1,7 @@
 <Window x:Class="PicViewer.SourceCluesWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="本地溯源 · 喵喵图库" Width="620" Height="510" MinWidth="510" MinHeight="450"
+        Title="溯源与原帖审阅 · 喵喵图库" Width="710" Height="700" MinWidth="640" MinHeight="560"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{StaticResource WindowBrush}" Foreground="{StaticResource InkBrush}"
         FontFamily="{StaticResource AppFont}" UseLayoutRounding="True">
@@ -12,7 +12,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <StackPanel>
-            <TextBlock Text="本地溯源" FontSize="19" FontWeight="SemiBold" />
+            <TextBlock Text="溯源与原帖审阅" FontSize="19" FontWeight="SemiBold" />
             <TextBlock x:Name="FileLabel" Margin="0,5,0,14" Foreground="{StaticResource MutedBrush}"
                        TextTrimming="CharacterEllipsis" />
         </StackPanel>
@@ -23,14 +23,19 @@
                      AutomationProperties.Name="本机发现的线索" />
         </Border>
         <StackPanel Grid.Row="2" Margin="0,16,0,0">
-            <TextBlock Text="选择或粘贴 X、Pixiv 原帖链接" FontWeight="SemiBold" />
+            <TextBlock Text="选择候选或粘贴具体原帖链接" FontWeight="SemiBold" />
             <ComboBox x:Name="Candidates" IsEditable="True" Padding="6" Margin="0,7,0,7"
                       AutomationProperties.Name="待比对的原帖链接" />
-            <TextBlock Text="仅点击联网比对时，才用帖子 ID 查询 FxTwitter 或 Pixiv 并下载候选图。无需 API Key，不上传本地图，不修改标签。"
+            <TextBlock Text="以图搜图会上传缩略图。联网比对只读取配图。确认或移除现有链接会手动修改原帖标签，保留其他已选链接。"
                        TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource MutedBrush}" />
             <TextBlock x:Name="Status" Margin="0,10,0,0" TextWrapping="Wrap" MinHeight="36"
                        Foreground="{StaticResource AccentInkBrush}" />
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+                <Button Style="{StaticResource SecondaryButtonStyle}" Content="工具设置" Click="Tools_Click" Margin="0,0,8,0"/>
+                <Button x:Name="Search" Style="{StaticResource SecondaryButtonStyle}" Content="以图搜图" IsEnabled="False"
+                        Click="Search_Click" Margin="0,0,8,0"/>
+                <Button x:Name="Exclude" Style="{StaticResource SecondaryButtonStyle}" Content="排除" Click="Exclude_Click" Margin="0,0,8,0"/>
+                <Button x:Name="Accept" Style="{StaticResource SecondaryButtonStyle}" Content="确认链接" Click="Accept_Click" Margin="0,0,8,0"/>
                 <Button Style="{StaticResource SecondaryButtonStyle}" Content="关闭" IsCancel="True" />
                 <Button x:Name="Verify" Style="{StaticResource PrimaryButtonStyle}" Content="联网比对"
                         Click="Verify_Click" IsEnabled="False" Margin="8,0,0,0" />

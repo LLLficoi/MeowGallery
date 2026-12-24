@@ -637,7 +637,7 @@ public sealed partial class SqliteCatalogStore
         var aiSources = commit.AiSources ?? Array.Empty<ImageTagAssignment>();
         var openAiSources = commit.OpenAiSources ?? Array.Empty<ImageOpenTagAssignment>();
         var appliedTotal = commit.AppliedCount;
-        var hasTagDataChanges = appliedTotal > 0 || aiSources.Count > 0 || openAiSources.Count > 0;
+        var hasTagDataChanges = appliedTotal > 0 || aiSources.Count > 0 || openAiSources.Count > 0 || commit.SourceHistory?.Count > 0;
         if (hasTagDataChanges && Revision > 0)
         {
             BackupCurrentTo(PreviousDatabasePath);
@@ -769,6 +769,7 @@ public sealed partial class SqliteCatalogStore
                 }
 
                 SetMeta(connection, "saved_at_utc_ticks", commit.NowUtcTicks.ToString(CultureInfo.InvariantCulture));
+                WriteHistory(connection, commit.SourceHistory, commit.RunId);
                 using (var runCommand = connection.Prepare(commit.MarkRunApplied
                             ? """
                               UPDATE ai_tag_runs

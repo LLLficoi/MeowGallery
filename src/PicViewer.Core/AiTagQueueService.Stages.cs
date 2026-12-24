@@ -302,7 +302,7 @@ public sealed partial class AiTagQueueService
     private string SerializeStageJob(AiTagOperation operation, AiTagStageRecordDraft stage)
     {
         var sb = new StringBuilder();
-        var job = TaggingJobCodec.CreateJob(_library, DateTimeOffset.Now, new[] { stage.ImageId },
+        var job = TaggingJobCodec.CreateJob(_library, new DateTimeOffset(operation.CreatedUtcTicks, TimeSpan.Zero), new[] { stage.ImageId },
             stage.RunId.ToString("N"), stage.Reason);
         var scopeSet = stage.RequestedScope.ToHashSet(StringComparer.OrdinalIgnoreCase);
         job.Types = job.Types.Where(t => scopeSet.Contains(t.Key)).ToList();
@@ -1737,9 +1737,8 @@ public sealed partial class AiTagQueueService
         }
 
         var writebackWatch = System.Diagnostics.Stopwatch.StartNew();
-        var reviewed = SourceAttribution.ReviewInbox(document, _library.TagLibrary, strict.Suggestions);
-        var outcome = await _library.ApplyAiTagStageResultAsync(stage, reviewed.Tags, cancellationToken,
-                reviewed.Pending)
+        var outcome = await _library.ApplyAiTagStageResultAsync(stage, strict.Suggestions, cancellationToken,
+                sourceDocument: document)
             .ConfigureAwait(false);
         writebackWatch.Stop();
         _library.Store.UpdateAiTagStageWriteback(stage.RunId, writebackWatch.ElapsedMilliseconds,

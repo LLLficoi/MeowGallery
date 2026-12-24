@@ -92,7 +92,7 @@
                       AutomationProperties.Name="只补全该图片缺失或过期的 AI 标签" />
             <MenuItem Header="重新识别画面…" Click="RefreshPhotoAiVisual_Click"
                       AutomationProperties.Name="只重新识别该图片的画面标签" />
-            <MenuItem Header="本地溯源…" Click="LocalSource_Click"
+            <MenuItem Header="溯源与原帖审阅…" Click="LocalSource_Click"
                       AutomationProperties.Name="在本机检查下载来源、元数据与水印，可选联网比对" />
             <MenuItem Header="深度研究来源…" Click="ResearchPhotoAiSources_Click"
                       AutomationProperties.Name="只联网研究该图片的来源字段" />

@@ -1,0 +1,72 @@
+<Window x:Class="PicViewer.SourceToolsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="图片溯源工具 · 喵喵图库" Width="630" Height="735" MinWidth="505" MinHeight="430"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" UseLayoutRounding="True"
+        Background="{StaticResource WindowBrush}" Foreground="{StaticResource InkBrush}"
+        FontFamily="{StaticResource AppFont}">
+    <Window.Resources>
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Margin" Value="0,5,0,10"/>
+        </Style>
+    </Window.Resources>
+    <DockPanel Margin="22">
+        <StackPanel DockPanel.Dock="Top">
+            <TextBlock Text="图片溯源工具" FontSize="20" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Hint}" Text="仅用于当前图库的新任务。未启用、缺少密钥或访问失败的工具会自动跳过。"/>
+        </StackPanel>
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Style="{StaticResource SecondaryButtonStyle}" Content="取消" IsCancel="True"/>
+                <Button Style="{StaticResource PrimaryButtonStyle}" Content="保存配置" Margin="8,0,0,0" Click="Save_Click"/>
+            </StackPanel>
+            <TextBlock x:Name="Error" Foreground="{StaticResource AccentInkBrush}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+        </DockPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="0,0,8,0">
+                <Border Background="{StaticResource CardBrush}" CornerRadius="12" Padding="16">
+                    <StackPanel>
+                        <TextBlock Text="以图搜图" FontWeight="SemiBold" FontSize="15"/>
+                        <TextBlock Style="{StaticResource Hint}" Text="勾选后，研究来源时会向所选服务发送最长边 1024 像素、已移除元数据的 JPEG。适用于本图库所有符合条件的图片（含自动任务），可能产生费用。"/>
+                        <CheckBox x:Name="Sauce" Content="SauceNAO  ·  插画与漫画" Margin="0,4"/>
+                        <TextBlock x:Name="SauceStatus" Style="{StaticResource Hint}"/>
+                        <DockPanel>
+                            <CheckBox x:Name="ClearSauce" Content="清除密钥" DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                            <PasswordBox x:Name="SauceKey" Padding="7" AutomationProperties.Name="SauceNAO API Key"/>
+                        </DockPanel>
+                        <CheckBox x:Name="Google" Content="Google Cloud Vision  ·  Web Detection" Margin="0,17,0,4"/>
+                        <TextBlock x:Name="GoogleStatus" Style="{StaticResource Hint}"/>
+                        <DockPanel>
+                            <CheckBox x:Name="ClearGoogle" Content="清除密钥" DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                            <PasswordBox x:Name="GoogleKey" Padding="7" AutomationProperties.Name="Google Vision API Key"/>
+                        </DockPanel>
+                        <TextBlock Style="{StaticResource Hint}" Text="API Key 只存入本机 Windows 凭据管理器。密钥栏留空可保留已保存的凭据。"/>
+                    </StackPanel>
+                </Border>
+                <Border Background="{StaticResource CardBrush}" CornerRadius="12" Padding="16" Margin="0,12,0,0">
+                    <StackPanel>
+                        <TextBlock Text="读取原帖并在本机比对" FontWeight="SemiBold" FontSize="15"/>
+                        <TextBlock Style="{StaticResource Hint}" Text="只用帖子标识查询公开页面和配图，不上传本地图。无法读取配图或核实发布者时，链接保留在待确认列表。"/>
+                        <WrapPanel>
+                            <CheckBox x:Name="Pixiv" Content="Pixiv" Margin="0,4,16,6"/>
+                            <CheckBox x:Name="Twitter" Content="X（FxTwitter）" Margin="0,4,16,6"/>
+                            <CheckBox x:Name="Weibo" Content="微博" Margin="0,4,16,6"/>
+                            <CheckBox x:Name="Bili" Content="Bilibili" Margin="0,4,16,6"/>
+                            <CheckBox x:Name="Notes" Content="小红书" Margin="0,4,16,6"/>
+                        </WrapPanel>
+                        <CheckBox x:Name="AutoApply" Content="自动写入配图和发布者均已核实的原帖（关闭后仅供审阅）" Margin="0,9,0,4"/>
+                        <TextBlock Text="每张图片的搜索预算" FontWeight="SemiBold" Margin="0,12,0,6"/>
+                        <ComboBox x:Name="Depth" Padding="6" AutomationProperties.Name="搜索预算">
+                            <ComboBoxItem Content="轻量 · 首个可用反搜服务，最多核验 10 帖"/>
+                            <ComboBoxItem Content="标准 · 全部已启用反搜服务，最多核验 30 帖"/>
+                            <ComboBoxItem Content="深入 · 全部已启用反搜服务，最多核验 80 帖"/>
+                        </ComboBox>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

@@ -16,7 +16,8 @@ public sealed partial class LibraryService
         AiTagStageRecord stage,
         IReadOnlyList<TagSuggestion> suggestions,
         CancellationToken cancellationToken = default,
-        IReadOnlyList<AiUnverifiedTag>? pendingSources = null)
+        IReadOnlyList<AiUnverifiedTag>? pendingSources = null,
+        TaggingResultDocument? sourceDocument = null)
     {
         await _scanGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -42,6 +43,9 @@ public sealed partial class LibraryService
 
             RemoveExpiredAssignmentsForImages(new[] { stage.ImageId }, DateTimeOffset.UtcNow.UtcTicks, cancellationToken);
 
+            List<SourceHistory>? history = null;
+            if (sourceDocument != null)
+                (suggestions, pendingSources, history) = ReviewSources(stage.RunId, sourceDocument, suggestions);
             var manualKeys = AiTagScope.GetManualKeys(this);
             var filtered = new List<TagSuggestion>();
             var unverifiedMarks = new List<AiUnverifiedTag>();
@@ -99,7 +103,7 @@ public sealed partial class LibraryService
             var clearUnverifiedTypeIds = appliedTypeIds.Where(id => !preservedTypes.Contains(id)).ToList();
             if (pendingSources != null)
                 unverifiedMarks.AddRange(pendingSources.Where(p => p.ImageId == stage.ImageId &&
-                    appliedOpen.Any(a => a.TypeId == p.TypeId && a.IsNone)));
+                    appliedOpen.Any(a => a.TypeId == p.TypeId)));
 
             AiTagResearchPlan? plan = null;
             AiTagStageRecordDraft? childStage = null;
@@ -227,7 +231,8 @@ public sealed partial class LibraryService
                 ClearUnverifiedTypeIds: clearUnverifiedTypeIds,
                 WritebackMilliseconds: 0,
                 AiSources: aiSources,
-                OpenAiSources: openAiSources);
+                OpenAiSources: openAiSources,
+                SourceHistory: history);
             await Task.Run(() => _store.ApplyAiTagStageResult(commit), cancellationToken).ConfigureAwait(false);
 
             if (sharePlan.Group is { } shareGroup && childStage is not null)

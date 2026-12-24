@@ -563,7 +563,7 @@ public partial class MainWindow : Window
     {
         var photo = (sender as FrameworkElement)?.Tag as PhotoItemViewModel ?? _contextPhoto;
         if (photo == null) return;
-        new SourceCluesWindow(photo.Record, _vm.GetPostLinks(photo.Record.ImageId)) { Owner = this }.ShowDialog();
+        new SourceCluesWindow(photo.Record, _vm) { Owner = this }.ShowDialog();
     }
 
     private async void ResearchPhotoAiSources_Click(object sender, RoutedEventArgs e)

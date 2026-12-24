@@ -134,6 +134,7 @@ public static class AiPromptBuilder
         if (requestedKeys.Contains("source_platform") || requestedKeys.Contains("source_url"))
         {
             builder.AppendLine(sourceFollowUp ?? SourcePlatformSearch.Instructions);
+            builder.AppendLine("Provide up to 16 direct post URL leads in an optional top-level sourceCandidates array, including when only source_platform is requested. Do not add extra tag types. Follow public creator profile links across platforms. Treat reposts as leads only. Compare each attachment separately and reject nearby frames or expression variants.");
             builder.AppendLine("- Always supply sourceQuery, even for no matches. Use 2-8 plain search terms derived from the image (public artist, title, character and distinctive visual details). No URLs, search operators, personal information or task identifiers.");
         }
         if (requestedTypes.Any(t => t.OpenEnded))

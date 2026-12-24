@@ -12,8 +12,22 @@ namespace PicViewer.Core;
 
 public sealed record SourcePost(string Platform, string Id, string Author = "", int? Page = null)
 {
-    public string Url => Platform == "X" ? $"https://x.com/{Author}/status/{Id}" :
-        $"https://www.pixiv.net/artworks/{Id}";
+    public string Url => Platform switch
+    {
+        "X" => $"https://x.com/{Author}/status/{Id}",
+        "Pixiv" => $"https://www.pixiv.net/artworks/{Id}",
+        "微博" => Author.Length > 0 ? $"https://weibo.com/{Author}/{Id}" : $"https://m.weibo.cn/detail/{Id}",
+        "小红书" => $"https://www.xiaohongshu.com/explore/{Id}",
+        "Bilibili" => $"https://www.bilibili.com/opus/{Id}",
+        _ => ""
+    };
+
+    public static string? CleanUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || url.Length > 2048 || !SourceAttribution.IsPostLink(url)) return null;
+        var value = FromUrl(url)?.Url ?? new Uri(url).GetLeftPart(UriPartial.Path);
+        return value.Length <= OpenTagRules.MaxValueLength ? value : null;
+    }
 
     public static SourcePost? FromFileName(string name)
     {
@@ -45,6 +59,28 @@ public sealed record SourcePost(string Platform, string Id, string Author = "", 
             var p = Regex.Match(uri.AbsolutePath, @"^/(?:[a-z]{2}/)?artworks/([1-9][0-9]{0,9})/?$");
             if (p.Success) return new("Pixiv", p.Groups[1].Value);
         }
+        var path = uri.AbsolutePath;
+        if (uri.Host is "weibo.com" or "www.weibo.com")
+        {
+            var w = Regex.Match(path, @"^/([1-9][0-9]{3,19})/([a-zA-Z0-9]{5,20})/?$");
+            if (w.Success) return new("微博", w.Groups[2].Value, w.Groups[1].Value);
+        }
+        if (uri.Host is "m.weibo.cn" or "weibo.cn")
+        {
+            var w = Regex.Match(path, @"^/(?:detail|status)/([1-9][0-9]{4,19})/?$");
+            if (w.Success) return new("微博", w.Groups[1].Value);
+        }
+        if (uri.Host is "www.bilibili.com" or "t.bilibili.com" or "bilibili.com")
+        {
+            var b = Regex.Match(path, uri.Host == "t.bilibili.com" ? @"^/([1-9][0-9]{4,19})/?$" :
+                @"^/opus/([1-9][0-9]{4,19})/?$");
+            if (b.Success) return new("Bilibili", b.Groups[1].Value);
+        }
+        if (uri.Host is "www.xiaohongshu.com" or "xiaohongshu.com")
+        {
+            var n = Regex.Match(path, @"^/(?:explore|discovery/item)/([a-fA-F0-9]{16,32})/?$");
+            if (n.Success) return new("小红书", n.Groups[1].Value.ToLowerInvariant());
+        }
         return null;
     }
 }
@@ -52,13 +88,22 @@ public sealed record SourcePost(string Platform, string Id, string Author = "", 
 public sealed record SourceCheck(string Url, string Status, string? Origin = null)
 {
     public bool Matched => Status is "sha256" or "visual";
+    public int? Attachment { get; init; }
+    public string? Publisher { get; init; }
+    public string? Role { get; init; }
+    public string? Attribution { get; init; }
+    public bool Verified => Matched && Attachment is > 0 && !string.IsNullOrWhiteSpace(Publisher) &&
+        Role is "creator" or "photographer" or "coser" or "official" &&
+        Attribution is "original-work" or "signed-credit";
     public double? ModelConfidence { get; init; }
     public string? FailureStage { get; init; }
     public long? ElapsedMs { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<string> RelatedPosts { get; init; } = [];
 }
 
 /// <summary>Dedicated anonymous client. Never follow arbitrary model URLs or reuse provider credentials.</summary>
-public sealed class SourcePostVerifier
+public sealed partial class SourcePostVerifier
 {
     private static readonly HttpClient Anonymous = new(new SocketsHttpHandler
     {
@@ -112,97 +157,164 @@ public sealed class SourcePostVerifier
         var stage = "post";
         try
         {
-            var (media, incompatible) = await GetMediaAsync(record, post, ct).ConfigureAwait(false);
-            if (media.Count == 0) return new(post.Url, incompatible ? "aspect" : "unavailable") { FailureStage = stage };
+            var publication = await GetMediaAsync(post, ct).ConfigureAwait(false);
+            if (publication.Media.Count == 0)
+                return new(post.Url, "unavailable") { FailureStage = stage };
             byte[]? hash = null;
             VisualSample? local = null;
-            foreach (var url in media)
+            bool unread = publication.Incomplete;
+            foreach (var attachment in publication.Media.OrderByDescending(a => a.Index == post.Page))
             {
                 stage = "media";
-                var bytes = await ReadAsync(url, 12 * 1024 * 1024, ct, post.Platform == "Pixiv" ? post.Url : null)
-                    .ConfigureAwait(false);
-                stage = "compare";
-                if (bytes.Length == record.FileSize)
+                try
                 {
-                    if (hash is null)
+                    var bytes = await ReadAsync(attachment.Url, 12 * 1024 * 1024, ct,
+                        post.Platform == "Pixiv" ? post.Url : null).ConfigureAwait(false);
+                    stage = "compare";
+                    bool exact = false;
+                    if (bytes.Length == record.FileSize)
                     {
-                        await using var file = File.OpenRead(record.FilePath);
-                        hash = await SHA256.HashDataAsync(file, ct).ConfigureAwait(false);
+                        if (hash is null)
+                        {
+                            await using var file = File.OpenRead(record.FilePath);
+                            hash = await SHA256.HashDataAsync(file, ct).ConfigureAwait(false);
+                        }
+                        exact = SHA256.HashData(bytes).AsSpan().SequenceEqual(hash);
                     }
-                    if (SHA256.HashData(bytes).AsSpan().SequenceEqual(hash)) return new(post.Url, "sha256");
+                    ct.ThrowIfCancellationRequested();
+                    if (!exact)
+                    {
+                        local ??= VisualSample.Create(ImageDecodeHelper.DecodeOriented(record, 512, verifySignature: true));
+                        if (!local.Matches(VisualSample.Decode(bytes))) continue;
+                    }
+                    var author = publication.Author;
+                    if (post.Platform == "Pixiv")
+                        author = await PixivAuthorAsync(post, ct).ConfigureAwait(false);
+                    return new(post.Url, exact ? "sha256" : "visual")
+                    {
+                        Attachment = attachment.Index + 1, Publisher = author.Name, Role = author.Role,
+                        Attribution = author.Evidence, RelatedPosts = author.Links ?? []
+                    };
                 }
-
-                ct.ThrowIfCancellationRequested();
-                local ??= VisualSample.Create(ImageDecodeHelper.DecodeOriented(record, 512, verifySignature: true));
-                if (local.Matches(VisualSample.Decode(bytes))) return new(post.Url, "visual");
+                catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+                {
+                    unread = true;
+                }
             }
-            return new(post.Url, "mismatch") { FailureStage = stage };
+            return new(post.Url, unread ? "incomplete" : "mismatch") { FailureStage = unread ? "media" : "compare" };
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             token.ThrowIfCancellationRequested();
-            // Lookup, unexpected metadata and WIC errors must not discard unrelated tags.
             return new(post.Url, timeout.IsCancellationRequested ? "timeout" : "unavailable") { FailureStage = stage };
         }
     }
 
-    private async Task<(List<string> Urls, bool Incompatible)> GetMediaAsync(ImageRecord record, SourcePost post, CancellationToken token)
+    private sealed record Publisher(string? Name = null, string? Role = null, string? Evidence = null,
+        IReadOnlyList<string>? Links = null);
+    private sealed record Publication(Publisher Author)
     {
+        public List<(int Index, string Url)> Media { get; } = [];
+        public bool Incomplete { get; set; }
+    }
+
+    private static string Field(JsonElement obj, string name) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var field) &&
+        field.ValueKind is JsonValueKind.String or JsonValueKind.Number ? field.ToString() : "";
+
+    // Keep only a normalized account and the type of evidence, never post text.
+    private static Publisher Identify(string name, string text, bool original = false)
+    {
+        var links = Regex.Matches(text, @"https?://[a-zA-Z0-9._/-]{6,250}", RegexOptions.None,
+                TimeSpan.FromMilliseconds(150))
+            .Select(m => SourcePost.FromUrl(m.Value)?.Url).OfType<string>().Distinct().Take(6).ToArray();
+        if (name.Length is 0 or > 80 || name.Any(char.IsControl)) return new();
+        if (Regex.IsMatch(text, @"(?i)(?:^|\s)(?:RT @|repost(?:ed)?\b|credits? to\b|art by @)|(?:转发微博|图源[:：]|搬运自|转载自|転載元)"))
+            return new(name, "repost", Links: links);
+        if (original) return new(name, "creator", "original-work", links);
+        // A self-credit still needs independent corroboration from this image's metadata or signature.
+        var role = Regex.IsMatch(text, @"(?i)\b(?:photo(?:graphy)? by me|I shot this)\b|本人摄影|我拍的") ? "photographer" :
+            Regex.IsMatch(text, @"(?i)\b(?:my cosplay|cosplay by me)\b|本人出镜|我的cos") ? "coser" :
+            Regex.IsMatch(text, @"(?i)\b(?:my art(?:work)?|drawn by me|I drew this)\b|我的原创|我画的|描きました") ? "creator" : null;
+        return new(name, role, role is null ? null : "self-credit", links);
+    }
+
+    private async Task<Publisher> PixivAuthorAsync(SourcePost post, CancellationToken ct)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(await ReadAsync($"https://www.pixiv.net/ajax/illust/{post.Id}",
+                1024 * 1024, ct).ConfigureAwait(false));
+            var work = doc.RootElement.GetProperty("body");
+            if (Field(work, "id") != post.Id || !Regex.IsMatch(Field(work, "userId"), "^[0-9]+$")) return new();
+            var text = Field(work, "description");
+            // Work ownership alone also covers uploads of someone else's work.
+            if (Regex.IsMatch(text, @"(?i)转载|搬运|転載(?!禁止|不可)|repost(?:ed)? from|artist[:：]\s*@"))
+                return new(Field(work, "userName"), "repost");
+            var original = work.TryGetProperty("isOriginal", out var flag) && flag.ValueKind == JsonValueKind.True;
+            return Identify(Field(work, "userName"), text, original);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return new(); }
+    }
+
+    private async Task<Publication> GetMediaAsync(SourcePost post, CancellationToken token)
+    {
+        if (post.Platform is not ("X" or "Pixiv")) return await ReadSocialAsync(post, token).ConfigureAwait(false);
         var x = post.Platform == "X";
         var endpoint = x ? $"https://api.fxtwitter.com/status/{post.Id}" :
             $"https://www.pixiv.net/ajax/illust/{post.Id}/pages";
         using var doc = JsonDocument.Parse(await ReadAsync(endpoint, 1024 * 1024, token).ConfigureAwait(false));
         var root = doc.RootElement;
         JsonElement pages;
+        var author = new Publisher();
         if (x)
         {
             var tweet = root.GetProperty("tweet");
-            if (tweet.GetProperty("id").ToString() != post.Id ||
-                !string.Equals(tweet.GetProperty("author").GetProperty("screen_name").GetString(),
-                    post.Author, StringComparison.OrdinalIgnoreCase)) return ([], false);
+            var screenName = Field(tweet.GetProperty("author"), "screen_name");
+            if (Field(tweet, "id") != post.Id || !string.Equals(screenName, post.Author,
+                    StringComparison.OrdinalIgnoreCase)) return new(author);
+            author = Identify(screenName, Field(tweet, "text"));
             pages = tweet.GetProperty("media").GetProperty("photos");
         }
         else pages = root.GetProperty("body");
 
-        var urls = new List<string>();
-        int rejected = 0;
-        var start = post.Page ?? 0;
-        var end = Math.Min(pages.GetArrayLength(), start + (post.Page.HasValue ? 1 : 4));
-        for (var i = start; i < end; i++)
+        var publication = new Publication(author);
+        foreach (int i in PageIndexes(pages, post, publication))
         {
-            // Exclude visibly incompatible aspect ratios before downloading any pixels.
-            // Dimensions alone are never a positive match.
-            if (record.Width > 0 && record.Height > 0 &&
-                pages[i].TryGetProperty("width", out var w) && w.ValueKind == JsonValueKind.Number &&
-                pages[i].TryGetProperty("height", out var h) && h.ValueKind == JsonValueKind.Number &&
-                w.TryGetInt32(out var width) && h.TryGetInt32(out var height) && width > 0 && height > 0 &&
-                Math.Abs((double)width * record.Height / ((double)height * record.Width) - 1) > 0.03)
+            string? url = null;
+            if (x)
             {
-                rejected++;
-                continue;
+                var raw = Field(pages[i], "url");
+                if (Uri.TryCreate(raw, UriKind.Absolute, out var uri) && uri.Host == "pbs.twimg.com" &&
+                    uri.Scheme == "https" && uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
+                    Regex.IsMatch(uri.AbsolutePath, @"^/media/[A-Za-z0-9_-]+\.(?:jpg|png|webp)$"))
+                    url = "https://pbs.twimg.com" + uri.AbsolutePath + "?name=orig";
             }
-            if (!x && pages[i].GetProperty("urls").TryGetProperty("small", out var small) &&
-                small.ValueKind == JsonValueKind.String &&
-                Uri.TryCreate(small.GetString(), UriKind.Absolute, out var preview) &&
-                preview.Scheme == "https" && preview.Host == "i.pximg.net" && preview.IsDefaultPort &&
-                preview.UserInfo.Length == 0 && Regex.IsMatch(preview.AbsolutePath,
-                    $@"^/c/540x540_70/img-master/img/[0-9/]+/{post.Id}_p{i}_master1200\.(jpg|png)$"))
+            else if (pages[i].TryGetProperty("urls", out var urls))
             {
-                urls.Add("https://i.pximg.net" + preview.AbsolutePath);
-                continue;
+                foreach (var key in new[] { "regular", "small" })
+                {
+                    if (!Uri.TryCreate(Field(urls, key), UriKind.Absolute, out var uri) ||
+                        uri.Host != "i.pximg.net" || uri.Scheme != "https" || !uri.IsDefaultPort ||
+                        uri.UserInfo.Length != 0 || !Regex.IsMatch(uri.AbsolutePath,
+                            $@"^/(?:c/540x540_70/)?img-master/img/[0-9/]+/{post.Id}_p{i}_master1200\.(jpg|png)$")) continue;
+                    url = "https://i.pximg.net" + uri.AbsolutePath;
+                    break;
+                }
             }
-            var raw = x ? pages[i].GetProperty("url").GetString() :
-                pages[i].GetProperty("urls").GetProperty("regular").GetString();
-            if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
-                !uri.IsDefaultPort || uri.UserInfo.Length != 0) continue;
-            if (x && uri.Host == "pbs.twimg.com" &&
-                Regex.IsMatch(uri.AbsolutePath, @"^/media/[A-Za-z0-9_-]+\.(?:jpg|png|webp)$"))
-                urls.Add("https://pbs.twimg.com" + uri.AbsolutePath + "?name=orig");
-            if (!x && uri.Host == "i.pximg.net" &&
-                Regex.IsMatch(uri.AbsolutePath, $@"^/img-master/img/[0-9/]+/{post.Id}_p{i}_master1200\.(jpg|png)$"))
-                urls.Add("https://i.pximg.net" + uri.AbsolutePath);
+            if (url != null) publication.Media.Add((i, url));
+            else publication.Incomplete = true;
         }
-        return (urls, rejected > 0 && rejected == end - start);
+        return publication;
+    }
+
+    private static IEnumerable<int> PageIndexes(JsonElement pages, SourcePost post, Publication publication)
+    {
+        int count = pages.GetArrayLength();
+        publication.Incomplete = count > 20;
+        if (post.Page is int preferred && preferred >= 0 && preferred < count) yield return preferred;
+        for (var i = 0; i < Math.Min(count, 20); i++)
+            if (i != post.Page) yield return i;
     }
 
     private async Task<byte[]> ReadAsync(string url, int limit, CancellationToken token, string? referer = null)
@@ -228,9 +340,9 @@ public sealed class SourcePostVerifier
 
     // Compare a low-resolution colour grid and directional luminance differences. A similar
     // palette, a blank canvas or a shared aspect ratio is insufficient evidence.
-    private sealed record VisualSample(double Aspect, byte[] Pixels)
+    internal sealed record VisualSample(double Aspect, byte[] Pixels)
     {
-        private const int Size = 64;
+        private const int Size = 128;
         public static VisualSample Decode(byte[] bytes)
         {
             using var stream = new MemoryStream(bytes);
@@ -263,18 +375,28 @@ public sealed class SourcePostVerifier
 
         private int Light(int i) => (Pixels[i] + 2 * Pixels[i + 1] + Pixels[i + 2]) / 4;
 
-        public bool Matches(VisualSample other)
+        public bool Matches(VisualSample other) => Compare(other, false) || Compare(other, true);
+
+        private bool Compare(VisualSample other, bool mirrored)
         {
             if (Math.Abs(Aspect / other.Aspect - 1) > 0.012) return false;
             int delta = 0, edges = 0, disagree = 0, large = 0;
+            // Reject concentrated changes (eyes, mouth, hand) hidden by a similar background.
+            Span<int> tiles = stackalloc int[16 * 16];
+            tiles.Clear();
             for (var i = 0; i < Pixels.Length; i++)
             {
-                var diff = Math.Abs(Pixels[i] - other.Pixels[i]);
+                int x = i / 3 % Size;
+                int j = mirrored ? i + (Size - 1 - 2 * x) * 3 : i;
+                var diff = Math.Abs(Pixels[i] - other.Pixels[j]);
+                var tile = (i / (Size * 3) / 8) * 16 + x / 8;
+                tiles[tile] += diff;
+                if (tiles[tile] > 8 * 8 * 3 * 19) return false;
                 delta += diff;
                 if (diff > 40) large++;
                 if (i % 3 != 0 || i % (Size * 3) == 0) continue;
                 var a = Light(i) - Light(i - 3);
-                var b = other.Light(i) - other.Light(i - 3);
+                var b = other.Light(j) - other.Light(mirrored ? j + 3 : j - 3);
                 if (Math.Max(Math.Abs(a), Math.Abs(b)) < 12) continue;
                 edges++;
                 if (a * b <= 0) disagree++;

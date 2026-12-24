@@ -344,4 +344,5 @@ public sealed record AiTagStageCommit(
     IReadOnlyList<int> ClearUnverifiedTypeIds,
     long WritebackMilliseconds,
     IReadOnlyList<ImageTagAssignment>? AiSources = null,
-    IReadOnlyList<ImageOpenTagAssignment>? OpenAiSources = null);
+    IReadOnlyList<ImageOpenTagAssignment>? OpenAiSources = null,
+    IReadOnlyList<SourceHistory>? SourceHistory = null);

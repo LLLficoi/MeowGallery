@@ -49,9 +49,18 @@ internal static partial class Program
             return await Benchmarks.RunAsync(args.Skip(1).ToArray());
         }
 
+        if (args is ["--source-replay"])
+        {
+            await TestSourceTools();
+            await TestSourceVerification();
+            Console.WriteLine("Source replay passed");
+            return 0;
+        }
+
         var tests = new (string Name, Func<Task> Body)[]
         {
             ("排序：自然名称与修改日期（升/降序）", TestSorting),
+            ("反搜工具：授权、跳过、超时、解析和隔离", TestSourceTools),
             ("原帖核验：文件名、请求裁剪、同图比对、候选隔离与历史筛查", TestSourceVerification),
             ("SQLite Catalog：Schema、快照/增量写、WAL、备份、锁与 Tag/FTS 基础", TestSqliteStore),
             ("配置区/数据区分离、bootstrap 指针与设置", TestPathsBootstrapAndSettings),
@@ -6325,10 +6334,10 @@ internal static partial class Program
                            sourceKeys.Contains("source_url"),
                         "来源研究仅覆盖 coser/来源平台/原帖链接");
                     Assert(ActiveOpenTags(smartFixture.Library, image.ImageId, "source_url").Single() is
-                           { Value: "https://new.example/post/2", Confidence: 0.9 } &&
-                           !smartFixture.Library.UnverifiedTags.Any(t => t.ImageId == image.ImageId &&
+                           { Value: "https://old.example/post/1", Confidence: 0.9 } &&
+                           smartFixture.Library.UnverifiedTags.Any(t => t.ImageId == image.ImageId &&
                                t.ValueKey == "https://new.example/post/2"),
-                        "显式研究直接采纳高置信度原帖并替换旧 AI 链接");
+                        "仅模型高分时保留旧链接，新链接待确认");
                     Assert(ActiveOpenTags(smartFixture.Library, image.ImageId, "ip").Single().Value == "NewIP",
                         "来源研究不改动 IP/角色/封闭类型");
 

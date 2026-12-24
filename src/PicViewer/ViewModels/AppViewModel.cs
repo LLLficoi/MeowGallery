@@ -281,8 +281,21 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
             AiTagOperations.ResearchSources => "只联网研究 Coser、来源平台、原帖和官方 CG 套图链接，不重跑画面识别。",
             _ => "按当前策略刷新可写标签；人工值保持不变。"
         };
-        if (operationKind != AiTagOperations.VisualRefresh)
-            target += "\nAI 比对原帖的置信度达到 90% 时直接采纳。补查时可能用公开帖子 ID 查询 FxTwitter（X）或 Pixiv，在本机比对图片。";
+        if (operationKind != AiTagOperations.VisualRefresh &&
+            (_settings.AiTaggingEngine == AiEngines.DshCli || operationKind == AiTagOperations.ResearchSources ||
+             _settings.GetEffectiveTaggingStrategy() != AiTaggingStrategies.Quick))
+        {
+            var options = SourceTools.Current;
+            var uploads = new List<string>();
+            if (options.SauceNao && SourceTools.HasKey(SourceTools.Sauce)) uploads.Add(SourceTools.Sauce);
+            if (options.GoogleVision && SourceTools.HasKey(SourceTools.Google)) uploads.Add(SourceTools.Google);
+            if (uploads.Count > 0)
+                target += $"\n额外反搜会向 {string.Join("、", uploads)} 发送去元数据的缩略图，可能产生费用。";
+            var readers = new[] { "微博", "X", "Pixiv", "Bilibili", "小红书" }.Where(options.CanRead).ToList();
+            target += readers.Count == 0
+                ? "\n未启用平台读取。新原帖仅保留为候选，可在「图片溯源工具」开启核验。"
+                : $"\n{(options.AutoApply ? "核验配图与发布者后自动收录" : "原帖仅供审阅")}。已启用读取 {string.Join("、", readers.Select(s => s == "X" ? "X（FxTwitter）" : s))}。";
+        }
         var subject = string.IsNullOrWhiteSpace(fileName)
             ? $"选中的 {imageCount} 张图片"
             : $"“{fileName}”";
@@ -3757,6 +3770,20 @@ public sealed partial class AppViewModel : ObservableObject, IDisposable
         }
 
         NotifyBatchSelectionChanged();
+    }
+
+    public SourceTools SourceTools => _library.SourceTools;
+    public HashSet<string> ConfirmedLinks(Guid imageId) => _library.OpenTagAssignments
+        .Where(a => a.ImageId == imageId && a.IsManual && !a.IsNone &&
+                    a.TypeId == _library.TagLibrary.FindType("source_url")?.TypeId &&
+                    !TagLibraryRules.IsOpenAssignmentExpired(_library.TagLibrary, a))
+        .Select(a => a.Value).ToHashSet();
+    public SourceHistory SourceHistoryFor(ImageRecord image) => _library.GetSourceHistory(image);
+    public async Task ReviewSourceAsync(ImageRecord image, string link, bool exclude, bool undo)
+    {
+        var decision = undo ? SourceDecision.UndoExclusion : exclude ? SourceDecision.Exclude : SourceDecision.Confirm;
+        await _library.ReviewSourceAsync(image, link, decision, _lifetimeCts.Token);
+        RefreshAfterTagChange(image.FilePath);
     }
 
     public IEnumerable<string> GetPostLinks(Guid imageId)

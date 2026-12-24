@@ -9,7 +9,7 @@ public static class SourceReview
         var rows = library.OpenTagAssignments.Where(a => a.TypeId == type.TypeId && a.IsAi &&
             !TagLibraryRules.IsOpenAssignmentExpired(library.TagLibrary, a)).ToLookup(a => a.ImageId);
         var suspects = library.UnverifiedTags.Where(u => u.TypeId == type.TypeId &&
-            rows[u.ImageId].Any(a => a.IsNone)).Select(u => u.ImageId).ToHashSet();
+            rows[u.ImageId].Any()).Select(u => u.ImageId).ToHashSet();
         var first = new Dictionary<string, Guid>(StringComparer.Ordinal);
         foreach (var image in library.Images)
         {

@@ -30,9 +30,7 @@ internal sealed class SourcePlatformSearch
     internal List<SourceSearch> Results => Sites.Select(s =>
         _results.GetValueOrDefault(s.Platform) ?? new SourceSearch(s.Platform, "unconfirmed")).ToList();
 
-    // Only canonical, locally verifiable post IDs can enter the bounded media checker.
-    internal IEnumerable<SourcePost> LocalCandidates => _candidates.Select(SourcePost.FromUrl)
-        .OfType<SourcePost>().DistinctBy(p => p.Platform);
+    internal IEnumerable<string> LocalCandidates => _candidates.Distinct();
 
     private static string? Keywords(string? text)
     {
@@ -56,6 +54,9 @@ internal sealed class SourcePlatformSearch
     {
         using var json = JsonDocument.Parse(answer);
         _keywords ??= Keywords(Text(Field(json.RootElement, "sourceQuery")));
+        foreach (var lead in ArrayItems(Field(json.RootElement, "sourceCandidates")).Take(16))
+            if (Text(lead) is { } link && SourcePost.FromUrl(link) is { } post)
+                _candidates.Add(post.Url);
         using var envelope = JsonDocument.Parse(response);
         var choice = envelope.RootElement.GetProperty("choices")[0];
         foreach (var step in ArrayItems(Field(Field(choice, "message"), "server_tool_calls")))

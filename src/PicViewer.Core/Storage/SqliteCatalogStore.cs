@@ -23,7 +23,7 @@ public sealed record ImageExclusion(Guid SourceId, string RelativePath, long Exc
 /// </summary>
 public sealed partial class SqliteCatalogStore
 {
-    public const int SchemaVersion = 15;
+    public const int SchemaVersion = 16;
     public const string AppVersion = "1.1.0";
 
     public string StoreRoot { get; }
@@ -98,7 +98,7 @@ public sealed partial class SqliteCatalogStore
             PRIMARY KEY(source_id, relative_path)
         );
         CREATE INDEX IF NOT EXISTS idx_exclusions_source ON exclusions(source_id);
-        """ + TagSchemaSql + AiQueueSchemaSql + AlbumSchemaSql + AiStageSchemaSql + AiSetSchemaSql;
+        """ + TagSchemaSql + AiQueueSchemaSql + AlbumSchemaSql + AiStageSchemaSql + AiSetSchemaSql + SourceSchemaSql;
 
     private const string ExclusionsSchemaSql = """
         CREATE TABLE IF NOT EXISTS exclusions (
@@ -1541,7 +1541,8 @@ public sealed partial class SqliteCatalogStore
     /// Atomically replace all open-tag rows of each (image,type) with the supplied complete set.
     /// The caller has already resolved manual overrides and normalized values.
     /// </summary>
-    public StoreWriteResult SaveOpenTagAssignments(IReadOnlyList<ImageOpenTagAssignment> assignments, long nowUtcTicks)
+    public StoreWriteResult SaveOpenTagAssignments(IReadOnlyList<ImageOpenTagAssignment> assignments, long nowUtcTicks,
+        SourceHistory? review = null)
     {
         if (assignments.Count == 0)
         {
@@ -1560,6 +1561,7 @@ public sealed partial class SqliteCatalogStore
             connection.BeginImmediate();
             try
             {
+                if (review != null) WriteHistory(connection, [review], Guid.Empty);
                 using (var delete = connection.Prepare(
                            "DELETE FROM image_open_tags WHERE image_id = ? AND type_id = ?"))
                 {
@@ -2147,13 +2149,14 @@ public sealed partial class SqliteCatalogStore
         IReadOnlyList<ImageOpenTagAssignment>? openAssignments = null,
         IReadOnlyList<ImageTagAssignment>? aiSources = null,
         IReadOnlyList<ImageOpenTagAssignment>? openAiSources = null,
-        IReadOnlyList<AiUnverifiedTag>? pendingSources = null)
+        IReadOnlyList<AiUnverifiedTag>? pendingSources = null,
+        IReadOnlyList<SourceHistory>? history = null)
     {
         openAssignments ??= Array.Empty<ImageOpenTagAssignment>();
         aiSources ??= Array.Empty<ImageTagAssignment>();
         openAiSources ??= Array.Empty<ImageOpenTagAssignment>();
         var appliedTotal = assignments.Count + openAssignments.Count;
-        var hasTagDataChanges = appliedTotal > 0 || aiSources.Count > 0 || openAiSources.Count > 0;
+        var hasTagDataChanges = appliedTotal > 0 || aiSources.Count > 0 || openAiSources.Count > 0 || history?.Count > 0;
         if (hasTagDataChanges && Revision > 0)
         {
             BackupCurrentTo(PreviousDatabasePath);
@@ -2293,6 +2296,7 @@ public sealed partial class SqliteCatalogStore
                 }
 
                 SetMeta(connection, "saved_at_utc_ticks", nowUtcTicks.ToString(CultureInfo.InvariantCulture));
+                WriteHistory(connection, history, runId);
                 ReplaceUnverified(connection, openAssignments.Select(a => (a.ImageId, a.TypeId)),
                     pendingSources ?? []);
                 using (var runCommand = connection.Prepare("""
@@ -2628,6 +2632,8 @@ public sealed partial class SqliteCatalogStore
                     FROM image_open_tags WHERE assigned_by = 'ai';
                     """);
             }
+
+            if (userVersion < 16) connection.Execute(SourceSchemaSql);
 
             connection.ExecuteNonQuery("UPDATE meta SET value = ? WHERE key = 'schema_version'",
                 SchemaVersion.ToString(CultureInfo.InvariantCulture));

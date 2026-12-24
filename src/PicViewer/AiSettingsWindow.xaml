@@ -35,6 +35,8 @@
                              Background="Transparent" BorderThickness="0" SelectionChanged="ProfilesList_SelectionChanged"
                              DisplayMemberPath="Display" AutomationProperties.Name="模型连接列表" />
                     <WrapPanel Grid.Row="2">
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="图片溯源工具…" Click="SourceTools_Click"
+                                Height="34" Width="195" Margin="0,0,0,10"/>
                         <Button Style="{StaticResource SecondaryButtonStyle}" Content="新建连接" Click="NewProfile_Click"
                                 Height="32" Padding="10,4" FontSize="11.5" Margin="0,0,6,6" />
                         <Button Style="{StaticResource SecondaryButtonStyle}" Content="切换并启用" Click="ActivateSelected_Click"
@@ -88,7 +90,7 @@
                             BorderThickness="1" CornerRadius="14" Padding="18,15" Margin="0,12,0,0">
                         <StackPanel>
                             <TextBlock Text="任务策略与上传目标" FontSize="15" FontWeight="SemiBold" />
-                            <TextBlock Text="来源研究逐站查找微博、X、Pixiv、Bilibili 和小红书，保留同图的多平台原帖。AI 比对置信度达到 90% 时采纳，也可用帖子 ID 查询 FxTwitter（X）或 Pixiv 在本机比对。补查最多增加 5 次文字搜索和 1 次图片上传，可能额外计费。"
+                            <TextBlock Text="来源研究逐站查找微博、X、Pixiv、Bilibili 和小红书。请在左侧「图片溯源工具」启用平台读取。只有配图和发布者均核实的原帖会自动收录，其余候选可在图片右键菜单中审阅。"
                                        FontSize="11" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,6,0,4" />
                             <TextBlock Text="快速只做画面识别（推荐新配置）。智能先保存画面标签，再按条件补查存疑字段或勾选的来源字段。深度执行完整联网研究。缺少必要连接时不会静默降级或改发到其他连接。"
                                        FontSize="11" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,4,0,10" />

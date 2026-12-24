@@ -208,7 +208,8 @@ public sealed class DshCliTagWorker : IAiTaggingWorker
                     t.Key.Equals(e.Type, StringComparison.OrdinalIgnoreCase))).ToArray();
                 await _queue.EnsureRunActiveForSubmissionAsync(run.RunId, _binding, cancellationToken)
                     .ConfigureAwait(false);
-                var attribution = new SourceAttribution(record, types, verifier);
+                var attribution = new SourceAttribution(record, types, verifier, _queue.SourceLibrary, job,
+                    ct => _queue.EnsureRunActiveForSubmissionAsync(run.RunId, _binding, ct));
                 item.SourceSearches = null;
                 await attribution.CompleteAsync(item, cancellationToken).ConfigureAwait(false);
             }

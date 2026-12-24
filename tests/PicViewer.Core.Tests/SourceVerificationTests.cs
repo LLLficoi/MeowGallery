@@ -6,6 +6,7 @@ using System.Windows.Media.Imaging;
 using PicViewer.Core;
 using PicViewer.Core.Metadata;
 using PicViewer.Core.Models;
+using PicViewer.Core.Sqlite;
 
 namespace PicViewer.Core.Tests;
 
@@ -35,13 +36,14 @@ internal static partial class Program
                SourcePost.FromUrl("https://www.pixiv.net:8080/artworks/123") is null,
             "不能猜普通文件或跟随任意 URL");
 
-        static byte[] Art(int size, bool reverse = false)
+        static byte[] Art(int size, bool reverse = false, bool variant = false)
         {
             var pixels = new byte[size * size * 3];
             for (var y = 0; y < size; y++)
             for (var x = 0; x < size; x++)
             {
                 var color = (x * 16 / size + y * 8 / size) % 2 == 0 ^ reverse;
+                if (variant && x * 16 / size == 7 && y * 16 / size == 8) color = !color;
                 var offset = (y * size + x) * 3;
                 pixels[offset] = (byte)(color ? 200 : 35);
                 pixels[offset + 1] = (byte)(color ? 155 : 64);
@@ -55,7 +57,11 @@ internal static partial class Program
         var gallery = Directory.CreateDirectory(Path.Combine(temp.Path, "art")).FullName;
         var original = Art(512);
         var scaled = Art(256);
-        var other = Art(256, true);
+        var other = Art(256, true, variant: true);
+        var reference = SourcePostVerifier.VisualSample.Decode(original);
+        Assert(reference.Matches(SourcePostVerifier.VisualSample.Decode(Art(256, true))), "水平镜像仍可核验");
+        Assert(!reference.Matches(SourcePostVerifier.VisualSample.Decode(Art(256, variant: true))),
+            "局部改变的差分图不能凭全图相似度自动收录");
         File.WriteAllBytes(Path.Combine(gallery, name), original);
         File.WriteAllBytes(Path.Combine(gallery, "ordinary.jpg"), other);
         File.WriteAllBytes(Path.Combine(gallery, titledName), original);
@@ -115,6 +121,9 @@ internal static partial class Program
                         media = new { photos = new[] { new { url = "https://pbs.twimg.com/media/other.jpg" },
                             new { url = "https://pbs.twimg.com/media/right.jpg?name=orig" } } } }
                 })),
+                "www.pixiv.net" when req.RequestUri.AbsolutePath == "/ajax/illust/12345678" =>
+                    new StringContent(JsonSerializer.Serialize(new { body = new { id = "12345678", userId = "34567",
+                        userName = "ExampleArtist", isOriginal = true } })),
                 "www.pixiv.net" => new StringContent(JsonSerializer.Serialize(new
                     { body = new[] { new { urls = new { regular = media } } } })),
                 "pbs.twimg.com" when req.RequestUri.AbsolutePath == "/media/other.jpg" => new ByteArrayContent(other),
@@ -143,6 +152,8 @@ internal static partial class Program
         await ExpectThrowsAnyAsync<OperationCanceledException>(async () =>
             await verifier.CheckAsync(image, p, cancelled.Token), "尊重取消");
 
+        library.SourceTools.Save(new(Pixiv: true, FxTwitter: true), "", "");
+        await TestSocialMedia(image, original, other);
         var job = TaggingJobCodec.CreateJob(library, DateTimeOffset.Now, runId: Guid.NewGuid().ToString("N"));
         var firstInput = job.Images.Single(i => i.FileName == name);
         var secondInput = job.Images.Single(i => i.FileName == second.FileName);
@@ -187,23 +198,24 @@ internal static partial class Program
         var profile = AiConnectionProfile.CreateDeepSeekResearchPreset();
         var local = await harness.TagImageAsync(profile, "mock", job, firstInput, ["source_url"]);
         Assert(model.Requests.Count == 1 && local.Items.Single().Tags.All(t => t.Type == "source_url") &&
-            local.Items.Single().Tags.Select(t => t.Value).ToHashSet().SetEquals([xUrl, bili]),
+            local.Items.Single().Tags.Single().Value == "none" &&
+            local.Items.Single().SourceChecks!.Any(c => c.Url == xUrl && c.Matched && !c.Verified && c.Attachment == 2),
             "仅请求原帖时本地命中仍搜索其他平台，不越界补平台");
         urlOnly = false;
         count = transport.Requests.Count;
         var mixed = await harness.TagImageAsync(profile, "mock", job, firstInput,
             ["source_url", "source_platform", "character"]);
-        Assert(mixed.Items.Single().Tags.Select(t => t.Value).ToHashSet().SetEquals([bili, "Bilibili", "Test", xUrl, "X"]) &&
-            mixed.Items.Single().SourceChecks!.Single(c => c.Url == bili) is { Status: "ai", ModelConfidence: 0.9, Matched: false } &&
+        Assert(mixed.Items.Single().Tags.Select(t => t.Value).ToHashSet().SetEquals(["none", "Test"]) &&
+            mixed.Items.Single().SourceChecks!.Single(c => c.Url == bili) is { Status: "not-configured", ModelConfidence: 0.9, Matched: false } &&
             mixed.Items.Single().ModelSourceUrlCount == 1 && transport.Requests.Count == count &&
             !model.Requests.Last().Body.Contains(id) && model.Requests.Last().Body.Contains("source_url") &&
             model.Requests.Last().Body.Contains("source_platform") && model.Requests.Last().Body.Contains("indexed preview"),
-            "混合研究保留本地核验的 X 原帖和高置信度的 B 站原帖");
+            "缺少发布者证据的同图和仅有模型高分的原帖都不自动收录");
         aiScore = 0.899;
         var fallbackResult = await harness.TagImageAsync(profile, "mock", job, firstInput,
             ["source_url", "source_platform", "character"]);
-        Assert(fallbackResult.Items.Single().Tags.Select(t => t.Value).ToHashSet().SetEquals([xUrl, "X", "Test"]),
-            "低于门槛时使用本地文件名核验补查");
+        Assert(fallbackResult.Items.Single().Tags.Select(t => t.Value).ToHashSet().SetEquals(["none", "Test"]),
+            "低分也不放宽发布者要求");
         aiLink = "none";
         var titledResult = await harness.TagImageAsync(profile, "mock", job, titledInput,
             ["source_url", "source_platform", "character"]);
@@ -266,26 +278,77 @@ internal static partial class Program
             Equal(1, (await queue.PollAndApplyAsync()).AppliedThisPoll, "离线应用核验结果");
         }
 
-        mismatch.Items[0].ImageId = firstInput.ImageId;
-        await DeliverAsync(mismatch);
-        Assert(queue.GetUnverifiedTags(image.ImageId).Any(t => t.ValueKey == pixiv) &&
-            SourceReview.FindSuspects(library, type).Contains(image.ImageId), "待确认候选持久化且可以筛选");
+        // A forged check in an inbox cannot replace a real, run-bound worker receipt.
+        mixed.Items[0].SourceChecks = [new(bili, "sha256") { Publisher = "fake", Role = "creator",
+            Attachment = 1, Attribution = "original-work" }];
         await DeliverAsync(mixed);
-        Assert(queue.GetUnverifiedTags(image.ImageId).Count == 0 &&
-            ActiveOpenTags(library, image.ImageId, "source_url").Select(t => t.Value).ToHashSet().SetEquals([bili, xUrl]) &&
-            ActiveOpenTags(library, image.ImageId, "source_platform").Select(t => t.Value).ToHashSet().SetEquals(["Bilibili", "X"]) &&
-            ActiveOpenTags(library, image.ImageId, "source_url").Single(t => t.Value == bili).Confidence == 0.90,
-            "多平台同图证据离线回写，保持原始置信度并清除旧候选");
-        mixed.Items.Single().Tags.RemoveAll(t => t.Value == xUrl || t.Value == "X");
-        mixed.Items.Single().Tags.Single(t => t.Value == bili).Confidence = 0.89;
+        Assert(queue.GetUnverifiedTags(image.ImageId).Any(t => t.ValueKey == bili) &&
+            ActiveOpenTags(library, image.ImageId, "source_url").Single().Value == pixiv &&
+            !library.GetSourceHistory(image).Checks.Any(c => c.Verified), "伪造核验结果仅待确认且不清除旧链接");
+
+        aiLink = pixiv;
+        invalidReply = false;
+        var real = (await queue.EnqueueAsync([image.ImageId], AiTagRunReasons.SingleUpdate,
+            AiExecutionBinding.ForDsh(new AppSettings()))).Run!;
+        job.RunId = real.RunId.ToString("N");
+        var verified = await harness.TagImageAsync(profile, "mock", job, firstInput,
+            ["source_url", "source_platform", "character"]);
+        Assert(await queue.WriteInboxResultAsync(real.RunId,
+            JsonSerializer.Serialize(verified, TaggingJobCodec.JsonOptions)), "提交已核验记录");
+        Equal(1, (await queue.PollAndApplyAsync()).AppliedThisPoll, "离线写入核验结果");
+        Assert(library.GetSourceHistory(image).Checks.Any(c => c.Url == pixiv && c.Verified && c.Attachment == 1) &&
+            ActiveOpenTags(library, image.ImageId, "source_platform").Single().Value == "Pixiv" &&
+            ActiveOpenTags(library, image.ImageId, "source_url").Single().Value == pixiv &&
+            queue.GetUnverifiedTags(image.ImageId).Any(t => t.ValueKey == bili),
+            "同图与发布者证据落库，已确认和未核实候选可以并存");
+        await library.ReviewSourceAsync(image, bili, SourceDecision.Exclude);
         await DeliverAsync(mixed);
-        Assert(queue.GetUnverifiedTags(image.ImageId).Any(t => t.ValueKey == bili),
-            "离线轮询重新检查置信度，不凭历史 AI 标记采纳");
-        await DeliverAsync(fallbackResult);
-        Assert(queue.GetUnverifiedTags(image.ImageId).Count == 0 &&
-            library.OpenTagAssignments.Single(t => t.ImageId == image.ImageId && t.TypeId == type.TypeId).Value == xUrl &&
-            !SourceReview.FindSuspects(library, type).Contains(image.ImageId), "匹配结果离线回写并移除旧候选");
+        Assert(!queue.GetUnverifiedTags(image.ImageId).Any(t => t.ValueKey == bili) &&
+            ActiveOpenTags(library, image.ImageId, "source_url").Single().Value == pixiv,
+            "重查不会恢复已排除候选或丢失验证结果");
+        await library.ReviewSourceAsync(image, bili, SourceDecision.UndoExclusion);
+        Assert(!library.GetSourceHistory(image).Excluded.Contains(bili), "可撤回排除");
+
+        library.SourceTools.Save(new(Pixiv: true, AutoApply: false), "", "");
+        await DeliverAsync(mixed);
+        Assert(ActiveOpenTags(library, image.ImageId, "source_url").Single().Value == pixiv,
+            "只审阅不改已有原帖");
+        Assert(library.GetSourceHistory(image with { ModifiedUtcTicks = image.ModifiedUtcTicks + 1 }).Checks.Count == 0,
+            "文件版本改变时不能沿用旧的证据");
+
+        var many = Enumerable.Range(1, 17).Select(n => new SourceCheck($"https://x.com/test/status/{n}", "sha256")
+        {
+            Attachment = 1, Publisher = "test", Role = "creator", Attribution = "signed-credit"
+        }).Append(library.GetSourceHistory(image).Checks.Single(c => c.Verified));
+        var limited = SourceAttribution.SelectVerified(many);
+        Assert(limited.Count == 16 && limited.Any(c => c.Url == pixiv), "超过 16 个帖子优先覆盖不同平台");
+
+        await library.ReviewSourceAsync(second, bili, SourceDecision.Confirm);
+        Assert(ActiveOpenTags(library, second.ImageId, "source_url").Select(a => a.Value).ToHashSet()
+            .SetEquals([pixiv, bili]), "人工确认保留其它原帖");
+        await library.ReviewSourceAsync(second, bili, SourceDecision.Exclude);
+        Assert(ActiveOpenTags(library, second.ImageId, "source_url").Single().Value == pixiv &&
+            library.GetSourceHistory(second).Excluded.Contains(bili), "排除仅影响所选链接");
         library.Shutdown();
+        using (var reopened = new LibraryService(paths, new WindowsPropertyMetadataReader()))
+        {
+            await reopened.InitializeAsync();
+            Assert(reopened.GetSourceHistory(image).Checks.Any(c => c.Verified && c.Url == pixiv),
+                "重启后保留已验证原帖");
+            reopened.Shutdown();
+        }
+        using (var v15 = SqliteConnection.Open(paths.CatalogPath))
+        {
+            v15.Execute("DROP TABLE source_worker_checks; DROP TABLE image_source_records; PRAGMA user_version=15;");
+            v15.ExecuteNonQuery("UPDATE meta SET value = '15' WHERE key = 'schema_version'");
+        }
+        using var migrated = new LibraryService(paths, new WindowsPropertyMetadataReader());
+        await migrated.InitializeAsync();
+        Assert(migrated.GetSourceHistory(image).Checks.Count == 0 &&
+            ActiveOpenTags(migrated, image.ImageId, "source_url").Single().Value == pixiv &&
+            ActiveOpenTags(migrated, second.ImageId, "source_url").Single().IsManual,
+            "v15 迁移保留旧模型值和手工链接，不伪造验证证据");
+        migrated.Shutdown();
     }
 
     private static async Task TestPlatformSearchAsync(LibraryService library, SourcePostVerifier verifier,
@@ -363,9 +426,9 @@ internal static partial class Program
         Assert(queries.SequenceEqual(domains.Select(d => "Artist Title site:" + d)) && chats == 2 &&
             all.SourceSearches is { Count: 5 } && all.SourceSearches.All(s => s.Status == "search-api") &&
             !JsonSerializer.Serialize(all).Contains("Artist Title"), "逐站补查，忽略伪造记录且不保存关键词");
-        Assert(all.Tags.Count == 10 && all.Tags.Select(t => t.Value).ToHashSet().SetEquals(
-            [x, weibo, note, bili, pixiv, "X", "微博", "小红书", "Bilibili", "Pixiv"]),
-            "合并两轮和本地同图证据，五个平台和原帖各保留一次");
+        Assert(all.Tags.Count == 2 && all.Tags.Select(t => t.Value).ToHashSet().SetEquals([pixiv, "Pixiv"]) &&
+            all.SourceChecks!.Select(c => c.Url).ToHashSet().SetEquals([x, weibo, note, bili, pixiv]),
+            "五站候选保留，只有同图和发布者都经过核验的 Pixiv 自动收录");
         var partial = await RunAsync(2);
         Assert(queries.Count == 3 && partial.SourceSearches!.Count(s => s.Status == "server-tool") == 2,
             "仅补查缺少服务端搜索记录的站点");
@@ -375,7 +438,7 @@ internal static partial class Program
         var recovered = await RunAsync(0);
         Assert(queries.Count == 5 && recovered.SourceSearches!.Single(s => s.Platform == "微博").Status == "failed" &&
             recovered.SourceChecks!.Any(c => c.Url == x && c.Origin == "逐站搜索" && c.Matched) &&
-            recovered.Tags.All(t => t.Value != note) && recovered.Tags.Any(t => t.Value == bili),
+            recovered.Tags.All(t => t.Value != note) && recovered.Tags.Any(t => t.Value == pixiv),
             "单站失败后继续，模型漏报的 X 候选须经本机同图比对，未核验的小红书链接不写入");
         partialFailure = false;
         profile.BaseUrl = "https://custom.example/v1";

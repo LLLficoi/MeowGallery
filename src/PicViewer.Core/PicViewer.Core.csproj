@@ -12,4 +12,8 @@
     <Deterministic>true</Deterministic>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="PicViewer.Core.Tests" />
+  </ItemGroup>
+
 </Project>
